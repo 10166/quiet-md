@@ -121,7 +121,7 @@ fn step(c: &mut Core, rng: &mut Rng, allow_remote: bool) -> String {
     }
     let us = c.units();
     let any = |rng: &mut Rng| rng.pick(&us).id;
-    let n_choices = if allow_remote { 29 } else { 28 };
+    let n_choices = if allow_remote { 30 } else { 29 };
     match rng.below(n_choices) {
         0..=2 => {
             let s = *rng.pick(TEXTS);
@@ -229,6 +229,12 @@ fn step(c: &mut Core, rng: &mut Rng, allow_remote: bool) -> String {
         20 if rng.chance(20) => board_step(c, rng),
         20 => table_step(c, rng),
         21 => object_step(c, rng),
+        26 => {
+            let (image, target) = (any(rng), any(rng));
+            let before = rng.chance(50);
+            c.move_image_beside(image, target, before);
+            format!("move_image_beside({image:?}, {target:?}, {before})")
+        }
         22 => {
             if c.sel.head.block != TITLE && !c.is_code(c.sel.head.block) {
                 let images = parse("<title></title><img src=\"screenshot.png\"/><p></p>").unwrap();
@@ -272,8 +278,8 @@ fn step(c: &mut Core, rng: &mut Rng, allow_remote: bool) -> String {
             c.trailing_line();
             "trailing_line".into()
         }
-        26 => comment_step(c, rng),
-        27 => agent_step(c, rng),
+        27 => comment_step(c, rng),
+        28 => agent_step(c, rng),
         _ => {
             let mut remote = c.doc.clone();
             if rng.chance(50) {

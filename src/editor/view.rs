@@ -169,6 +169,8 @@ pub struct Editor {
     pub(super) code_rows: HashMap<BlockId, Vec<usize>>,
     /// Slash / "+" menu list (keyboard selection is kept in view).
     pub slash_scroll: ScrollHandle,
+    /// The slash menu's scrollbar: when the list last scrolled (or opened) and the offset then.
+    pub slash_bar: Cell<Option<(std::time::Instant, f32)>>,
     /// Sideways scroll of each unwrapped code block, and its scrollbar.
     pub code_hscroll: RefCell<HashMap<BlockId, (ScrollHandle, Rc<super::scrollbar::Scrollbar>)>>,
     pub mention_scroll: ScrollHandle,
@@ -447,6 +449,7 @@ impl Editor {
             frame: Default::default(),
             code_rows: HashMap::new(),
             slash_scroll: ScrollHandle::new(),
+            slash_bar: Cell::new(None),
             code_hscroll: Default::default(),
             mention_scroll: ScrollHandle::new(),
             links: Default::default(),
@@ -1023,6 +1026,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Whatever asks (the slash menu lists only these), a Markdown file gets
+        // only blocks it can keep.
+        if self.markdown && !menus::markdown_ok(kind) { return; }
         if let Some(s) = self.slash.take() {
             let end = self.core.sel.head.offset.max(s.start);
             self.core.sel = Selection { anchor: Pos::new(s.block, s.trigger), head: Pos::new(s.block, end) };
@@ -2047,6 +2053,21 @@ impl Editor {
         true
     }
 
+    /// The image toolbar's 复制: that image alone, as ⌘C copies it when it
+    /// is block-selected. ⌘C itself is unchanged.
+    pub(super) fn copy_image(&mut self, id: BlockId, cx: &mut Context<Self>) -> bool {
+        let Some(b) = self.core.block(id).cloned() else { return false };
+        let doc = Document { blocks: vec![b], ..Default::default() };
+        let (text, xml) = (doc.plain_text(), docxml::serialize(&doc));
+        // A script's stand-in clipboard (devtools `clip`) instead of the system one.
+        if let Some(f) = crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().as_mut() {
+            *f = crate::clipboard::FakeClipboard { text: xml, ..Default::default() };
+            return true;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, xml));
+        true
+    }
+
     /// 复制为 Markdown (#60): the selection, or the whole document when
     /// nothing is selected, as Markdown text only.
     pub fn copy_markdown(&mut self, cx: &mut Context<Self>) {
@@ -2144,7 +2165,10 @@ impl Editor {
         }
         let head = self.core.sel.head.block;
         let rich_target = head != TITLE && !self.core.is_code(head);
-        let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).filter(|d| !d.blocks.is_empty());
+        // Into a Markdown file only what it can keep (no 高亮块, 分栏, attachments, 提醒 ...).
+        let md = self.markdown;
+        let keep = |b: Vec<Block>| if md { crate::markdown::keepable(b) } else { b };
+        let internal = meta.and_then(|xml| docxml::parse(&xml).ok()).map(|d| keep(d.blocks)).filter(|b| !b.is_empty());
         let html = match &fake {
             Some(f) => f.html.clone(),
             None if !plain && internal.is_none() && rich_target && !text.as_deref().is_some_and(crate::paste::has_math) => {
@@ -2153,7 +2177,7 @@ impl Editor {
             None => None,
         };
         let html = html.filter(|_| !plain && rich_target).map(|h| {
-            let mut b = crate::paste::html_to_blocks(&h);
+            let mut b = keep(crate::paste::html_to_blocks(&h));
             super::image::localize_pasted_images(&mut b);
             b
         });
@@ -2175,8 +2199,8 @@ impl Editor {
             if let Some(s) = text.filter(|s| !s.is_empty()) {
                 self.core.paste_text(&s);
             }
-        } else if let Some(d) = internal {
-            self.core.paste_blocks(d.blocks);
+        } else if let Some(b) = internal {
+            self.core.paste_blocks(b);
         } else if let Some(b) = html.filter(|b| !b.is_empty() && !restates(b) && !(image.is_some() && b.iter().all(|b| matches!(b.kind, BlockKind::Image { .. })))) {
             let remote = super::image::pasted_remote(&b);
             self.core.paste_blocks(b);

@@ -19,6 +19,7 @@ mod imp {
         pub(crate) fn sync_page(&self, _: &mut Context<Self>) -> AnyElement {
             div().w_full().flex().flex_col().gap(px(24.))
                 .child(group(
+                    "group-sync",
                     Some(tr("云同步", "Cloud Sync")),
                     vec![row(
                         tr("桌面端功能", "Desktop only"),
@@ -783,6 +784,7 @@ mod imp {
 
                 col = col
                     .child(group(
+                        "group-sync-server",
                         Some(tr("同步服务器", "Sync server")),
                         vec![row(
                             tr("服务器地址", "Server URL"),
@@ -792,7 +794,7 @@ mod imp {
                                 .child(button("sync-test-srv", tr("测试连接", "Test")).on_click(cx.listener(|w, _, _, cx| w.sync_test_server(cx)))),
                         ).into_any_element()],
                     ))
-                    .child(group(Some(tr("账号认证", "Account")), auth_rows));
+                    .child(group("group-sync-account", Some(tr("账号认证", "Account")), auth_rows));
 
                 return col.into_any_element();
             }
@@ -838,6 +840,7 @@ mod imp {
 
                 col = col
                     .child(group(
+                        "group-sync-signed-in",
                         Some(tr("已登录账号", "Signed in account")),
                         vec![row(
                             format!("{} ({})", creds.email, creds.server_url),
@@ -847,11 +850,12 @@ mod imp {
                                 .child(button("sync-logout-unlinked", tr("退出登录", "Sign out")).on_click(cx.listener(|w, _, _, cx| w.sync_logout(cx)))),
                         ).into_any_element()],
                     ))
-                    .child(group(Some(tr("已有云端文档库", "Existing vaults")), existing_rows));
+                    .child(group("group-sync-vaults", Some(tr("已有云端文档库", "Existing vaults")), existing_rows));
 
                 if let Some(target) = ui.unlock_target.clone() {
                     let target_for_btn = target.clone();
                     col = col.child(group(
+                        "group-sync-unlock",
                         Some(tr("解锁端到端加密文档库", "Unlock encrypted vault")),
                         vec![
                             row(
@@ -920,7 +924,7 @@ mod imp {
                         .into_any_element(),
                 );
 
-                return col.child(group(Some(tr("创建新云端文档库", "Create new vault")), create_rows)).into_any_element();
+                return col.child(group("group-sync-create", Some(tr("创建新云端文档库", "Create new vault")), create_rows)).into_any_element();
             }
 
             // State 3: Linked & Running
@@ -1047,7 +1051,7 @@ mod imp {
                     ),
                 ).into_any_element(),
             ];
-            col = col.child(group(Some(tr("云同步状态", "Sync status")), overview_rows));
+            col = col.child(group("group-sync-status", Some(tr("云同步状态", "Sync status")), overview_rows));
 
             // E2EE Management card
             if e2ee_on {
@@ -1095,11 +1099,12 @@ mod imp {
                             .into_any_element(),
                     );
                 }
-                col = col.child(group(Some(tr("端到端安全", "Security")), e2ee_rows));
+                col = col.child(group("group-sync-security", Some(tr("端到端安全", "Security")), e2ee_rows));
             }
 
             // Sync Scope toggles
             col = col.child(group(
+                "group-sync-scope",
                 Some(tr("同步范围", "Sync scope")),
                 vec![
                     row(
@@ -1171,7 +1176,7 @@ mod imp {
                     row(tr("设备列表", "Devices"), desc(tr("点击上方刷新查看所有已授权设备", "Refresh to load authorized devices")), div()).into_any_element(),
                 );
             }
-            col = col.child(group(Some(tr("已连接设备", "Connected devices")), dev_rows));
+            col = col.child(group("group-sync-devices", Some(tr("已连接设备", "Connected devices")), dev_rows));
 
             // Unlink & Sign out
             let unlink_ctrl = if ui.confirm_unlink {
@@ -1191,6 +1196,7 @@ mod imp {
                 button("sync-logout-btn", tr("退出登录", "Sign out")).text_color(Theme::danger()).on_click(cx.listener(|w, _, _, cx| { w.sync_ui.confirm_logout = true; cx.notify(); })).into_any_element()
             };
             col = col.child(group(
+                "group-sync-connection",
                 Some(tr("账号与关联", "Connection")),
                 vec![
                     row(tr("断开云端文档库关联", "Unlink cloud vault"), desc(tr("仅移除云端同步关联，本地文档和文件夹完整保留", "Stops syncing without deleting local notes")), unlink_ctrl).into_any_element(),

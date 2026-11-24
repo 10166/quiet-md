@@ -101,12 +101,12 @@
 
 | 平台 | 安装包 | 系统要求 |
 |---|---|---|
-| **macOS**（Apple Silicon） | [quiet-md-macos-arm64.zip](https://github.com/10166/quiet-md/releases/latest) | macOS 13 及以上 |
+| **macOS**（Apple Silicon） | [quiet-md-macos-arm64.dmg](https://github.com/10166/quiet-md/releases/latest) | macOS 13 及以上 |
 | **Windows**（x64） | [quiet-md-windows-x64-setup.exe](https://github.com/10166/quiet-md/releases/latest) | Windows 10 1809 及以上 |
 | **Linux**（x86_64，实验性） | [quiet-md-x86_64.AppImage](https://github.com/10166/quiet-md/releases/latest) | glibc 2.35 及以上（Ubuntu 22.04 及更新） |
-| **macOS**（Intel） | [quiet-md-macos-x86_64.zip](https://github.com/10166/quiet-md/releases/latest) | macOS 13 及以上 |
+| **macOS**（Intel） | [quiet-md-macos-x86_64.dmg](https://github.com/10166/quiet-md/releases/latest) | macOS 13 及以上 |
 
-- **macOS**：解压后把 `quiet.md.app` 拖进「应用程序」。安装包已签名并通过 Apple 公证。
+- **macOS**：打开 `.dmg`，把 `quiet.md.app` 拖到旁边的「应用程序」快捷方式上，再从「应用程序」打开。应用和磁盘映像都已签名并通过 Apple 公证。Releases 页面上的 `.zip` 是同一个应用，供应用内更新下载。
 - **Windows**：运行安装程序，默认只装到当前用户目录，卸载不会删除笔记。如果首次运行出现 SmartScreen 提示，点「更多信息 → 仍要运行」即可。
 - **Linux**（实验性）：`chmod +x quiet-md-*.AppImage` 后直接运行；没有 FUSE 时加 `--appimage-extract-and-run`。AppImage 从 0.1.10 起支持应用内更新；更早的 Linux 版本需先手动安装本版。目前只在 Omarchy（Wayland）上做过交互测试，详见 [Linux 说明](CONTRIBUTING.md#linux-experimental)。
 
@@ -175,5 +175,5 @@
 
 以下内容不在 MIT 范围内，fork 时请替换：
 
-- `assets/icons/` 里的 67 个 Nucleo 图标使用 Nucleo 商业授权，请勿单独提取再分发；
+- `assets/icons/` 里的 69 个 Nucleo 图标使用 Nucleo 商业授权，请勿单独提取再分发；
 - 「Quiet.md」这个名字和应用图标。

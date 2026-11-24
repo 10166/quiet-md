@@ -5,7 +5,8 @@ use crate::app::Workspace;
 use crate::editor::core::CommentTarget;
 use crate::input::{TextField, TextFieldEvent};
 use crate::theme::{self, Theme};
-use crate::ui::{TipExt, format_time, icon, primary_button, secondary_button};
+use crate::design::{Button, ButtonSize};
+use crate::ui::{TipExt, format_time, icon};
 use gpui::{prelude::FluentBuilder, *};
 
 /// Width of the docked right-side comment panel (matches shortcuts & history).
@@ -688,12 +689,12 @@ impl Workspace {
                                 .items_center()
                                 .gap(px(6.))
                                 .child(
-                                    secondary_button("comment-draft-cancel", crate::settings::tr("取消", "Cancel"))
+                                    Button::outline("comment-draft-cancel").label(crate::settings::tr("取消", "Cancel"))
                                         .on_click(cx.listener(|w, _, window, cx| w.cancel_comment_draft(window, cx))),
                                 )
                                 .child(
-                                    primary_button("comment-draft-post", crate::settings::tr("发送", "Post"))
-                                        .when(empty || stale, |b| b.opacity(0.45))
+                                    Button::primary("comment-draft-post").label(crate::settings::tr("发送", "Post"))
+                                        .disabled(empty || stale)
                                         .on_click(cx.listener(|w, _, window, cx| w.submit_comment_draft(window, cx))),
                                 ),
                         ),
@@ -770,11 +771,11 @@ impl Workspace {
                                         .flex()
                                         .justify_end()
                                         .gap(px(6.))
-                                        .child(secondary_button("cm-edit-cancel", crate::settings::tr("取消", "Cancel")).on_click(cx.listener(|w, _, _, cx| {
+                                        .child(Button::outline("cm-edit-cancel").label(crate::settings::tr("取消", "Cancel")).on_click(cx.listener(|w, _, _, cx| {
                                             if let Some(p) = w.comments.as_mut() { p.editing = None; }
                                             cx.notify();
                                         })))
-                                        .child(primary_button("cm-edit-save", crate::settings::tr("保存", "Save")).when(empty, |b| b.opacity(0.45)).on_click(cx.listener(|w, _, window, cx| w.submit_comment_edit(window, cx)))),
+                                        .child(Button::primary("cm-edit-save").label(crate::settings::tr("保存", "Save")).disabled(empty).on_click(cx.listener(|w, _, window, cx| w.submit_comment_edit(window, cx)))),
                                 )
                                 .into_any_element();
                         }
@@ -927,7 +928,7 @@ impl Workspace {
                                     .justify_end()
                                     .gap(px(6.))
                                     .child(
-                                        secondary_button("cm-rep-cancel", crate::settings::tr("取消", "Cancel"))
+                                        Button::outline("cm-rep-cancel").label(crate::settings::tr("取消", "Cancel"))
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                             .on_click(cx.listener(|w, _, _, cx| {
                                                 if let Some(p) = w.comments.as_mut() { p.replying = None; }
@@ -935,8 +936,8 @@ impl Workspace {
                                             })),
                                     )
                                     .child(
-                                        primary_button("cm-rep-send", crate::settings::tr("回复", "Reply"))
-                                            .when(empty, |b| b.opacity(0.45))
+                                        Button::primary("cm-rep-send").label(crate::settings::tr("回复", "Reply"))
+                                            .disabled(empty)
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                             .on_click(cx.listener(|w, _, window, cx| w.submit_comment_reply(window, cx))),
                                     ),
@@ -1118,7 +1119,7 @@ impl Workspace {
                                 .child(tab_btn("cm-tab-resolved", CommentTab::Resolved, resolved_label)),
                         )
                         .child(
-                            crate::trash::close_button("comments-close")
+                            Button::ghost("comments-close").sized(ButtonSize::Xs).icon("x")
                                 .on_click(cx.listener(|w, _, _, cx| w.close_comments(cx))),
                         ),
                 )

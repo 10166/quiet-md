@@ -80,6 +80,8 @@ jobs:
           path: |
             dist-release.*/quiet-md-*-macos-*.zip
             dist-release.*/quiet-md-*-macos-*.zip.sha256
+            dist-release.*/quiet-md-*-macos-*.dmg
+            dist-release.*/quiet-md-*-macos-*.dmg.sha256
           if-no-files-found: error
           retention-days: 7
 
@@ -190,7 +192,11 @@ jobs:
               "staging/quiet-md-$VERSION-linux-x86_64.tar.gz.sha256"
           fi
 
-          update_pkgs=(
+          # The macOS DMGs are the downloads; the ZIPs are the updater's packages, the only ones
+          # publish-downloads.sh writes an update-*.json for.
+          packages=(
+            "staging/quiet-md-$VERSION-macos-arm64.dmg"
+            "staging/quiet-md-$VERSION-macos-x86_64.dmg"
             "staging/quiet-md-$VERSION-macos-arm64.zip"
             "staging/quiet-md-$VERSION-macos-x86_64.zip"
             "staging/quiet-md-$VERSION-windows-x64-setup.exe"
@@ -204,7 +210,7 @@ jobs:
             trap 'rm -f "$keyfile"' EXIT
             printf '%s\n' "$MINISIGN_SECRET_KEY" > "$keyfile"
             chmod 600 "$keyfile"
-            MINISIGN_KEY="$keyfile" scripts/publish-downloads.sh "${update_pkgs[@]}"
+            MINISIGN_KEY="$keyfile" scripts/publish-downloads.sh "${packages[@]}"
           else
             echo "::warning::MINISIGN_SECRET_KEY secret is not configured; uploading packages without update-*.json manifests."
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber staging/quiet-md-*

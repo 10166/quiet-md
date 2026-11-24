@@ -7,8 +7,8 @@ use crate::settings::display_title;
 use crate::editor::view::SubPage;
 use crate::input::{TextField, TextFieldEvent};
 use crate::store::Entry;
-use crate::theme::{self, Theme, craft};
-use crate::trash::{close_button, dialog, primary_button, scrim, secondary_button};
+use crate::theme::{self, Theme};
+use crate::design::{Button, Dialog, Field, FieldSize, Separator, scrim};
 use crate::ui::{ROW_RADIUS, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use std::collections::{HashMap, HashSet};
@@ -25,6 +25,12 @@ pub(crate) struct Tree<'a> {
 
 impl<'a> Tree<'a> {
     pub fn new(entries: &'a [Entry]) -> Self {
+        Self::with_order(entries, None)
+    }
+
+    /// 我的文档 ordered by the page list's setting (`order`), or — when it is
+    /// not given — by the arrangement the user dragged into place.
+    pub fn with_order(entries: &'a [Entry], order: Option<crate::home::Order>) -> Self {
         let ids: HashSet<&str> = entries.iter().filter(|e| e.meta.folder.is_some()).map(|e| e.id.as_str()).collect();
         let parent = |e: &'a Entry| e.meta.parent.as_deref().filter(|p| ids.contains(p) && *p != e.id);
         let notes: HashMap<&str, &str> = entries.iter().filter_map(|e| Some((e.id.as_str(), e.note.as_deref()?))).collect();
@@ -57,9 +63,15 @@ impl<'a> Tree<'a> {
         }
         // `Meta::place`, then the id: the list is re-read often (each time the
         // window comes back) and must come out the same every time.
-        roots.sort_by(|a, b| (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id)));
+        let place = |a: &Entry, b: &Entry| (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id));
+        // `sort_by` hands out `&&Entry`; the comparisons take `&Entry`.
+        let cmp = |a: &&Entry, b: &&Entry| match order {
+            Some(o) => o.cmp(a, b),
+            None => place(a, b),
+        };
+        roots.sort_by(cmp);
         for v in kids.values_mut() {
-            v.sort_by(|a, b| (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id)));
+            v.sort_by(cmp);
         }
         Tree { roots, kids, notes }
     }
@@ -143,7 +155,7 @@ impl Workspace {
     pub(crate) fn takes_children(&self, id: &str) -> bool {
         self.entries.iter().find(|e| e.id == id).is_some_and(|e| match e.meta.folder {
             Some(_) => e.note.is_some(),
-            None => !e.meta.local() && e.meta.kind.is_doc() && self.store.can_have_children(id),
+            None => !e.meta.local() && e.meta.kind.is_doc() && !e.meta.markdown && self.store.can_have_children(id),
         })
     }
 
@@ -270,24 +282,15 @@ impl Workspace {
         let tree = Tree::new(&self.entries);
         let hidden: HashSet<String> = dlg.ids.iter().flat_map(|id| tree.subtree(id)).collect();
         let q = dlg.search.read(cx).text.trim().to_lowercase();
-        let border = Theme::line_border();
+        let border = crate::design::color::border();
 
-        let search = div()
+        let search = Field::new("move-search")
+            .sized(FieldSize::Sm)
             .mt(px(12.))
             .mx(px(8.))
             .mb(px(10.))
-            .h(px(30.))
-            .flex_none()
-            .pl(px(10.))
-            .pr(px(8.))
-            .flex()
-            .items_center()
-            .rounded(px(9.))
-            .border_1()
-            .border_color(Theme::line_border())
-            .bg(crate::theme::raised(Theme::bg_body()))
-            .child(icon("search", 15., Theme::icon()))
-            .child(div().flex_1().min_w_0().ml(px(6.)).flex().child(dlg.search.clone()));
+            .child(crate::design::icon("search", 16., crate::design::color::muted_foreground()))
+            .child(div().flex_1().min_w_0().flex().child(dlg.search.clone()));
         // The location column reads like a sidebar: a grey surface and
         // a quiet pill for the selected location.
         let left = div()
@@ -409,43 +412,32 @@ impl Workspace {
         }
 
         let ready = dlg.target.is_some();
-        // 确定 waits for a target: the accent, faded, until one is picked.
-        let ok = primary_button("move-ok", crate::settings::text("确定"));
-        let ok = if ready {
-            ok
-        } else {
-            let faded = theme::ca(craft::B500, 0.4);
-            ok.bg(faded).cursor_default().hover(move |s| s.bg(faded)).active(move |s| s.bg(faded))
-        };
-        let dialog = dialog("move-dialog")
+        // 确定 waits for a target.
+        let ok = Button::primary("move-ok").label(crate::settings::text("确定")).disabled(!ready);
+        let dialog = Dialog::new("move-dialog")
             .relative()
             .w(px(828.))
-            .flex()
-            .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().pt(px(24.)).pr(px(56.)).pl(px(24.)).text_size(px(15.)).line_height(px(24.)).font_weight(FontWeight::SEMIBOLD).child(crate::settings::text("从 我的文档 移动到")))
-            .child(close_button("move-close").absolute().top(px(27.)).right(px(25.)).on_click(cx.listener(|w, _, window, cx| w.close_move(window, cx))))
-            .child(
-                div().px(px(24.)).mt(px(16.)).mb(px(24.)).child(
-                    div()
-                        .h(px(512.))
-                        .flex()
-                        .border_1()
-                        .border_color(border)
-                        .rounded(px(10.))
-                        .child(left)
-                        .child(div().w(px(1.)).h_full().flex_none().bg(border))
-                        .child(list),
-                ),
-            )
+            .title(crate::settings::text("从 我的文档 移动到"))
+            .closable(cx.listener(|w, _, window, cx| w.close_move(window, cx)))
             .child(
                 div()
-                    .px(px(24.))
-                    .pb(px(24.))
+                    .h(px(512.))
+                    .flex()
+                    .border_1()
+                    .border_color(border)
+                    .rounded(px(crate::design::geo().button_r))
+                    .overflow_hidden()
+                    .child(left)
+                    .child(Separator::new().vertical())
+                    .child(list),
+            )
+            .footer(
+                div()
                     .flex()
                     .justify_end()
-                    .gap(px(12.))
-                    .child(secondary_button("move-cancel", crate::settings::text("取消")).on_click(cx.listener(|w, _, window, cx| w.close_move(window, cx))))
+                    .gap(px(8.))
+                    .child(Button::outline("move-cancel").label(crate::settings::text("取消")).on_click(cx.listener(|w, _, window, cx| w.close_move(window, cx))))
                     .child(ok.on_click(cx.listener(|w, _, window, cx| {
                         let Some(d) = w.move_dlg.as_ref() else { return };
                         let Some(target) = d.target.clone() else { return };
@@ -457,14 +449,8 @@ impl Workspace {
             );
         Some(
             deferred(
-                div()
+                scrim()
                     .id("move-mask")
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(scrim())
                     .on_mouse_down(MouseButton::Left, cx.listener(|w, _, window, cx| w.close_move(window, cx)))
                     .child(dialog),
             )

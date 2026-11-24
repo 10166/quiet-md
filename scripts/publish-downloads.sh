@@ -1,8 +1,9 @@
 #!/bin/bash
 # Sign release packages with minisign, generate update-<platform>.json manifests,
 # and upload them to a GitHub Release on GITHUB_REPOSITORY (default: 10166/quiet-md).
-# Pass one or more packages (macOS ZIPs, Windows installer, Linux AppImage):
-#   scripts/publish-downloads.sh dist-release.XXXX/quiet-md-0.1.14-macos-arm64.zip dist/windows/unsigned/quiet-md-0.1.14-windows-x64-setup.exe
+# Pass one or more packages (macOS DMGs and ZIPs, Windows installer, Linux AppImage):
+#   scripts/publish-downloads.sh dist-release.XXXX/quiet-md-0.1.14-macos-arm64.{dmg,zip} dist/windows/unsigned/quiet-md-0.1.14-windows-x64-setup.exe
+# On macOS the DMG is the download and the ZIP the updater's package: only the ZIP writes update-macos-*.json.
 # Each package is signed with minisign (MINISIGN_KEY, default ~/.minisign/quiet-md.key)
 # and verified against packaging/update-key.pub. If the key is encrypted, set
 # MINISIGN_PASSWORD or store it in macOS Keychain:
@@ -17,7 +18,7 @@
 set -euo pipefail
 export PYTHONIOENCODING=utf-8
 cd "$(dirname "$0")/.."
-[ $# -ge 1 ] || { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[ $# -ge 1 ] || { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 repo=${GITHUB_REPOSITORY:-10166/quiet-md}
 key=${MINISIGN_KEY:-$HOME/.minisign/quiet-md.key}
 pub=packaging/update-key.pub
@@ -92,6 +93,8 @@ manifests=()
 for file in "$@"; do
   name=$(basename "$file")
   case "$name" in
+    # A download only: the updater installs the ZIP of the same app.
+    quiet-md-*-macos-arm64.dmg|quiet-md-*-macos-x86_64.dmg) platform= ;;
     quiet-md-*-macos-arm64.zip) platform=macos-arm64 ;;
     quiet-md-*-macos-x86_64.zip) platform=macos-x86_64 ;;
     quiet-md-*-windows-x64-setup.exe) platform=windows-x64 ;;
@@ -118,22 +121,26 @@ for file in "$@"; do
     : > "$sig"
   fi
   size=$(python3 -c 'import os, sys; print(os.path.getsize(sys.argv[1]))' "$file")
+  assets+=("$file")
+  [ -f "$file.sha256" ] && assets+=("$file.sha256")
+  assets+=("$sig")
+  if [ -z "$platform" ]; then
+    echo "Prepared $name ($size bytes), a download only"
+    continue
+  fi
   manifest="$work/update-$platform.json"
   python3 - "$version" "$host/$name" "$size" "$sig" > "$manifest" <<'PYTHON'
 import json, sys
 version, url, size, sig = sys.argv[1:]
 print(json.dumps({"version": version, "url": url, "size": int(size), "signature": open(sig).read()}, indent=2))
 PYTHON
-  assets+=("$file")
-  [ -f "$file.sha256" ] && assets+=("$file.sha256")
-  assets+=("$sig")
   manifests+=("$manifest")
   echo "Prepared $name ($size bytes) -> update-$platform.json ($version)"
 done
 
 if [ -n "${DRY_RUN:-}" ]; then
   printf 'gh release upload %q --repo %q --clobber' "$tag" "$repo"
-  printf ' %q' "${assets[@]}" "${manifests[@]}"
+  printf ' %q' "${assets[@]}" ${manifests[@]+"${manifests[@]}"}
   echo
   exit 0
 fi
@@ -148,5 +155,5 @@ fi
 # Upload packages first, then update-*.json manifests last so running copies
 # only see the new version once the packages they point at are downloadable.
 gh release upload "$tag" --repo "$repo" --clobber "${assets[@]}"
-gh release upload "$tag" --repo "$repo" --clobber "${manifests[@]}"
+[ ${#manifests[@]} -gt 0 ] && gh release upload "$tag" --repo "$repo" --clobber "${manifests[@]}"
 echo "Published $tag to https://github.com/$repo/releases/tag/$tag"

@@ -16,8 +16,9 @@ use crate::search::doc_icon;
 use crate::store::Entry;
 use crate::editor::image::picture;
 use crate::theme::{self, Theme};
-use crate::trash::{empty_state, list_header_text, list_line, menu_label, page_header, row_hover};
-use crate::ui::{ROW_RADIUS, TipExt, icon, menu_glyph, menu_row, popover, ui_text};
+use crate::trash::{empty_state, list_header_text, list_line, page_header, row_hover};
+use crate::design::{MenuItem, MenuSeparator, Popover};
+use crate::ui::{ROW_RADIUS, TipExt, icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;
 use std::collections::{HashMap};
@@ -46,6 +47,15 @@ impl Col {
             Col::Created => "创建时间",
             Col::Visited => "最近访问",
             Col::Starred => "收藏时间",
+        }
+    }
+    /// The order this column sorts by (收藏时间 is not an order).
+    fn sort(self) -> Option<HomeSort> {
+        match self {
+            Col::Modified => Some(HomeSort::Modified),
+            Col::Created => Some(HomeSort::Created),
+            Col::Visited => Some(HomeSort::Visited),
+            Col::Starred => None,
         }
     }
 }
@@ -332,8 +342,17 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, inherited: Hsla, quote:
     node.into_any_element()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HomeSort { Manual, Visited, Modified, Created, Title }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SortDir { Asc, Desc }
+impl SortDir {
+    fn key(self) -> &'static str { match self { Self::Asc => "asc", Self::Desc => "desc" } }
+    fn of(key: &str) -> Self { if key == "asc" { Self::Asc } else { Self::Desc } }
+    fn flip(self) -> Self { match self { Self::Asc => Self::Desc, Self::Desc => Self::Asc } }
+    fn label(self) -> &'static str { crate::settings::tr(if self == Self::Asc { "升序" } else { "降序" }, if self == Self::Asc { "Ascending" } else { "Descending" }) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HomeSort { Manual, Visited, Modified, Created, Title }
 impl HomeSort {
     fn key(self) -> &'static str { match self { Self::Manual => "manual", Self::Visited => "visited", Self::Modified => "modified", Self::Created => "created", Self::Title => "title" } }
     fn of(key: &str) -> Self { match key { "manual" => Self::Manual, "modified" => Self::Modified, "created" => Self::Created, "title" => Self::Title, _ => Self::Visited } }
@@ -344,10 +363,14 @@ impl HomeSort {
             Self::Manual => crate::settings::tr("手动排序", "Manual order"),
             Self::Visited => "最近访问时间",
             Self::Modified => "最近修改时间",
-            Self::Created => "创建时间（最新优先）",
-            Self::Title => "标题（升序）",
+            Self::Created => "创建时间",
+            Self::Title => "标题",
         }
     }
+    /// The direction a column sorts by the first time it is picked.
+    fn default_dir(self) -> SortDir { if self == Self::Title { SortDir::Asc } else { SortDir::Desc } }
+    /// 手动排序 has no direction; the others do.
+    fn directional(self) -> bool { self != Self::Manual }
 }
 
 pub struct Home {
@@ -363,6 +386,7 @@ pub struct Home {
     /// The 搜索 dialog's results (`search.rs`).
     pub(crate) search_scrollbar: Rc<scrollbar::Scrollbar>,
     sort: HomeSort,
+    sort_dir: SortDir,
     folders_first: bool,
     pub sort_menu: bool,
     thumbs: RefCell<HashMap<String, (u64, Thumb, web_time::Instant)>>,
@@ -386,6 +410,7 @@ impl Default for Home {
             search_scrollbar: Default::default(),
             // Manual: the sidebar's order (`Meta::place`), so both lists read the same.
             sort: HomeSort::Manual,
+            sort_dir: SortDir::Desc,
             folders_first: false,
             sort_menu: false,
             thumbs: Default::default(),
@@ -396,6 +421,12 @@ impl Default for Home {
 }
 
 impl Home {
+    /// The page list's current order, for anything else that lists pages
+    /// (the sidebar's tree).
+    pub(crate) fn order(&self) -> Order {
+        Order { field: self.sort, dir: self.sort_dir, folders_first: self.folders_first }
+    }
+
     pub(crate) fn anchor(&self, key: &str) -> Option<Bounds<Pixels>> {
         self.anchors.borrow().get(key).copied()
     }
@@ -417,13 +448,60 @@ impl Home {
         }
     }
 
-    fn sort_col(&self) -> Col {
+    /// The column drawn as sorted; 标题 and 手动排序 mark their own header.
+    fn sort_col(&self) -> Option<Col> {
         match self.sort {
-            HomeSort::Visited => Col::Visited,
-            HomeSort::Modified => Col::Modified,
-            HomeSort::Created => Col::Created,
-            HomeSort::Title | HomeSort::Manual => Col::Visited,
+            HomeSort::Visited => Some(Col::Visited),
+            HomeSort::Modified => Some(Col::Modified),
+            HomeSort::Created => Some(Col::Created),
+            HomeSort::Title | HomeSort::Manual => None,
         }
+    }
+}
+
+/// The arrow on a sorted column: down for 降序, up for 升序. A chevron turned
+/// over, rather than a second icon, so both directions share one glyph.
+fn sort_glyph(dir: SortDir, size: f32) -> Svg {
+    let g = icon("chevron-down", size, Theme::icon());
+    if dir == SortDir::Asc { g.with_transformation(Transformation::rotate(radians(std::f32::consts::PI))) } else { g }
+}
+
+/// Sort 主页 and a folder's page. 手动排序 is the sidebar's order; the
+/// automatic ones never write it, and fall back to it (then the id) for equal
+/// values, so equal pages keep the order the user arranged by hand.
+pub(crate) fn sort_entries(v: &mut [Entry], order: Order) {
+    v.sort_by(|a, b| order.cmp(a, b));
+}
+
+/// How pages are ordered, as one value: 主页's setting, used there and by the
+/// sidebar's tree so both lists always agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Order {
+    pub field: HomeSort,
+    pub dir: SortDir,
+    pub folders_first: bool,
+}
+
+impl Order {
+    pub(crate) fn cmp(&self, a: &Entry, b: &Entry) -> std::cmp::Ordering {
+        // 多个根: their rows keep roots.json's order; only what is in a root is sorted.
+        let row = |e: &Entry| crate::shared_store::root_of_row(&e.id).is_some();
+        if row(a) || row(b) {
+            return row(b).cmp(&row(a)).then_with(|| (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id)));
+        }
+        if self.field == HomeSort::Manual {
+            return (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id));
+        }
+        let asc = |o: std::cmp::Ordering| if self.dir == SortDir::Asc { o } else { o.reverse() };
+        let order = match self.field {
+            HomeSort::Title => asc(a.title.cmp(&b.title)),
+            HomeSort::Visited => asc(visited(a).cmp(&visited(b))),
+            HomeSort::Modified => asc(a.meta.modified.cmp(&b.meta.modified)),
+            HomeSort::Created => asc(a.meta.created.cmp(&b.meta.created)),
+            HomeSort::Manual => std::cmp::Ordering::Equal,
+        };
+        let group = if self.folders_first { b.meta.folder.is_some().cmp(&a.meta.folder.is_some()) } else { std::cmp::Ordering::Equal };
+        group.then(order).then_with(|| a.meta.place().cmp(&b.meta.place())).then_with(|| a.id.cmp(&b.id))
     }
 }
 
@@ -467,11 +545,11 @@ impl Workspace {
     }
 
     /// The row's / card's checkbox while 批量管理 is on.
-    fn home_check(&self, e: &Entry) -> Option<Div> {
+    fn home_check(&self, e: &Entry) -> Option<crate::design::Checkbox> {
         use crate::sidebar::{BATCH_LIMIT, Check, checkbox};
         let sel = self.batch.as_ref()?;
         let on = sel.contains(&e.id);
-        Some(checkbox(if on { Check::On } else { Check::Off }, !on && sel.len() >= BATCH_LIMIT, "home-card"))
+        Some(checkbox(if on { Check::On } else { Check::Off }, !on && sel.len() >= BATCH_LIMIT))
     }
 
     pub(crate) fn home_entries(&self) -> Vec<Entry> {
@@ -500,19 +578,55 @@ impl Workspace {
 
     pub(crate) fn manual_home_sort(&self) -> bool { self.home.sort == HomeSort::Manual && self.home.tab == HomeTab::Recent }
 
+    /// A list header: clicking it sorts by that column; clicking the sorted
+    /// one flips the direction. Headers without an order are not clickable.
+    fn sort_head(&self, id: SharedString, label: &'static str, sorted: bool, on: Option<HomeSort>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let dir = self.home.sort_dir;
+        let menu_open = self.home.sort_menu;
+        div()
+            .id(id)
+            .relative()
+            .px(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .rounded(px(ROW_RADIUS))
+            .text_size(px(13.))
+            .line_height(px(24.))
+            .text_color(if sorted { Theme::text() } else { list_header_text() })
+            .when(sorted, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .when(on.is_some(), |d| d.cursor_pointer().hover(|s| s.bg(Theme::fill_hover())))
+            .when(sorted && menu_open, |d| d.bg(Theme::fill_hover_strong()))
+            .child(crate::settings::label(label))
+            .when(sorted, |d| d.child(sort_glyph(dir, 12.)))
+            .when_some(on, |d, field| d.on_click(cx.listener(move |w, _, _, cx| w.sort_by(field, cx))))
+    }
+
+    /// Pick a sort field. Picking the current one flips 升序 / 降序; picking
+    /// 手动排序 freezes the order shown right now, so later edits cannot
+    /// reshuffle it.
+    fn sort_by(&mut self, field: HomeSort, cx: &mut Context<Self>) {
+        if field == HomeSort::Manual {
+            if self.home.sort != HomeSort::Manual && !self.prepare_manual_order(cx) { return; }
+            self.home.sort = HomeSort::Manual;
+        } else if self.home.sort == field {
+            self.home.sort_dir = self.home.sort_dir.flip();
+        } else {
+            self.home.sort = field;
+            self.home.sort_dir = field.default_dir();
+        }
+        self.home.sort_menu = false;
+        self.save_home();
+        self.home.grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.home.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.home.list_scroll.set_offset(point(px(0.), px(0.)));
+        self.home.folder_list_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
     /// Mix folders and documents unless the user explicitly groups folders first.
     fn sorted_entries(&self, mut v: Vec<Entry>) -> Vec<Entry> {
-        v.sort_by(|a, b| {
-            let order = match self.home.sort {
-                // The sidebar's order: new pages at the top in both.
-                HomeSort::Manual => (a.meta.place(), &a.id).cmp(&(b.meta.place(), &b.id)),
-                HomeSort::Visited => visited(b).cmp(&visited(a)),
-                HomeSort::Modified => b.meta.modified.cmp(&a.meta.modified),
-                HomeSort::Created => b.meta.created.cmp(&a.meta.created),
-                HomeSort::Title => a.title.cmp(&b.title),
-            };
-            (if self.home.folders_first && self.home.sort != HomeSort::Manual { b.meta.folder.is_some().cmp(&a.meta.folder.is_some()) } else { std::cmp::Ordering::Equal }).then(order).then_with(|| a.id.cmp(&b.id))
-        });
+        sort_entries(&mut v, self.home.order());
         v
     }
 
@@ -598,23 +712,15 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn home_more(&self, e: &Entry, key: String, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn home_more(&self, e: &Entry, key: String, cx: &mut Context<Self>) -> crate::design::Button {
         let id = e.id.clone();
         let (rec, k2) = (self.more_bounds.clone(), key.clone());
         let open = self.row_menu.as_ref().is_some_and(|m| m.id == e.id && m.pos.x > px(0.) && m.corner == Anchor::TopRight);
-        div()
-            .id(SharedString::from(key.clone()))
+        crate::design::Button::ghost(SharedString::from(key.clone()))
+            .sized(crate::design::ButtonSize::Xs)
             .relative()
-            .size(px(24.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .cursor_pointer()
-            .hover(|s| s.bg(Theme::fill_hover_strong()))
-            .when(open, |d| d.bg(Theme::fill_hover_strong()))
-            .child(icon("ellipsis", 16., Theme::icon()))
+            .icon("ellipsis")
+            .selected(open)
             .child(canvas(move |b, _, _| {
                 rec.borrow_mut().insert(key.clone(), b);
             }, |_, _, _, _| {}).absolute().inset_0())
@@ -625,22 +731,11 @@ impl Workspace {
             }))
     }
 
-    /// The grid / list switcher: one white pill, the current view on a quiet
-    /// fill. 主页 and folder pages share it, so a folder opens in the view its parent showed.
-    pub(crate) fn view_switch(&self, cx: &mut Context<Self>) -> Div {
+    /// The grid / list switcher: a segmented control of two glyphs. 主页 and folder pages share it, so a folder opens in the view its parent showed.
+    pub(crate) fn view_switch(&self, cx: &mut Context<Self>) -> crate::design::Segmented {
         let toggle = |id: &'static str, ic: &'static str, on: bool, tip: &'static str, grid: bool| {
-            div()
-                .id(id)
-                .w(px(30.))
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(7.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(Theme::fill_hover_strong()))
-                .when(!on, |d| d.tip(tip, None).hover(|s| s.bg(Theme::fill_hover())))
-                .child(icon(ic, 14., Theme::icon()))
+            crate::design::Segment::new(id, "").icon(ic).selected(on)
+                .when(!on, |d| d.tip(tip, None))
                 .on_click(cx.listener(move |w, _, _, cx| {
                     w.home.grid = grid;
                     w.save_home();
@@ -648,11 +743,7 @@ impl Workspace {
                     cx.notify();
                 }))
         };
-        crate::ui::pill()
-            .p(px(1.))
-            .flex()
-            .gap(px(2.))
-            .rounded(px(9.))
+        crate::design::Segmented::new()
             .child(toggle("home-grid", "view-grid", self.home.grid, crate::settings::text("切换为宫格视图"), true))
             .child(toggle("home-list", "view-list", !self.home.grid, crate::settings::text("切换为列表视图"), false))
     }
@@ -669,12 +760,17 @@ impl Workspace {
         self.home.grid = !s.home_list;
         self.home.folders_first = s.home_folders_first;
         self.home.sort = s.home_sort.as_deref().map(HomeSort::of).unwrap_or(HomeSort::Manual);
+        // Settings from before directions existed keep the order they used to show.
+        self.home.sort_dir = s.home_sort_dir.as_deref().map(SortDir::of).unwrap_or_else(|| self.home.sort.default_dir());
+        self.store.set_place_by_hand(self.home.sort == HomeSort::Manual);
     }
 
     fn save_home(&mut self) {
         let mut s = self.store.settings();
         s.home_folders_first = self.home.folders_first;
         (s.home_list, s.home_sort) = (!self.home.grid, Some(self.home.sort.key().to_string()));
+        s.home_sort_dir = Some(self.home.sort_dir.key().to_string());
+        self.store.set_place_by_hand(self.home.sort == HomeSort::Manual);
         if let Err(e) = self.store.save_settings(&s) { eprintln!("无法保存主页视图：{e}"); }
     }
 
@@ -691,28 +787,14 @@ impl Workspace {
             .child(
             crate::ui::header_icon("home-new", "plus")
                 .child(self.home.track("create-home"))
-                .when(self.create_menu.as_ref().is_some_and(|(_, pos)| self.home.anchor("create-home").is_some_and(|b| point(b.left(), b.bottom() + px(4.)) == *pos)), |d| d.bg(Theme::fill_hover()))
+                .selected(self.create_menu.as_ref().is_some_and(|(_, pos)| self.home.anchor("create-home").is_some_and(|b| point(b.left(), b.bottom() + px(4.)) == *pos)))
                 .tip(crate::settings::tr("新建", "New"), Some(crate::shortcuts::hint("workspace::NewDoc", "⌘ + N")))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|w, ev: &ClickEvent, _, cx| { let pos = w.home.anchor("create-home").map_or(ev.position(), |b| point(b.left(), b.bottom() + px(4.))); w.create_menu = if w.create_menu.is_some() { None } else { Some((None, pos)) }; cx.notify(); })).into_any_element()
         );
-        // Tabs as segmented items: the current one on a quiet fill, no accent.
+        // Tabs as a segmented control.
         let tab = |id: &'static str, label: &'static str, t: HomeTab| {
-            let on = self.home.tab == t;
-            div()
-                .id(id)
-                .mr(px(8.))
-                .h(px(28.))
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .rounded(px(9.))
-                .cursor_pointer()
-                .text_size(px(13.))
-                .line_height(px(20.))
-                .when(on, |d| d.bg(Theme::fill_hover_strong()).text_color(Theme::text()))
-                .when(!on, |d| d.text_color(Theme::text_caption()).hover(|s| s.bg(Theme::fill_hover())))
-                .child(crate::settings::label(label))
+            crate::design::Segment::new(id, crate::settings::label(label)).selected(self.home.tab == t)
                 .on_click(cx.listener(move |w, _, _, cx| {
                     w.home.tab = t;
                     w.home.sort_menu = false;
@@ -722,12 +804,7 @@ impl Workspace {
         // 批量管理: the sidebar's 批量操作 selection, entered and shown here
         // too, with a toolbar of its own.
         let text_btn = |id: &'static str, ic: &'static str, label: &'static str, enabled: bool| {
-            div().id(id).flex_none().h(px(28.)).px(px(10.)).flex().items_center().gap(px(6.)).rounded(px(9.))
-                .text_size(px(13.)).line_height(px(20.))
-                .text_color(if enabled { Theme::text() } else { Theme::text_disabled() })
-                .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(Theme::fill_hover())))
-                .child(icon(ic, 14., if enabled { Theme::icon() } else { Theme::text_disabled() }))
-                .child(label)
+            crate::design::Button::ghost(id).icon(ic).label(crate::settings::label(label)).disabled(!enabled)
         };
         let toolbar = div()
             .mt(px(12.))
@@ -744,7 +821,7 @@ impl Workspace {
             use crate::sidebar::{Check, checkbox};
             toolbar
                 .child(div().id("home-batch-all").flex_none().ml(px(10.)).size(px(14.)).cursor_pointer().group("home-batch-all")
-                    .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false, "home-batch-all"))
+                    .child(checkbox(if all { Check::On } else if n > 0 { Check::Partial } else { Check::Off }, false))
                     .tip(crate::settings::text("全选"), None)
                     .on_click(cx.listener(move |w, _, _, cx| { w.batch = Some(if all { vec![] } else { ids.clone() }); cx.notify(); })))
                 .child(div().ml(px(10.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text()).child(crate::localized_format!("已选 {n} 项", "Selected: {n}")))
@@ -762,16 +839,14 @@ impl Workspace {
         } else { // Menu state at render: the popover's outside-press handler clears it on mouse-down, before a click
             // would fire, so toggle on mouse-down from this snapshot.
             let sort_open = self.home.sort_menu; toolbar
-            .child(tab("home-tab-recent", crate::settings::text("我的文档"), HomeTab::Recent))
-            .child(tab("home-tab-star", crate::settings::text("收藏"), HomeTab::Starred))
+            .child(crate::design::Segmented::new()
+                .child(tab("home-tab-recent", crate::settings::text("我的文档"), HomeTab::Recent))
+                .child(tab("home-tab-star", crate::settings::text("收藏"), HomeTab::Starred)))
             .child(div().flex_1())
-            .child(text_btn("home-batch", "batch", crate::settings::text("批量管理"), true).text_color(Theme::text_caption()).mr(px(8.))
+            .child(text_btn("home-batch", "batch", crate::settings::text("批量管理"), true).mr(px(8.))
                 .on_click(cx.listener(|w, _, _, cx| { w.batch = Some(vec![]); w.row_menu = None; w.home.sort_menu = false; cx.notify(); })))
             .child(
-                div().id("home-sort").relative().h(px(28.)).px(px(10.)).flex().items_center().gap(px(6.))
-                    .rounded(px(9.)).text_size(px(13.)).text_color(Theme::text_caption()).cursor_pointer()
-                    .hover(|s| s.bg(Theme::fill_hover())).when(self.home.sort_menu, |d| d.bg(Theme::fill_hover_strong()))
-                    .child(icon("sort-down", 14., Theme::icon())).child(crate::settings::label(self.home.sort.label()))
+                crate::design::Button::ghost("home-sort").relative().icon("sort-down").label(crate::settings::label(self.home.sort.label())).selected(self.home.sort_menu)
                     .child(self.home.track("home-sort"))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| { cx.stop_propagation(); w.home.sort_menu = !sort_open; cx.notify(); })),
             )
@@ -821,38 +896,14 @@ impl Workspace {
             .border_color(list_line())
             .child(
                 weight3(title_cell()).pl(px(20.)).child(
-                    div().id("home-col-title").px(px(4.)).text_size(px(13.)).line_height(px(24.)).text_color(list_header_text()).child(crate::settings::text("标题")),
+                    self.sort_head(SharedString::from("home-col-title"), "标题", self.home.sort == HomeSort::Title, Some(HomeSort::Title), cx),
                 ),
             );
         for c in &cols {
-            let sorted = !matches!(self.home.sort, HomeSort::Title | HomeSort::Manual) && *c == sort;
-            let sort_open = self.home.sort_menu;
+            let sorted = sort == Some(*c);
             header = header.child(
                 col_cell().pl(px(20.)).child(
-                    div()
-                        .id(SharedString::from(format!("home-col-{}", c.label())))
-                        .relative()
-                        .px(px(4.))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .rounded(px(ROW_RADIUS))
-                        .text_size(px(13.))
-                        .line_height(px(24.))
-                        .text_color(if sorted { Theme::text() } else { list_header_text() })
-                        .when(sorted, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .hover(|s| s.bg(Theme::fill_hover()))
-                        .when(sorted && self.home.sort_menu, |d| d.bg(Theme::fill_hover_strong()))
-                        .child(crate::settings::label(c.label()))
-                        .when(sorted, |d| {
-                            d.child(icon("sort-down", 12., Theme::icon()))
-                                .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, cx.listener(move |w, _, _, cx| {
-                                    cx.stop_propagation();
-                                    w.home.sort_menu = !sort_open;
-                                    cx.notify();
-                                }))
-                        }),
+                    self.sort_head(SharedString::from(format!("home-col-{}", c.label())), c.label(), sorted, c.sort(), cx),
                 ),
             );
         }
@@ -1046,35 +1097,146 @@ impl Workspace {
         if self.view != crate::app::View::Home {
             return out;
         }
-        let place = |pos: Point<Pixels>, corner: Anchor, menu: Stateful<Div>| {
+        let place = |pos: Point<Pixels>, corner: Anchor, menu: Popover| {
             deferred(anchored().anchor(corner).position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2).into_any_element()
         };
         if self.home.sort_menu
             && let Some(b) = self.home.anchor("home-sort") {
-                let mut menu = popover().id("sort-menu").occlude().min_w(px(200.)).py(px(crate::ui::MENU_PAD_Y))
+                let mut menu = Popover::new("sort-menu").menu().min_w(px(200.))
                     .on_mouse_down_out(cx.listener(|w, _, _, cx| { w.home.sort_menu = false; cx.notify(); }));
                 for (index, order) in [HomeSort::Manual, HomeSort::Visited, HomeSort::Modified, HomeSort::Created, HomeSort::Title].into_iter().enumerate() {
                     let g = SharedString::from(format!("home-order-{index}"));
-                    menu = menu.child(menu_row(g.clone(), g.clone()).when(self.home.sort == HomeSort::Manual, |d| d.opacity(0.4))
-                        .child(menu_label(order.label(), g.clone(), gpui::white()).flex_1())
-                        .when(self.home.sort == order, |d| d.child(menu_glyph("check", 14., g)))
-                        .on_click(cx.listener(move |w, _, _, cx| {
-                            if order == HomeSort::Manual && !w.prepare_manual_order(cx) { return; }
-                            w.home.sort = order;
-                            w.save_home();
-                            w.home.sort_menu = false;
-                            w.home.grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                            w.home.list_scroll.set_offset(point(px(0.), px(0.)));
-                            cx.notify();
-                        })));
+                    menu = menu.child(MenuItem::new(g).label(crate::settings::label(order.label())).checked(self.home.sort == order)
+                        .on_click(cx.listener(move |w, _, _, cx| w.sort_by(order, cx))));
                 }
-                let g = SharedString::from("home-folders-first");
-                menu = menu.child(menu_row(g.clone(), g.clone()).when(self.home.sort == HomeSort::Manual, |d| d.opacity(0.4))
-                    .child(menu_label(crate::settings::tr("文件夹优先", "Folders first"), g.clone(), gpui::white()).flex_1())
-                    .when(self.home.folders_first && self.home.sort != HomeSort::Manual, |d| d.child(menu_glyph("check", 14., g)))
+                // 升序 / 降序 belongs to the automatic orders only.
+                if self.home.sort.directional() {
+                    menu = menu.child(MenuSeparator::new());
+                    for (index, dir) in [SortDir::Asc, SortDir::Desc].into_iter().enumerate() {
+                        menu = menu.child(MenuItem::new(SharedString::from(format!("home-dir-{index}"))).label(dir.label()).checked(self.home.sort_dir == dir)
+                            .on_click(cx.listener(move |w, _, _, cx| {
+                                w.home.sort_dir = dir;
+                                w.save_home();
+                                w.home.sort_menu = false;
+                                w.home.grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                w.home.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                w.home.list_scroll.set_offset(point(px(0.), px(0.)));
+                                w.home.folder_list_scroll.set_offset(point(px(0.), px(0.)));
+                                cx.notify();
+                            })));
+                    }
+                }
+                menu = menu.child(MenuSeparator::new()).child(MenuItem::new("home-folders-first").label(crate::settings::tr("文件夹优先", "Folders first")).checked(self.home.folders_first && self.home.sort != HomeSort::Manual)
+                    .when(self.home.sort == HomeSort::Manual, |d| d.opacity(0.4))
                     .on_click(cx.listener(|w, _, _, cx| { if w.home.sort == HomeSort::Manual { return; } w.home.folders_first = !w.home.folders_first; w.save_home(); w.home.sort_menu = false; cx.notify(); })));
                 out.push(place(point(b.right(), b.bottom() + px(4.)), Anchor::TopRight, menu));
             }
         out
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    // Not `use super::*`: it would bring in gpui's `test` attribute macro.
+    use super::{HomeSort, Order, SortDir, sort_entries};
+    use crate::store::Entry;
+
+    fn page(id: &str, title: &str, modified: u64, created: u64, order: u64, folder: bool) -> Entry {
+        Entry {
+            id: id.into(),
+            meta: crate::store::Meta {
+                modified,
+                created,
+                order,
+                // A page inside a folder: its hand order is `order`, not
+                // `root_order` (which is only for the top level).
+                parent: Some("p".into()),
+                folder: folder.then(|| format!("{id}-dir")),
+                ..Default::default()
+            },
+            title: title.into(),
+            icon: None,
+            body: "".into(),
+            reminders: vec![],
+            links: vec![],
+            note: None,
+            root: String::new(),
+        }
+    }
+
+    fn ids(v: &[Entry]) -> Vec<&str> { v.iter().map(|e| e.id.as_str()).collect() }
+
+    #[test]
+    fn directions_apply_to_every_field() {
+        let mut v = vec![
+            page("a", "Banana", 20, 200, 3, false),
+            page("b", "Apple", 10, 100, 2, false),
+            page("c", "Cherry", 30, 300, 1, false),
+        ];
+        sort_entries(&mut v, Order { field: HomeSort::Modified, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["c", "a", "b"]);
+        sort_entries(&mut v, Order { field: HomeSort::Modified, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["b", "a", "c"]);
+        sort_entries(&mut v, Order { field: HomeSort::Created, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["c", "a", "b"]);
+        sort_entries(&mut v, Order { field: HomeSort::Title, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["b", "a", "c"]);
+        sort_entries(&mut v, Order { field: HomeSort::Title, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn manual_order_is_the_sidebar_order() {
+        let mut v = vec![
+            page("a", "A", 10, 10, 2, false),
+            page("b", "B", 99, 99, 1, false),
+            // Never placed by hand: above the placed ones, newest first.
+            page("c", "C", 50, 50, 0, false),
+        ];
+        sort_entries(&mut v, Order { field: HomeSort::Manual, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn equal_values_keep_the_hand_order() {
+        // Same modification time: the hand order decides, in either direction.
+        let mut v = vec![page("a", "A", 10, 10, 2, false), page("b", "B", 10, 10, 1, false)];
+        sort_entries(&mut v, Order { field: HomeSort::Modified, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["b", "a"]);
+        sort_entries(&mut v, Order { field: HomeSort::Modified, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["b", "a"]);
+        // Title has no eponymous column, but sorts the same way.
+        let mut v = vec![page("a", "Same", 10, 10, 2, false), page("b", "Same", 20, 20, 1, false)];
+        sort_entries(&mut v, Order { field: HomeSort::Title, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["b", "a"]);
+    }
+
+    #[test]
+    fn folders_first_groups_only_when_asked() {
+        let mut v = vec![page("d", "Doc", 30, 30, 2, false), page("f", "Folder", 20, 20, 3, true)];
+        sort_entries(&mut v, Order { field: HomeSort::Modified, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["d", "f"]);
+        sort_entries(&mut v, Order { field: HomeSort::Modified, dir: SortDir::Desc, folders_first: true });
+        assert_eq!(ids(&v), ["f", "d"]);
+        // 手动排序 never groups: it is the order the sidebar shows.
+        sort_entries(&mut v, Order { field: HomeSort::Manual, dir: SortDir::Desc, folders_first: true });
+        assert_eq!(ids(&v), ["d", "f"]);
+    }
+
+    #[test]
+    fn root_rows_keep_their_order() {
+        // 多个根: the rows stay in roots.json's order (`root_order`) whatever the sort.
+        let row = |key: &str, title: &str, at: u64| {
+            let mut e = page(&crate::shared_store::root_row(key), title, 0, 0, 0, true);
+            (e.meta.parent, e.meta.root_order) = (None, Some(at));
+            e
+        };
+        let mut v = vec![row("b", "Alpha", 2), row("a", "Zulu", 1), page("x", "Middle", 5, 5, 0, false)];
+        for field in [HomeSort::Title, HomeSort::Modified, HomeSort::Manual] {
+            for dir in [SortDir::Asc, SortDir::Desc] {
+                sort_entries(&mut v, Order { field, dir, folders_first: false });
+                assert_eq!(ids(&v), ["root:a", "root:b", "x"]);
+            }
+        }
     }
 }

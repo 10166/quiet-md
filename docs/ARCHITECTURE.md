@@ -2,22 +2,23 @@
 
 Quiet.md is a single-process GPUI application with roughly 90,000 lines of Rust, including roughly 26,000 for whiteboards. A document is a tree of blocks in memory (`model.rs`) and a DocxXML file on disk (`docxml.rs`). The editor renders the tree as a virtualized list.
 
-The Cargo workspace contains five crates:
+The Cargo workspace contains six crates:
 
 - **`crates/core` (`fdl_core`, about 36,000 lines, including 20,000 for whiteboards)** contains the document model, DocxXML, editing and undo, the on-disk library, Markdown and HTML import, Markdown export, three-way merge (`merge.rs`) and sync storage bridge (`sync_bridge.rs`), and whiteboard/data-table models and algorithms. It builds and tests independently of GPUI with `cargo test -p fdl_core`. The fuzzer lives here too.
 - **`crates/sync-proto` (`quiet_sync_proto`)** defines cloud sync entities, wire protocol, Argon2id + XChaCha20-Poly1305 zero-knowledge envelope encryption, HKDF key derivation and recovery keys (`QMD1-...`).
 - **`crates/sync-client` (`quiet_sync_client`)** implements the offline-first async sync client: external SQLite state/outbox (`state_db.rs`), HTTPS client (`http.rs`), WebSocket push (`ws.rs`) and three-way merge orchestration via `LocalLibraryAdapter` (`engine.rs`).
 - **`crates/sync-server` (`quiet_sync_server`)** is a standalone self-hosted sync server binary built on Axum + WebSocket + SQLite WAL + pluggable local/S3 blob storage (`blob.rs`), with multi-user/multi-vault support, CAS/OCC, orphan blob GC (`gc.rs`), an embedded admin portal (`portal.rs` / `routes/admin.rs`), and primary-replica replication (`repl.rs` / `db_repl.rs` / `routes/repl.rs`).
 - **The root crate (`quiet_md`)** owns windows, views, rendering, menus, overlays, and the desktop cloud sync bridge and settings UI (`src/sync.rs`, `src/sync_ui.rs`). `main.rs` re-exports the core modules at the crate root, and `editor/mod.rs` re-exports `editor::core` and `editor::table_ops`. The application can therefore use paths such as `crate::model` and `super::core`.
+- **`crates/cli` (`quiet_cli`, the `quiet` binary)** is the library from the command line, for people and agents. Each command is one operation of `Session` (`session.rs`) with JSON in and out: documents and blocks there, 数据表 rows in `tables.rs`, boards in `boards.rs`, versions, the trash and import in `library.rs`. `quiet run` gives the same operations to a JavaScript script in an embedded QuickJS (`js.rs`, `prelude.js`) with no files or network; `quiet mcp` (`mcp.rs`) serves them as two MCP tools. Changes stay in memory until the command or script ends, then are written in one commit through `Store` (its write lock, versions and link rewriting); a file changed on disk in the meantime stops the commit. Edits go through `editor::Core`, as in the app. Block refs carry a fingerprint of the block (`#3~k7f2`) so a ref from an earlier read finds its block or fails. `src/guide.md` is the agents' guide, printed by `quiet skill`; `help.rs` holds each command's help. See [the CLI design](design/CLI.md).
 
-Dependencies flow from the application and sync client to core and sync-proto. Within the workspace, core may reference only core modules.
+Dependencies flow from the application, the CLI and the sync client to core and sync-proto. Within the workspace, core may reference only core modules.
 
 ```text
 main.rs — window
   ├─ onboarding.rs — first launch, replaced by Workspace in the same window after library selection
   └─ app.rs — Workspace (window root view)
        ├─ store.rs — library directories and .quiet/meta/ (see FORMAT.md) [core]
-       ├─ meta.rs — FORMAT 5: metadata split by device, merged field by field [core]
+       ├─ meta.rs — FORMAT 5/6: metadata, deletions and hand order split by device, merged field by field [core]
        ├─ sidebar / home / search / trash / tree / docmenu / docinfo / modes
        └─ editor::Editor (view.rs) — open document
             └─ editor::Core (core.rs) — document, selection and undo stack [core]
@@ -127,6 +128,7 @@ Whiteboard and history modules in core:
 | Lines and text | `linear`, `binding`, `elbow`, `heading`, `arrow_text`, `text`, `text_wrapping`, `text_measure`, `text_edit`, `list_marker` |
 | Undo and actions | `history` (store, delta, history), `actions.rs` and `actions/` (one function per upstream action) |
 | Output | `display` (shared backend display list), `export_svg` |
+| `remote/` | Git sync without git (docs/design/sync.md §2.1): `SyncRemote` and its GitHub REST client (`github.rs`, HTTP through curl in `curl.rs`, tarballs in `tar.rs`), an in-memory `FakeRemote`, and `engine.rs`, one pull → merge → push of a folder; not wired into the app yet |
 | `versions.rs` | Directory-indexed document snapshots, throttling, quotas and trash integration |
 | `diff.rs` / `changes.rs` | Dependency-free line LCS and block-level LCS for snapshot highlighting |
 | `merge.rs` | Upstream's `merge3`: three-way merge of two versions of a document by block, for sync (docs/design/sync.md §3.2); not wired into the app yet |
@@ -146,6 +148,7 @@ Whiteboard and history modules in core:
 | `search.rs` | Search dialog and advanced search |
 | `docmenu.rs` / `docinfo.rs` / `modes.rs` | More menu, document information, edit/read mode switch and shortcut panel |
 | `theme.rs` | `craft` scale, semantic `Theme::*` colors, named display colors, `shadow_*`, type scale and note panel dimensions |
+| `design/` | Quiet.md's design system (shadcn/ui: Nova's colours, Vega's geometry). `mod.rs` holds the tokens (neutral ramp, semantic colours with light and dark values, option colours, radii, sizes, type, shadows); `button`, `menu`, `field`, `control`, `badge`, `dialog`, `card` the components, all shown live in the 组件库 panel (`gallery/`, `quiet_md --components`). Used across the app's controls, menus and dialogs (`table/style.rs` forwards to it for the 数据表) |
 | `ui.rs` / `input.rs` | Shared menu shells and rows, white pill buttons, hints, toasts and single-line input |
 | `highlight.rs` | Code highlighting |
 | `mermaid.rs` | Mermaid code blocks drawn as diagrams: bundled mermaid.js in an off-screen web view (macOS, Windows), SVG cached by source and theme |

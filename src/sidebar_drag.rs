@@ -12,8 +12,6 @@ const PITCH: f32 = 31.;
 /// dropping an open folder keep their drawers either way.
 fn animate_folding() -> bool { crate::settings::motion_high() }
 const INDENT: f32 = 18.;
-/// Indent guides (#329) run down a folder's rows under the middle of its icon (6 + 20 / 2), centred on a 1pt line.
-const GUIDE_X: f32 = 15.5;
 
 #[derive(Clone)]
 struct Row { entry: Entry, depth: usize }
@@ -213,7 +211,7 @@ fn faded(shadows: Vec<BoxShadow>, a: f32) -> Vec<BoxShadow> {
 
 impl Workspace {
     fn drag_rows(&self) -> Vec<Row> {
-        crate::tree::Tree::new(&self.entries).rows(|id| self.expanded.contains(id)).into_iter()
+        crate::tree::Tree::with_order(&self.entries, Some(self.home.order())).rows(|id| self.expanded.contains(id)).into_iter()
             .filter(|(e, _)| self.folder_drag.active.as_ref().is_none_or(|d| !d.started || !d.excluded.contains(&e.id)))
             .map(|(e, depth)| Row { entry: e.clone(), depth }).collect()
     }
@@ -327,10 +325,15 @@ impl Workspace {
 
     pub(crate) fn end_folder_drag(&mut self, cancel: bool, cx: &mut Context<Self>) {
         let rows = self.drag_rows();
+        // 自动排序 decides the order among siblings: a drop that only reorders them springs back.
+        let sorted = self.home.order().field != crate::home::HomeSort::Manual;
+        let held = self.folder_drag.active.as_ref().and_then(|d| self.entries.iter().find(|e| e.id == d.id)).map(|e| e.meta.parent.clone());
         let Some(d) = self.folder_drag.active.as_mut() else { return };
         if !d.started { self.folder_drag.active = None; cx.notify(); return; }
         let b = self.list_scroll.bounds();
         let cancel = cancel || d.at.x < b.left() || d.at.x > b.right() || d.at.y < b.top() || d.at.y > b.bottom();
+        let reorder = !cancel && sorted && held.as_ref() == Some(&d.parent);
+        let cancel = cancel || reorder;
         let before = rows.get(d.index).filter(|r| r.entry.meta.parent == d.parent).map(|r| r.entry.id.clone());
         let mut movement = PendingMove { id: d.id.clone(), parent: d.parent.clone(), before, history: 0 };
         let depth = if cancel { d.original_depth } else { d.depth };
@@ -364,6 +367,7 @@ impl Workspace {
             self.save_next_tree_move(cx);
             self.sync_sub_pages(cx);
         }
+        if reorder { self.show_toast_kind(crate::ui::ToastKind::Info, crate::settings::tr("自动排序时不能拖动调整顺序，可在主页改为手动排序", "Pages are sorted automatically. Switch to Manual order on Home to rearrange them."), cx); }
         cx.notify();
     }
 
@@ -755,10 +759,6 @@ impl Workspace {
             if !on_screen(*y) { continue; }
             let el = div().id(SharedString::from(format!("fclose-{}", r.entry.id))).h(row_h).opacity(*a).text_color(Theme::sidebar_text())
                 .child(row_face(&r.entry, self.expanded.contains(&r.entry.id)));
-            for k in 0..r.depth {
-                let g = div().id(SharedString::from(format!("fcguide-{}-{k}", r.entry.id))).h(px(PITCH)).bg(Theme::sidebar_guide()).opacity(*a);
-                container = container.child(clipped(g, k as f32 * INDENT + GUIDE_X, *y - 4. * (1. - a), 1., Some(*band)));
-            }
             container = container.child(clipped(el, *x, *y - 4. * (1. - a), *w, Some(*band)));
         }
         if let Some((s, a)) = &fd.zone {
@@ -803,13 +803,6 @@ impl Workspace {
             if band.is_some_and(|(lo, hi)| hi - lo < 0.5 || y >= hi || y + PITCH <= lo) { continue; }
             if !on_screen(y) { continue; }
             let a = reveal[i];
-            // Indent guides, one per level above the row; they bridge the gap to the next row while it is still inside.
-            for k in 0..r.depth {
-                let on = rows.get(i + 1).is_some_and(|n| n.depth > k) && slot.is_none_or(|(s, _)| s != i + 1);
-                let g = div().id(SharedString::from(format!("fguide-{id}-{k}"))).h(px(if on { PITCH } else { crate::sidebar::ROW_H }))
-                    .bg(Theme::sidebar_guide()).opacity(fx.show.unit() * a);
-                container = container.child(clipped(g, k as f32 * INDENT + GUIDE_X, y - 4. * (1. - a), 1., band));
-            }
             let hid = id.clone();
             let el = div().id(SharedString::from(format!("frow-{id}"))).h(row_h)
                 .opacity(fx.show.unit() * a)

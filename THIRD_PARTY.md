@@ -4,7 +4,7 @@ Quiet.md is distributed under the [MIT license](LICENSE). The following third-pa
 
 ## Rust dependencies
 
-This table lists 800 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
+This table lists 804 packages from `cargo metadata` and their declared licenses, including MPL-2.0. Consult each component's license text for its terms.
 
 Run `scripts/licences.sh` to regenerate the table from the full dependency list.
 
@@ -499,6 +499,7 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | regex | 1.13.1 | MIT OR Apache-2.0 |
 | regex-automata | 0.4.18 | MIT OR Apache-2.0 |
 | regex-syntax | 0.8.11 | MIT OR Apache-2.0 |
+| relative-path | 2.0.3 | MIT OR Apache-2.0 |
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 |
 | reqwest | 0.12.28 | MIT OR Apache-2.0 |
 | resvg | 0.45.1 | Apache-2.0 OR MIT |
@@ -507,6 +508,9 @@ GPUI and its Zed dependencies (the `gpui*`, `collections`, `refineable`, `derive
 | ring | 0.17.14 | Apache-2.0 AND ISC |
 | roxmltree | 0.20.0 | MIT OR Apache-2.0 |
 | roxmltree | 0.21.2 | MIT OR Apache-2.0 |
+| rquickjs | 0.14.0 | MIT |
+| rquickjs-core | 0.14.0 | MIT |
+| rquickjs-sys | 0.14.0 | MIT |
 | rsqlite-vfs | 0.2.0 | MIT |
 | rusqlite | 0.43.0 | MIT |
 | rustc-demangle | 0.1.28 | MIT/Apache-2.0 |
@@ -826,7 +830,7 @@ The whiteboard (`crates/core/src/board/` and `src/board/`) ports code from the p
 | [points-on-path](https://github.com/pshihn/points-on-path) | 0.2.1 | MIT (Preet Shihn) | Path sampling in `rough/path_data.rs` |
 | [path-data-parser](https://github.com/pshihn/path-data-parser) | 0.1.0 | MIT (Preet Shihn) | SVG path parsing and normalization in `rough/path_data.rs` |
 | [perfect-freehand](https://github.com/steveruizok/perfect-freehand) | 1.2.0 | MIT (Steve Ruiz) | Stroke outlines in `freehand.rs` |
-| [fractional-indexing](https://github.com/rocicorp/fractional-indexing) (via Excalidraw's bundled copy) | — | CC0 | `fractional_index.rs` |
+| [fractional-indexing](https://github.com/rocicorp/fractional-indexing) (via Excalidraw's bundled copy) | — | CC0 | `fractional_index.rs` (also the 数据表's row order, `table/order.rs`) |
 | [nanoid](https://github.com/ai/nanoid) | — | MIT (Andrey Sitnik) | ID alphabet only, in `random.rs` |
 
 Excalidraw license notice:
@@ -884,9 +888,9 @@ Upstream distributes the Excalidraw board fonts as WOFF2 subsets by Unicode rang
 
 | Asset | License |
 |---|---|
-| `assets/editor-icons/` (196 editor and document icons) | 49 are from Lucide (ISC, see the adjacent `LICENSE-lucide`). The others were drawn to the same 24 px grid and 2 px stroke specification. |
-| `assets/icons/` (68 interface icons, including `doc-md.svg`, which adds MD lettering to a Nucleo icon, and the insert menu’s `whiteboard.svg` from Nucleo UI Essential Outline 18 under the same license) | Nucleo UI Outline / Fill 18. The project holds a commercial license permitting up to 100 icons in an open-source project. **These icons are excluded from the MIT license.** If you fork the project, verify your own license coverage or replace the icons. You may not extract them to create an icon library or pack. See the [Nucleo license](https://nucleoapp.com/license). |
-| `assets/icons/folder.svg`, `assets/icons/disclosure.svg`, `assets/icons/import.svg`, `assets/icons/globe.svg`, `assets/icons/cloud.svg`, `assets/icons/cloud-check.svg`, `assets/icons/cloud-off.svg`, `assets/icons/lock.svg`, `assets/icons/comment.svg`, `assets/icons/ai.svg` | Drawn by the project and distributed under MIT. These are counted separately from the 68 Nucleo icons. |
+| `assets/editor-icons/` (175 editor and document icons) | 73 are from Lucide (ISC, see the adjacent `LICENSE-lucide`): 67 unchanged, 6 adapted or from an earlier Lucide version. The other 102 were drawn by the project to the same 24 px grid and 2 px stroke specification. Each icon’s source is listed in [docs/ICONS.md](docs/ICONS.md). |
+| `assets/icons/` (69 interface icons, including `doc-md.svg`, which adds MD lettering to a Nucleo icon, and the insert menu’s `whiteboard.svg` from Nucleo UI Essential Outline 18 under the same license) | Nucleo UI Outline / Fill 18; 69 files drawing on 61 distinct Nucleo icons, each listed with its Nucleo name in [docs/ICONS.md](docs/ICONS.md). The project holds a commercial license permitting up to 100 icons in an open-source project. **These icons are excluded from the MIT license.** If you fork the project, verify your own license coverage or replace the icons. You may not extract them to create an icon library or pack. See the [Nucleo license](https://nucleoapp.com/license). |
+| `assets/icons/folder.svg`, `assets/icons/folder-open.svg`, `assets/icons/disclosure.svg`, `assets/icons/import.svg`, `assets/icons/globe.svg`, the ten data-table field-type icons `assets/icons/ft-*.svg` (`ft-attach`, `ft-check`, `ft-date`, `ft-link`, `ft-lock`, `ft-multi`, `ft-number`, `ft-person`, `ft-select`, `ft-text`), and this fork’s `assets/icons/cloud.svg`, `cloud-check.svg`, `cloud-off.svg`, `lock.svg`, `comment.svg` and `ai.svg` (cloud sync, comments and the AI settings) | Drawn by the project and distributed under MIT; each SVG opens with a comment saying so. These 21 are counted separately from the 69 Nucleo icons. |
 | `assets/icons/excalidraw/` (96 board toolbar, property panel, menu and footer icons, including six active-tool `*-filled.svg` variants) | From Excalidraw `packages/excalidraw/components/icons.tsx` at 3a317b5 (MIT, © Excalidraw), mostly adapted from tabler-icons (MIT, © Paweł Kuna). SVG headers identify upstream icons. Rendering preserves the upstream SVG except for replacing `var(--icon-fill-color)` with `currentColor`, converting root CSS rotation to an SVG transform, and masking the white group/ungroup handles for monochrome drawing. These are separate from the Nucleo set. |
 | `assets/branding/app-icon.png`, `assets/branding/app-icon-dev.png` | Owned by the project. The preview icon has a dev ribbon generated by `tools/branding/dev_icon.py`. |
 
@@ -897,6 +901,8 @@ The 26 covers and their thumbnails in `assets/covers/` and the project-drawn ill
 ## Built-in theme values
 
 `assets/themes/` contains four complete CSS themes (Craft, Feishu, Notion and Obsidian), each specifying the current value of every property. Individual color, font size and spacing values are not subject to copyright. The theme files are distributed under MIT. The names identify the styles and imply no affiliation with the respective companies.
+
+The design system in `src/design/` takes its colour, radius and spacing values from [shadcn/ui](https://github.com/shadcn-ui/ui) (MIT, Copyright (c) 2023 shadcn): the Neutral theme and the Nova and Vega styles. No shadcn code is included; the components are written for GPUI. The edge of its popovers and cards takes its values from [affectUI](https://github.com/flohoeller/affectui)'s clean style (MIT, Copyright (c) 2026 Florian Höller (adfects)), read at commit `e627e5b`; no affectUI code is included either.
 
 ## Bundled documents
 

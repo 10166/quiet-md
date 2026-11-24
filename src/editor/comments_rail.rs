@@ -9,7 +9,8 @@ use super::view::Editor;
 use crate::editor_theme::{self as theme, Theme};
 use crate::input::{TextField, TextFieldEvent};
 use crate::model::{Block, BlockId, BlockKind};
-use crate::ui::{TipExt, format_time, icon, primary_button, secondary_button};
+use crate::design::Button;
+use crate::ui::{TipExt, format_time, icon};
 use gpui::{prelude::FluentBuilder, *};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -636,12 +637,12 @@ impl Editor {
                                 .justify_end()
                                 .gap(px(6.))
                                 .child(
-                                    secondary_button("rail-draft-cancel", crate::settings::tr("取消", "Cancel"))
+                                    Button::outline("rail-draft-cancel").label(crate::settings::tr("取消", "Cancel"))
                                         .on_click(cx.listener(|e, _, window, cx| e.cancel_rail_draft(window, cx))),
                                 )
                                 .child(
-                                    primary_button("rail-draft-post", crate::settings::tr("发送", "Post"))
-                                        .when(empty || stale, |b| b.opacity(0.45))
+                                    Button::primary("rail-draft-post").label(crate::settings::tr("发送", "Post"))
+                                        .disabled(empty || stale)
                                         .on_click(cx.listener(|e, _, window, cx| e.submit_rail_draft(window, cx))),
                                 ),
                         )
@@ -716,12 +717,12 @@ impl Editor {
                                     .flex()
                                     .justify_end()
                                     .gap(px(5.))
-                                    .child(secondary_button("rcm-edit-cancel", crate::settings::tr("取消", "Cancel")).on_click(cx.listener(|e, _, window, cx| {
+                                    .child(Button::outline("rcm-edit-cancel").label(crate::settings::tr("取消", "Cancel")).on_click(cx.listener(|e, _, window, cx| {
                                         e.comment_rail.editing = None;
                                         window.focus(&e.focus, cx);
                                         cx.notify();
                                     })))
-                                    .child(primary_button("rcm-edit-save", crate::settings::tr("保存", "Save")).when(empty, |b| b.opacity(0.45)).on_click(cx.listener(|e, _, window, cx| e.submit_rail_edit(window, cx)))),
+                                    .child(Button::primary("rcm-edit-save").label(crate::settings::tr("保存", "Save")).disabled(empty).on_click(cx.listener(|e, _, window, cx| e.submit_rail_edit(window, cx)))),
                             )
                             .into_any_element();
                     }
@@ -858,12 +859,12 @@ impl Editor {
                                 .flex()
                                 .justify_end()
                                 .gap(px(5.))
-                                .child(secondary_button("rcm-rep-cancel", crate::settings::tr("取消", "Cancel")).on_click(cx.listener(|e, _, window, cx| {
+                                .child(Button::outline("rcm-rep-cancel").label(crate::settings::tr("取消", "Cancel")).on_click(cx.listener(|e, _, window, cx| {
                                     e.comment_rail.replying = None;
                                     window.focus(&e.focus, cx);
                                     cx.notify();
                                 })))
-                                .child(primary_button("rcm-rep-send", crate::settings::tr("回复", "Reply")).when(empty, |b| b.opacity(0.45)).on_click(cx.listener(|e, _, window, cx| e.submit_rail_reply(window, cx)))),
+                                .child(Button::primary("rcm-rep-send").label(crate::settings::tr("回复", "Reply")).disabled(empty).on_click(cx.listener(|e, _, window, cx| e.submit_rail_reply(window, cx)))),
                         )
                         .into_any_element()
                 } else {

@@ -27,10 +27,10 @@ datatable = []
 
 # `fdl_core` is the GPUI-free document engine; plain `cargo test` covers both.
 [workspace]
-members = ["crates/core", "crates/sync-proto", "crates/sync-client", "crates/sync-server"]
+members = ["crates/core", "crates/cli", "crates/sync-proto", "crates/sync-client", "crates/sync-server"]
 # vendor/zed holds path dependencies with self-contained manifests, not members.
 exclude = ["vendor", "tools/vendor-sync"]
-default-members = [".", "crates/core", "crates/sync-proto", "crates/sync-client", "crates/sync-server"]
+default-members = [".", "crates/core", "crates/cli", "crates/sync-proto", "crates/sync-client", "crates/sync-server"]
 
 [dependencies]
 fdl_core = { path = "crates/core" }

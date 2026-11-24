@@ -22,6 +22,7 @@ mod imp {
         pub(crate) fn ai_page(&self, _: &mut Context<Self>) -> AnyElement {
             div().w_full().flex().flex_col().gap(px(24.))
                 .child(group(
+                    "group-ai",
                     Some(tr("MCP 本地服务", "Local MCP Server")),
                     vec![row(
                         tr("桌面端功能", "Desktop only"),
@@ -300,7 +301,7 @@ mod imp {
                         .child(msg.clone()),
                 );
             }
-            col = col.child(group(Some(tr("MCP 本地服务", "Local MCP Server")), rows));
+            col = col.child(group("group-ai-mcp", Some(tr("MCP 本地服务", "Local MCP Server")), rows));
             col.into_any_element()
         }
     }

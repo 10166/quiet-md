@@ -17,6 +17,8 @@ struct Shared {
     /// list (one root's) can stand in for that root among the others.
     entries: Vec<(String, Vec<Entry>)>,
     trash: Vec<(String, Vec<TrashEntry>)>,
+    /// `Store::set_place_by_hand` for every root, also those opened later.
+    place_by_hand: bool,
 }
 
 #[derive(Clone)]
@@ -42,7 +44,7 @@ impl gpui::Global for SharedStore {}
 impl SharedStore {
     pub fn open() -> Self { Self::with_workspace(Workspace::load()) }
     pub fn with_workspace(ws: Workspace) -> Self {
-        let s = Self(Rc::new(RefCell::new(Shared { ws, active: None, entries: vec![], trash: vec![] })), Arc::new(AtomicBool::new(false)));
+        let s = Self(Rc::new(RefCell::new(Shared { ws, active: None, entries: vec![], trash: vec![], place_by_hand: true })), Arc::new(AtomicBool::new(false)));
         if let Some(r) = s.0.borrow().ws.first() { Store::set_active_root(&r.path); }
         s.roots_changed();
         s
@@ -130,9 +132,13 @@ impl SharedStore {
     fn put<R>(&self, parent: Option<&str>, f: impl FnOnce(&mut Store, Option<&str>) -> Result<R>) -> Result<R> {
         let (key, real) = match parent.and_then(root_of_row) { Some(k) => (Some(k.to_string()), None), None => (match parent { Some(p) => self.root_of(p), None => self.active_root() }, parent) };
         let mut sh = self.0.borrow_mut();
+        let by_hand = sh.place_by_hand;
         let s = key.and_then(|k| sh.ws.store(&k)).ok_or_else(no_root)?;
+        s.set_place_by_hand(by_hand);
         f(s, real)
     }
+    /// Whether new pages get a hand-order number: only under 手动排序.
+    pub fn set_place_by_hand(&self, on: bool) { self.0.borrow_mut().place_by_hand = on; }
     /// `f` on the library `id` is in, else (no id) the active root's.
     pub fn with<R>(&self, id: Option<&str>, f: impl FnOnce(&mut Store) -> Result<R>) -> Result<R> {
         match id { Some(id) => self.on_res(id, f), None => self.put(None, |s, _| f(s)) }
@@ -203,6 +209,8 @@ impl SharedStore {
         out
     }
     pub fn load(&self, id: &str) -> Result<Document> { self.on_res(id, |s| s.load(id)) }
+    /// The file of `id` while it is still only in iCloud (#406).
+    pub fn cloud_only(&self, id: &str) -> Option<std::path::PathBuf> { self.on(id, |s| s.cloud_only(id)).flatten() }
     pub fn load_for_edit(&self, id: &str, shared: bool) -> Result<Document> { self.on_res(id, |s| s.load_for_edit(id, shared)) }
     pub fn forget_loaded(&self, id: &str) { self.on(id, |s| s.forget_loaded(id)); }
     pub fn recover_later(&self, doc: &Document) -> Result<()> { self.put(None, |s, _| s.recover_later(doc)) }
@@ -359,6 +367,7 @@ impl SharedStore {
     pub fn set_starred(&mut self, id: &str, on: bool) -> Result<u64> { self.touched(id, |s| s.set_starred(id, on)) }
     pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Result<()> { self.touched(id, |s| s.set_pinned(id, pinned)) }
     pub fn is_markdown(&self, id: &str) -> bool { self.on(id, |s| s.is_markdown(id)).unwrap_or(false) }
+    pub fn kind(&self, id: &str) -> crate::store::DocKind { self.on(id, |s| s.kind(id)).unwrap_or_default() }
     pub fn create_markdown(&mut self, doc: &Document, front: &str) -> Result<String> { self.created(self.put(None, |s, _| s.create_markdown(doc, front))) }
     pub fn create_markdown_in(&mut self, doc: &Document, front: &str, parent: Option<&str>) -> Result<String> { self.created(self.put(parent, |s, parent| s.create_markdown_in(doc, front, parent))) }
     pub fn create_from_in(&mut self, doc: &Document, parent: Option<&str>) -> Result<String> { self.created(self.put(parent, |s, parent| s.create_from_in(doc, parent))) }
