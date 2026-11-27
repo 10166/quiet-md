@@ -57,7 +57,6 @@ static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i)^(
 static EMAIL_FULL: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i)^(?:mailto:{EMAIL}{TLD}|{EMAIL}(?:{EMAIL_TLDS}))(?-u:\b)$")).unwrap());
 static INPUT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i)^(?:{})$", url_rules(true))).unwrap());
 static CONTAINS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i){}", url_rules(false))).unwrap());
-static VCS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?i)(?:vscode|svn|git)://.").unwrap());
 static SCHEME_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i)^(?:{PROTO}|mailto):")).unwrap());
 
 fn is_data(s: &str) -> bool {
@@ -80,7 +79,7 @@ pub fn contains_url(s: &str) -> bool {
 
 /// `zE(e, false)`: add the scheme a bare address lacks.
 pub fn normalize(s: &str) -> String {
-    if VCS_RE.is_match(s) || SCHEME_RE.is_match(s) {
+    if SCHEME_RE.is_match(s) {
         s.to_string()
     } else if is_email(s) {
         format!("mailto:{s}")
@@ -89,11 +88,16 @@ pub fn normalize(s: &str) -> String {
     }
 }
 
+/// Only the schemes a link is recognized by (`normalize` gives bare addresses
+/// `http://`): no `file:`, no app schemes, nothing a control character splits.
+fn openable(url: &str) -> bool { SCHEME_RE.is_match(url) && !url.chars().any(char::is_control) }
+
 /// Opens a link in the browser picked in 设置 › 通用 (the system default when
 /// none is picked). `open -a` takes the app's name; if it fails, the system
 /// default still gets the link, so a browser that was uninstalled can't make
 /// clicking a link do nothing.
 pub(crate) fn open(cx: &mut App, url: &str) {
+    if !openable(url) { return; }
     #[cfg(target_os = "macos")]
     {
         let app = crate::settings::prefs().browser;
@@ -605,7 +609,7 @@ use crate::input::TextField;
 
 #[cfg(test)]
 mod tests {
-    use super::{contains_url, is_link_input, link_at, normalize};
+    use super::{contains_url, is_link_input, link_at, normalize, openable};
     use crate::model::{Marks, RichText};
 
     #[test]
@@ -627,6 +631,18 @@ mod tests {
         assert!(contains_url("http://example.com"));
         assert!(contains_url("http://a.io"));
         assert!(!contains_url("hello"));
+    }
+
+    #[test]
+    fn opens_only_web_and_mail_schemes() {
+        for ok in ["https://example.com/a?b", "HTTP://X.CN", "mailto:a@b.cn", "ftp://host/f"] { assert!(openable(ok), "{ok}"); }
+        for bad in ["javascript:alert(1)", "JavaScript:x", "file:///etc/passwd", "FILE:/Applications/Calculator.app", "data:text/html,x", "x-apple.systempreferences:", "smb://host/share",
+            " https://x", "https://x\n-a", "https://x\u{7f}", "https://x\u{0}", "/etc/passwd", "\\\\host\\share"] {
+            assert!(!openable(bad), "{bad:?}");
+        }
+        // A bare address gets `http://`, whatever it looks like.
+        assert!(normalize("javascript:alert(1)").starts_with("http://"));
+        assert!(normalize("file:///etc/passwd").starts_with("http://"));
     }
 
     #[test]

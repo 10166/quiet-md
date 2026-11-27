@@ -2232,21 +2232,23 @@ fn adopt_file(cached: &Path) -> Option<PathBuf> {
 }
 
 fn download(url: &str, dest: &Path) -> bool {
-    if let Some(d) = dest.parent() {
-        let _ = fdl_core::vfs::create_dir_all(d);
-    }
-    let tmp = dest.with_extension("part");
+    let Some(dir) = dest.parent() else { return false };
+    let Some(assets) = dir.parent() else { return false };
+    if !assets.fs_symlink_metadata().is_ok_and(|m| m.is_dir())
+        || fdl_core::vfs::create_dir_all(dir).is_err() || !dir.fs_symlink_metadata().is_ok_and(|m| m.is_dir()) { return false; }
+    let tmp = dest.with_extension(format!("{}.part", uuid::Uuid::new_v4()));
+    let Ok(file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) else { return false };
     let mut curl = std::process::Command::new("curl");
-    curl.args(["-fsSL", "--max-time", "60", "-o"])
-        .arg(&tmp)
+    curl.args(["-q", "-gfsSL", "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "60", "--"])
         .arg(url)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(file)
         .stderr(std::process::Stdio::null());
     // No console window flashing up on Windows (#415).
     #[cfg(target_os = "windows")]
     { use std::os::windows::process::CommandExt; curl.creation_flags(0x0800_0000); }
     let fetched = curl.status().is_ok_and(|s| s.success());
+    drop(curl);
     let ok = fetched
         && image::ImageReader::open(&tmp).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_dimensions().ok()).is_some()
         && fdl_core::vfs::rename(&tmp, dest).is_ok();
