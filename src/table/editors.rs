@@ -304,7 +304,12 @@ pub(crate) fn files_popup(_v: &TableView, t: &Table, rec: RecId, fid: FieldId, c
                 })))
             .on_click(cx.listener(move |_, _, _, cx| {
                 // Only a file of this library: the table file says where, and may say anything.
-                if let Some(abs) = attachment_in(&crate::store::Store::active_dir(), &path) { cx.open_url(&format!("file://{}", abs.display())); }
+                // One that would run something only shows in the Finder (`runs_program`).
+                match attachment_in(&crate::store::Store::active_dir(), &path) {
+                    Some(abs) if crate::local_files::runs_program(&abs) => cx.reveal_path(&abs),
+                    Some(abs) => cx.open_url(&format!("file://{}", abs.display())),
+                    None => {}
+                }
             })));
     }
     close_on_out(crate::design::Popover::new("tb-files").w(px(300.)).py(px(6.)), cx)
@@ -362,6 +367,29 @@ mod tests {
         {
             std::os::unix::fs::symlink(&outside, lib.join(".assets/out")).unwrap();
             assert!(super::attachment_in(&lib, ".assets/out/b.command").is_none());
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// An attachment that would run something is shown in the Finder, not opened.
+    #[test]
+    fn attachments_that_run_something_are_only_shown() {
+        let tmp = std::env::temp_dir().join(format!("quiet-attach-{}", uuid::Uuid::new_v4()));
+        let assets = tmp.join(".assets");
+        std::fs::create_dir_all(assets.join("工具.app/Contents")).unwrap();
+        for f in ["报告.pdf", "图.PNG", "run.command", "安装.pkg", "x.sh", "a.terminal", "流程.workflow", "setup.exe", "go.bat", "go.cmd", "p.ps1", "i.msi", "k.lnk", "a.desktop", "b.AppImage", "noext"] {
+            std::fs::write(assets.join(f), b"x").unwrap();
+        }
+        let runs = |rel: &str| crate::local_files::runs_program(&super::attachment_in(&tmp, rel).unwrap());
+        for ok in ["报告.pdf", "图.PNG"] { assert!(!runs(&format!(".assets/{ok}")), "{ok}"); }
+        for run in ["工具.app", "run.command", "安装.pkg", "x.sh", "a.terminal", "流程.workflow", "setup.exe", "go.bat", "go.cmd", "p.ps1", "i.msi", "k.lnk", "a.desktop", "b.AppImage", "noext"] {
+            assert!(runs(&format!(".assets/{run}")), "{run}");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(assets.join("报告.pdf"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(runs(".assets/报告.pdf"), "marked executable");
         }
         std::fs::remove_dir_all(&tmp).unwrap();
     }

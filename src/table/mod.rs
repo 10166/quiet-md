@@ -164,6 +164,8 @@ pub enum TableEvent {
     LibraryChanged,
     /// 笔记: the note in the record panel was saved.
     NoteSaved(Box<NoteSaved>),
+    /// A short note for the page around it to show (a link that does not open).
+    Toast(&'static str),
 }
 
 /// A note as its save left it, for the rows that list it.

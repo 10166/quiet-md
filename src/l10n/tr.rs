@@ -1479,6 +1479,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("改为真实文件夹失败", "Gerçek klasörlere geçiş başarısız"),
     ("文档库保持原样：{}", "Kitaplık olduğu gibi kaldı: {}"),
     ("请输入有效的链接", "Geçerli bir bağlantı girin"),
+    ("这种链接不能直接打开", "Bu tür bağlantılar doğrudan açılamaz"),
     ("文件已移走或删除", "Dosya taşındı veya silindi"),
     ("播放音频失败", "Ses oynatılamadı"),
     ("正在查看历史版本", "Önceki bir sürümü görüntülüyorsunuz"),

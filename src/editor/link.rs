@@ -88,16 +88,24 @@ pub fn normalize(s: &str) -> String {
     }
 }
 
-/// Only the schemes a link is recognized by (`normalize` gives bare addresses
-/// `http://`): no `file:`, no app schemes, nothing a control character splits.
-fn openable(url: &str) -> bool { SCHEME_RE.is_match(url) && !url.chars().any(char::is_control) }
+/// Only web pages, mail and VS Code are opened (`normalize` gives bare addresses
+/// `http://`); other schemes a link is recognized by (`PROTO`: ftp, git …) stay
+/// links but are not opened, nor is anything a control character splits.
+fn openable(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| ["http", "https", "mailto", "vscode"].iter().any(|s| s.eq_ignore_ascii_case(scheme)))
+        && !url.chars().any(char::is_control)
+}
+
+/// The toast for a link `open` would not open.
+pub(crate) fn not_opened() -> &'static str { crate::settings::tr("这种链接不能直接打开", "This kind of link can't be opened directly") }
 
 /// Opens a link in the browser picked in 设置 › 通用 (the system default when
 /// none is picked). `open -a` takes the app's name; if it fails, the system
 /// default still gets the link, so a browser that was uninstalled can't make
-/// clicking a link do nothing.
-pub(crate) fn open(cx: &mut App, url: &str) {
-    if !openable(url) { return; }
+/// clicking a link do nothing. False when it is not one that opens (`openable`):
+/// the caller says so (`not_opened`).
+pub(crate) fn open(cx: &mut App, url: &str) -> bool {
+    if !openable(url) { return false; }
     #[cfg(target_os = "macos")]
     {
         let app = crate::settings::prefs().browser;
@@ -111,10 +119,11 @@ pub(crate) fn open(cx: &mut App, url: &str) {
                 .status()
                 .is_ok_and(|s| s.success())
         {
-            return;
+            return true;
         }
     }
     cx.open_url(url);
+    true
 }
 
 /// The link around `offset` (adjacent runs with the same URL merge).
@@ -536,7 +545,7 @@ impl Editor {
         {
             if url.starts_with("quiet-wiki:") || crate::paste::relative_link(&url) && !url.starts_with("www.") {
                 cx.emit(super::view::EditorEvent::OpenRelative(url));
-            } else { open(cx, &normalize(&url)); }
+            } else if !open(cx, &normalize(&url)) { self.toast_kind(ToastKind::Info, not_opened(), cx); }
         }
     }
 
@@ -635,7 +644,9 @@ mod tests {
 
     #[test]
     fn opens_only_web_and_mail_schemes() {
-        for ok in ["https://example.com/a?b", "HTTP://X.CN", "mailto:a@b.cn", "ftp://host/f"] { assert!(openable(ok), "{ok}"); }
+        for ok in ["https://example.com/a?b", "HTTP://X.CN", "mailto:a@b.cn", "vscode://file/x", "VSCode:x"] { assert!(openable(ok), "{ok}"); }
+        // Recognized as links, not opened.
+        for scheme in ["ftp", "sftp", "ftps", "nfs", "svn", "git"] { let u = format!("{scheme}://host/x"); assert!(is_link_input(&u) && !openable(&u), "{u}"); }
         for bad in ["javascript:alert(1)", "JavaScript:x", "file:///etc/passwd", "FILE:/Applications/Calculator.app", "data:text/html,x", "x-apple.systempreferences:", "smb://host/share",
             " https://x", "https://x\n-a", "https://x\u{7f}", "https://x\u{0}", "/etc/passwd", "\\\\host\\share"] {
             assert!(!openable(bad), "{bad:?}");

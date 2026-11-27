@@ -1479,6 +1479,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("改为真实文件夹失败", "Échec du passage aux vrais dossiers"),
     ("文档库保持原样：{}", "La bibliothèque reste telle quelle : {}"),
     ("请输入有效的链接", "Saisissez un lien valide"),
+    ("这种链接不能直接打开", "Ce type de lien ne peut pas être ouvert directement"),
     ("文件已移走或删除", "Le fichier a été déplacé ou supprimé"),
     ("播放音频失败", "Échec de la lecture de l’audio"),
     ("正在查看历史版本", "Vous consultez une version antérieure"),
