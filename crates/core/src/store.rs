@@ -833,7 +833,7 @@ fn load_json<T: serde::de::DeserializeOwned + Default>(path: &std::path::Path, w
 /// A JSON file as another copy of the app left it, if it can be read right now.
 /// The entries of `.quiet/index.json` for files of kinds this build does not know.
 fn foreign_of(disk: &DiskIndex) -> DiskIndex {
-    disk.iter().filter(|(k, _)| !k.ends_with('/') && !k.split('/').any(|p| p.is_empty() || p.starts_with('.')) && DocKind::of_name(k).is_none())
+    disk.iter().filter(|(k, _)| !k.ends_with('/') && !k.split('/').any(unlisted_part) && DocKind::of_name(k).is_none())
         .map(|(k, a)| (k.clone(), a.clone())).collect()
 }
 
@@ -944,12 +944,34 @@ fn local_base(root: &Path) -> PathBuf {
     else { dirs::data_local_dir().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md") }
 }
 
+const BAD_ID: &str = "无效的文档编号";
+const FROM_OUTSIDE: &str = "恢复的文档原是文档库以外的文件，已放进文档库";
+/// A 回收站 entry, or where it would go back to, that leads out of the library.
+const OUTSIDE: &str = "回收站中的这项内容指向文档库以外，未恢复";
+
+/// Whether `id` (read from an index or a 回收站 record another copy wrote) can name a
+/// file: a UUID, or one plain file name (no separator, no `.`, no device name).
+fn safe_entry_id(id: &str) -> bool {
+    (id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()) || (!id.is_empty() && !id.contains('.') && layout::file_name_for(id) == id)
+}
+
+/// The 回收站 records whose ids are `safe_entry_id`.
+fn checked_trash(mut entries: HashMap<String, Trashed>) -> HashMap<String, Trashed> {
+    entries.retain(|id, _| safe_entry_id(id));
+    entries
+}
+
 /// Whether an index key (a relative path, folders ending in `/`) is one
 /// this build lists: not hidden, and of a kind it knows.
 fn listed(key: &str) -> bool {
     let rel = key.trim_end_matches('/');
-    !(rel.is_empty() || rel.split('/').any(|p| p.is_empty() || p.starts_with('.')) || (!key.ends_with('/') && DocKind::of_name(rel).is_none()))
+    !(rel.is_empty() || rel.split('/').any(unlisted_part) || (!key.ends_with('/') && DocKind::of_name(rel).is_none()))
 }
+
+/// A path segment of an index key that is never listed: empty, hidden (`.`, `..`), or
+/// on Windows one with `\` or `:` (another separator, a drive or a stream there). On
+/// macOS those are names like any other: a Finder name with `/` is `:` on disk.
+fn unlisted_part(p: &str) -> bool { p.is_empty() || p.starts_with('.') || (cfg!(windows) && p.contains(['\\', ':'])) }
 
 /// The recovery copies (`Store::recover_later`) of library `key`.
 fn recovery_dir_for(key: &str) -> PathBuf { dirs::data_local_dir().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md/recovery").join(key) }
@@ -1345,14 +1367,14 @@ impl Store {
     /// `open_library` for top-level folder `key` (see `open_at_as`).
     pub fn open_library_as(root: PathBuf, key: &str) -> Result<Self> {
         Self::prune_backups(&root);
-        let mut failed = None;
+        let (mut failed, mut warnings) = (None, vec![]);
         let report = match Self::migration_state(&root) {
-            MigrationState::Silent => Self::migrate(&root).map_err(|e| failed = Some(e.to_string())).ok(),
+            MigrationState::Silent => migrate::run(&root, &mut warnings).map_err(|e| failed = Some(e.to_string())).ok(),
             _ => None,
         };
         let mut store = Self::open_at_as(root, key)?;
         store.migrated = report;
-        store.warnings.extend(failed);
+        store.warnings.extend(warnings.into_iter().chain(failed));
         Ok(store)
     }
 
@@ -1419,8 +1441,8 @@ impl Store {
         if !self.trash.contains_key(id) {
             if self.v6 {
                 let m = meta::cached(&self.top_dir, &self.me.id, &self.merged.borrow(), &mut vec![]);
-                self.trash = m.trash().iter().filter_map(|(k, v)| Some((k.clone(), meta::trashed_of(v)?))).collect();
-            } else if let Some(t) = reread(&self.trash_index_file()) { self.trash = t; }
+                self.trash = m.trash().iter().filter(|(id, _)| safe_entry_id(id)).filter_map(|(k, v)| Some((k.clone(), meta::trashed_of(v)?))).collect();
+            } else if let Some(t) = reread(&self.trash_index_file()) { self.trash = checked_trash(t); }
         }
         self.trash.contains_key(id)
     }
@@ -1501,13 +1523,14 @@ impl Store {
         }
         if !flat && !crate::vfs::is_dataless(&marker) && Self::format_at(&root) >= 6 && let Err(e) = Self::tend_meta(&root, &me, key, &mut warnings) { warnings.push(format!("无法整理文档索引：{e}")); }
         let base = if flat { root.clone() } else { internal.clone() };
-        let trash = load_json(&base.join("trash").join("index.json"), "回收站索引", &mut warnings);
+        let trash = checked_trash(load_json(&base.join("trash").join("index.json"), "回收站索引", &mut warnings));
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
         let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
             v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
+            store.index.retain(|id, _| safe_entry_id(id));
             store.index.values_mut().for_each(Meta::take_star);
             store.flat_folders()?;
         } else if v5 {
@@ -1615,7 +1638,7 @@ impl Store {
             // As the keys were read: `to_ranks` kept their order, so none changes here.
             meta::to_keys(&mut seen, &merged.keys());
             let trash = merged.trash();
-            self.trash = trash.iter().filter_map(|(id, v)| Some((id.clone(), meta::trashed_of(v)?))).collect();
+            self.trash = trash.iter().filter(|(id, _)| safe_entry_id(id)).filter_map(|(id, v)| Some((id.clone(), meta::trashed_of(v)?))).collect();
             *self.seen_trash.get_mut() = trash.into_iter().collect();
         }
         *self.seen.get_mut() = seen;
@@ -1899,7 +1922,7 @@ impl Store {
             let rel = key.trim_end_matches('/');
             if !listed(key) { continue; }
             if folder && !folders.insert(rel.to_string()) { continue; }
-            let id = if a.id.is_empty() || index.contains_key(&a.id) || local.files.contains_key(&a.id) { uuid::Uuid::new_v4().to_string() } else { a.id.clone() };
+            let id = if !safe_entry_id(&a.id) || index.contains_key(&a.id) || local.files.contains_key(&a.id) { uuid::Uuid::new_v4().to_string() } else { a.id.clone() };
             let mut m = a.meta();
             m.rel = rel.to_string();
             if folder { m.folder = Some(String::new()); }
@@ -1920,7 +1943,7 @@ impl Store {
         derive_tree(&mut index);
         for (id, m) in &local.files {
             // Folders opened in place before top-level folders are top-level folders of their own now.
-            if index.contains_key(id) || m.path.is_none() || m.folder.is_some() || m.parent.is_some() { continue; }
+            if !safe_entry_id(id) || index.contains_key(id) || m.path.is_none() || m.folder.is_some() || m.parent.is_some() { continue; }
             let mut m = m.clone();
             m.take_star();
             m.opened = local.opened.get(id).copied().unwrap_or(m.opened);
@@ -2209,7 +2232,7 @@ impl Store {
                 self.reclaim_open(before);
             }
         } else if self.flat {
-            if let Some(index) = reread::<HashMap<String, Meta>>(&self.index_file()) { self.index = index; self.index.values_mut().for_each(Meta::take_star); }
+            if let Some(index) = reread::<HashMap<String, Meta>>(&self.index_file()) { self.index = index; self.index.retain(|id, _| safe_entry_id(id)); self.index.values_mut().for_each(Meta::take_star); }
         } else if let Some(disk) = reread::<DiskIndex>(&self.index_file()) {
             let before = std::mem::take(&mut self.index);
             let local = self.read_local();
@@ -2217,7 +2240,7 @@ impl Store {
             self.foreign = foreign_of(&disk);
             self.reclaim_open(before);
         }
-        if !self.v6 && let Some(trash) = reread(&self.trash_index_file()) { self.trash = trash; }
+        if !self.v6 && let Some(trash) = reread(&self.trash_index_file()) { self.trash = checked_trash(trash); }
         self.apply_pending_opened();
         if read { self.mark_synced(true, HashSet::new()); }
         Ok(lock)
@@ -2390,6 +2413,7 @@ impl Store {
         }).collect()).unwrap_or_default();
         let local: Vec<(String, PathBuf, bool)> = self.index.iter().filter_map(|(id, m)| Some((id.clone(), PathBuf::from(m.path.as_ref()?), true))).collect();
         for (id, p, markdown) in files.into_iter().chain(local) {
+            if !safe_entry_id(&id) { continue; }
             let md = crate::vfs::metadata(&p).ok();
             if md.is_none() && self.index.get(&id).is_some_and(Meta::local) { continue; }
             if markdown && !self.index.get(&id).is_some_and(|m| m.markdown) && locked && self.require_markdown_format().is_ok() {
@@ -3559,6 +3583,7 @@ impl Store {
         let mut trash = self.trash.clone();
         let mut targets = vec![];
         for (id, root) in items {
+            anyhow::ensure!(safe_entry_id(id), BAD_ID);
             let target = self.trash_path(id);
             anyhow::ensure!(!target.fs_try_exists()? && !targets.contains(&target), "回收站已存在同名文档，未覆盖：{id}");
             let meta = self.index.get(id).cloned().unwrap_or_default();
@@ -3675,6 +3700,7 @@ impl Store {
                 }
                 let Some((kind, markdown)) = p.file_name().and_then(|s| s.to_str()).and_then(DocKind::of_name) else { continue };
                 let Some(id) = p.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+                if !safe_entry_id(&id) { continue; }
                 // FORMAT 6: a file whose record has not arrived yet waits for it.
                 if !self.trash.contains_key(&id) && !self.v6 {
                     let t = e
@@ -3760,28 +3786,40 @@ impl Store {
     /// Its links are rewritten for where it lands.
     fn untrash(&mut self, id: &str, parent: Option<String>, place: Option<(u64, Option<u64>)>) -> Result<()> {
         let t = self.trash.get(id).cloned().ok_or_else(|| anyhow::anyhow!("恢复内容已不在回收站"))?;
+        anyhow::ensure!(safe_entry_id(id), BAD_ID);
         let src = self.trash_path(id);
+        let root = self.top_dir.fs_canonicalize()?;
+        anyhow::ensure!(src.parent().unwrap().fs_canonicalize()?.starts_with(&root) && !src.fs_symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()), OUTSIDE);
+        // A 本机文件 is only taken off the list when deleted, never put here: a record with a
+        // path outside came from elsewhere, and what it holds lands in the library, not there.
+        let outside = t.meta.path.is_some();
         if self.flat {
             let mut meta = t.meta.clone();
+            meta.path = None;
             meta.parent = parent;
             if let Some((order, top_order)) = place { meta.order = order; meta.top_order = top_order; }
-            let markdown = meta.markdown;
             let folder = meta.folder.is_some();
-            self.index.insert(id.to_string(), meta);
             if !folder {
-                let to = self.path(id);
-                anyhow::ensure!(!to.fs_try_exists()? , "文档库已存在同名文档，未覆盖：{id}");
-                if let Err(e) = crate::vfs::rename(&src, &to) { self.index.remove(id); return Err(e.into()); }
+                let docs = self.top_dir.join("docs");
+                anyhow::ensure!(docs.fs_canonicalize()?.starts_with(&root), OUTSIDE);
+                let to = docs.join(format!("{id}.{}", ext_of(&meta)));
+                anyhow::ensure!(to.fs_symlink_metadata().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound), "文档库已存在同名文档，未覆盖：{id}");
+                crate::vfs::rename(&src, &to)?;
             }
-            let _ = markdown;
+            self.index.insert(id.to_string(), meta);
             self.trash.remove(id);
             if !folder { crate::versions::restore_from_trash(&self.history_base(), id); }
             self.save_index()?;
             self.record_file_change(id, None);
+            if outside { self.warnings.push(FROM_OUTSIDE.into()); }
             return Ok(());
         }
         let dir = parent.as_ref().and_then(|p| self.index.get(p)).map(|m| m.rel.clone()).unwrap_or_default();
+        // Its folder gone from the disk meanwhile: at the top, as `restore` puts it when it knows.
+        let (dir, parent) = if self.abs(&dir).fs_is_dir() { (dir, parent) } else { (String::new(), None) };
+        anyhow::ensure!(self.abs(&dir).fs_canonicalize()?.starts_with(&root), OUTSIDE);
         let mut meta = t.meta.clone();
+        meta.path = None;
         let text = if meta.folder.is_none() && !meta.named_by_file() { crate::vfs::read_to_string(&src).ok() } else { None };
         // Read where it was, so relative links resolve as they did.
         let doc = text.as_deref().filter(|x| x.contains("type=\"doc\"")).and_then(|x| {
@@ -3795,7 +3833,7 @@ impl Store {
             rel
         } else {
             let stem = stem_of(base_name(&t.meta.rel));
-            let base = if !t.meta.rel.is_empty() { if meta.named_by_file() { stem } else { layout::unnumbered(stem) }.to_string() }
+            let base = if !t.meta.rel.is_empty() { file_name_for(if meta.named_by_file() { stem } else { layout::unnumbered(stem) }) }
                 else if meta.named_by_file() { file_name_for(meta.name.as_deref().unwrap_or("")) }
                 else { file_name_for(&text.as_deref().and_then(|x| docxml::parse(x).ok()).map(|d| d.title.text).unwrap_or_default()) };
             let rel = join_rel(&dir, &self.free_name(&dir, &base, Some(ext_of(&meta)), None));
@@ -3819,6 +3857,7 @@ impl Store {
         }
         self.save_index()?;
         self.record_file_change(id, None);
+        if outside { self.warnings.push(FROM_OUTSIDE.into()); }
         Ok(())
     }
 
@@ -3840,6 +3879,16 @@ impl Store {
         let _lock = self.begin_write()?;
         let mut r = Ok(());
         'pages: for id in ids {
+            if !safe_entry_id(id) { continue; }
+            // FORMAT 6: a file whose record has not arrived yet goes for good all the same.
+            if !self.trash.contains_key(id) {
+                for p in self.unrecorded_trash(id) {
+                    let removed = if p.fs_symlink_metadata().is_ok_and(|m| m.is_dir()) { crate::vfs::remove_dir_all(&p) } else { crate::vfs::remove_file(&p) };
+                    if let Err(e) = removed && e.kind() != std::io::ErrorKind::NotFound { r = Err(e.into()); break 'pages; }
+                }
+                crate::versions::purge(&self.history_base(), id);
+                continue;
+            }
             for k in self.trash_group(id) {
                 let p = self.trash_path(&k);
                 let removed = if p.fs_is_dir() { crate::vfs::remove_dir_all(&p) } else { crate::vfs::remove_file(&p) };
@@ -3855,6 +3904,14 @@ impl Store {
         }
         let saved = self.save_trash();
         r.and(saved)
+    }
+
+    /// What is in the 回收站 under `id` (a `safe_entry_id`) though no record names it:
+    /// `<id>.<a kind's extension>`, or a folder `<id>`.
+    fn unrecorded_trash(&self, id: &str) -> Vec<PathBuf> {
+        crate::vfs::read_dir(self.internal().join("trash")).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| {
+            p.file_name().and_then(|s| s.to_str()).is_some_and(|n| n == id || (DocKind::of_name(n).is_some() && stem_of(n) == id))
+        }).collect()).unwrap_or_default()
     }
 
     /// Copy a DocxXML file into the library under a fresh id.
@@ -6707,6 +6764,228 @@ mod tests {
         // Alone, it is an error.
         assert!(s.delete(&b, None).is_err());
         assert!(s.take_warnings().is_empty());
+    }
+
+    /// Names that are names like any other on macOS (`:` is a Finder `/`) stay listed, from
+    /// the disk and from the index read back; what leads out of the library never is.
+    #[test]
+    fn colon_and_backslash_names_stay_listed() {
+        for key in ["../x.md", "a/../x.md", "/x.md", "a//x.md", ".x/y.md", "", "../"] { assert!(!listed(key), "{key:?}"); }
+        #[cfg(windows)]
+        for key in ["a\\..\\..\\x.md", "C:x.md", "x.md:s", "C:/"] { assert!(!listed(key), "{key:?}"); }
+        #[cfg(not(windows))]
+        {
+            assert!(listed("2024:11 plan.md") && listed("a\\b/c:d.md") && listed("夹:子/"));
+            let lib = Lib::new("colon-names");
+            crate::vfs::create_dir_all(lib.0.join("a\\b")).unwrap();
+            crate::vfs::write(lib.0.join("2024:11 plan.md"), b"x\n").unwrap();
+            crate::vfs::write(lib.0.join("a\\b").join("c.md"), b"y\n").unwrap();
+            let rels = |s: &mut Store| s.list().into_iter().map(|e| e.meta.rel).collect::<Vec<_>>();
+            let first = rels(&mut lib.open());
+            assert!(first.contains(&"2024:11 plan.md".into()) && first.contains(&"a\\b/c.md".into()), "{first:?}");
+            let again = rels(&mut lib.open());
+            assert!(again.contains(&"2024:11 plan.md".into()) && again.contains(&"a\\b/c.md".into()), "read back from the index: {again:?}");
+        }
+    }
+
+    /// Ids another copy wrote that are not plain names (`../x`, `a/b`, `a.b`) are dropped
+    /// from the index and the 回收站, on opening and on a sync refresh, and nothing is
+    /// done by them; the entries with proper ids are untouched.
+    #[test]
+    fn ids_that_are_not_names_are_dropped() {
+        for id in ["../x", "a/b", "a\\b", "a.b", "..", ".", "", "CON", "x:y", " a", "a\u{0}b"] { assert!(!safe_entry_id(id), "{id:?}"); }
+        for id in ["3376bc32-b9ee-5acb-85c2-4b0329cab590", "far", "笔记", "ｆｕｌｌ", "📘"] { assert!(safe_entry_id(id), "{id:?}"); }
+        let t = Trashed { meta: Meta::default(), deleted: now(), root: None };
+        let ok = uuid::Uuid::new_v4().to_string();
+        let kept = checked_trash([("../../x".to_string(), t.clone()), ("a/b".into(), t.clone()), (ok.clone(), t.clone())].into());
+        assert_eq!(kept.keys().collect::<Vec<_>>(), [&ok]);
+
+        let outside = Lib::new("ids-outside");
+        crate::vfs::create_dir_all(&outside.0).unwrap();
+        crate::vfs::write(outside.0.join("victim.xml"), b"keep").unwrap();
+        // From `.quiet/trash/` up to the temporary folder, then into `outside`.
+        let evil = format!("../../../{}/victim", outside.0.file_name().unwrap().to_string_lossy());
+        let lib = Lib::new("ids");
+        let mut a = Store::open_as(lib.0.clone(), &library_key(&lib.0), dev("aaaa")).unwrap();
+        let x = a.create_from(&doc("甲")).unwrap();
+        let y = a.create_from(&doc("乙")).unwrap();
+        a.delete(&y, None).unwrap();
+        crate::vfs::write(lib.0.join("丙.md"), b"c\n").unwrap();
+        meta::commit(&lib.0, &dev("bbbb"), &Default::default(), vec![
+            (evil.clone(), "trashed".into(), meta::trashed_value(&t)),
+            ("../丙".into(), "path".into(), "丙.md".into()),
+            ("a.b".into(), "path".into(), "丁.md".into()),
+        ], &mut vec![]).unwrap();
+        let check = |s: &mut Store| {
+            let list = s.list();
+            assert!(list.iter().any(|e| e.id == x) && list.iter().any(|e| e.meta.rel == "丙.md" && e.id != "../丙"), "{:?}", list.iter().map(|e| (&e.id, &e.meta.rel)).collect::<Vec<_>>());
+            assert!(list.iter().all(|e| safe_entry_id(&e.id)));
+            assert!(s.trash.contains_key(&y) && !s.trash.contains_key(&evil));
+            assert_eq!(s.list_trash().into_iter().map(|e| e.id).collect::<Vec<_>>(), [y.as_str()]);
+            assert!(s.restore(&evil).is_err());
+            s.purge(&evil).unwrap();
+            assert!(outside.0.join("victim.xml").fs_is_file());
+        };
+        // A sync refresh of the copy already open, and a fresh open.
+        check(&mut a);
+        check(&mut Store::open_as(lib.0.clone(), &library_key(&lib.0), dev("aaaa")).unwrap());
+        assert_eq!(a.load(&x).unwrap().title.text, "甲");
+        assert!(!a.restore(&y).unwrap());
+    }
+
+    /// 恢复 puts a page back inside the library whatever its record says: a path
+    /// elsewhere, a name with separators, or a 回收站 file or folder that is a link.
+    #[test]
+    fn restoring_stays_in_the_library() {
+        let outside = Lib::new("untrash-outside");
+        crate::vfs::create_dir_all(&outside.0).unwrap();
+        let lib = Lib::new("untrash");
+        let mut s = lib.open();
+        let root = lib.0.fs_canonicalize().unwrap();
+        // A record with a path elsewhere (a 本机文件 never goes to the 回收站).
+        let a = s.create_from(&doc("甲")).unwrap();
+        s.delete(&a, None).unwrap();
+        // (FORMAT 6 keeps no path in a record; older 回收站 indexes and the old layout did.)
+        s.trash.get_mut(&a).unwrap().meta.path = Some(outside.0.join("planted.xml").to_string_lossy().into_owned());
+        s.untrash(&a, None, None).unwrap();
+        assert!(!outside.0.join("planted.xml").fs_exists());
+        assert!(s.file_path(&a).unwrap().fs_canonicalize().unwrap().starts_with(&root) && !s.index[&a].local());
+        assert!(s.take_warnings().iter().any(|w| w == FROM_OUTSIDE));
+        // A name with separators: a name, no more.
+        let b = s.create_from(&doc("乙")).unwrap();
+        s.delete(&b, None).unwrap();
+        s.trash.get_mut(&b).unwrap().meta.rel = "x/..\\..\\..\\乙.xml".into();
+        s.untrash(&b, None, None).unwrap();
+        let rel = s.index[&b].rel.clone();
+        assert!(!rel.contains('/') && !rel.contains('\\'), "{rel}");
+        assert!(s.file_path(&b).unwrap().fs_canonicalize().unwrap().starts_with(&root));
+        #[cfg(unix)]
+        {
+            // The 回收站 file a link elsewhere: refused, the file left where it is.
+            let c = s.create_from(&doc("丙")).unwrap();
+            s.delete(&c, None).unwrap();
+            let p = s.trash_path(&c);
+            crate::vfs::remove_file(&p).unwrap();
+            crate::vfs::write(outside.0.join("secret.xml"), docxml::serialize(&doc("秘"))).unwrap();
+            std::os::unix::fs::symlink(outside.0.join("secret.xml"), &p).unwrap();
+            assert!(s.restore(&c).is_err());
+            assert!(outside.0.join("secret.xml").fs_is_file() && p.fs_symlink_metadata().is_ok());
+            assert!(s.list().iter().all(|e| e.title != "秘"));
+            crate::vfs::remove_file(&p).unwrap();
+            // The 回收站 folder a link elsewhere.
+            let d = s.create_from(&doc("丁")).unwrap();
+            s.delete(&d, None).unwrap();
+            let trash = s.internal().join("trash");
+            crate::vfs::rename(&trash, outside.0.join("trash")).unwrap();
+            std::os::unix::fs::symlink(outside.0.join("trash"), &trash).unwrap();
+            assert!(s.restore(&d).is_err());
+            assert!(outside.0.join("trash").join(format!("{d}.xml")).fs_is_file());
+        }
+    }
+
+    /// 恢复 into a folder gone from the disk meanwhile: at the top, not an error (#6).
+    #[test]
+    fn restoring_into_a_folder_gone_lands_at_the_top() {
+        let lib = Lib::new("untrash-gone");
+        let mut s = lib.open();
+        let f = s.create_folder("夹", None).unwrap();
+        let a = s.create_from_in(&doc("甲"), Some(&f)).unwrap();
+        let b = s.create_from_in(&doc("乙"), Some(&f)).unwrap();
+        s.delete(&a, None).unwrap();
+        s.delete(&b, None).unwrap();
+        crate::vfs::remove_dir_all(lib.0.join("夹")).unwrap();
+        // `restore` sees it gone; `untrash` alone, as for a page taken along, too.
+        assert!(s.restore(&a).unwrap());
+        assert_eq!(s.index[&a].rel, "甲.xml");
+        s.untrash(&b, Some(f.clone()), None).unwrap();
+        assert_eq!((s.index[&b].rel.as_str(), s.index[&b].parent.as_deref()), ("乙.xml", None));
+        assert_eq!(s.load(&b).unwrap().title.text, "乙");
+    }
+
+    /// 彻底删除 takes a 回收站 file whose record has not arrived yet (FORMAT 6, the
+    /// file came first), and never anything by a name that is not an id (#5).
+    #[test]
+    fn purge_takes_a_file_whose_record_has_not_arrived() {
+        let lib = Lib::new("purge-unrecorded");
+        let mut s = lib.open();
+        assert!(s.v6);
+        let id = uuid::Uuid::new_v4().to_string();
+        let early = s.trash_dir().join(format!("{id}.md"));
+        crate::vfs::write(&early, b"x").unwrap();
+        assert!(s.list_trash().iter().all(|e| e.id != id), "waits for its record");
+        s.purge(&id).unwrap();
+        assert!(!early.fs_exists());
+        // Not an id: nothing goes.
+        let outside = Lib::new("purge-outside");
+        crate::vfs::create_dir_all(&outside.0).unwrap();
+        crate::vfs::write(outside.0.join("victim.xml"), b"keep").unwrap();
+        let evil = format!("../../../{}/victim", outside.0.file_name().unwrap().to_string_lossy());
+        s.purge_many(&[evil, "..".into(), "".into()]).unwrap();
+        assert!(outside.0.join("victim.xml").fs_is_file() && s.trash_dir().fs_is_dir());
+    }
+
+    /// A move's plan that leads anywhere a move never writes (out of the library, through a
+    /// link, the old layout's own files, an unknown entry of `.quiet/`) removes nothing: it
+    /// is kept aside, a warning says so, and the move goes ahead (#2).
+    #[test]
+    fn a_plan_that_leads_elsewhere_is_set_aside() {
+        let outside = Lib::new("plan-outside");
+        crate::vfs::create_dir_all(outside.0.join("dir")).unwrap();
+        crate::vfs::write(outside.0.join("victim.xml"), b"keep").unwrap();
+        let up = format!("../{}", outside.0.file_name().unwrap().to_string_lossy());
+        let plans = |id: &str| vec![
+            serde_json::json!({ "files": [format!("{up}/victim.xml")], "dirs": [], "internal": [], "assets": false }),
+            serde_json::json!({ "files": [], "dirs": [format!("{up}/dir")], "internal": [], "assets": false }),
+            serde_json::json!({ "files": ["link/victim.xml"], "dirs": ["link/dir"], "internal": [], "assets": false }),
+            serde_json::json!({ "files": [], "dirs": [], "internal": [format!("../{up}")], "assets": false }),
+            serde_json::json!({ "files": [], "dirs": [], "internal": ["format.json"], "assets": false }),
+            serde_json::json!({ "files": [format!("docs/{id}.xml"), format!("Docs/{id}.xml")], "dirs": [], "internal": [], "assets": false }),
+            serde_json::json!({ "files": ["甲.xml"], "dirs": [], "internal": ["trash"], "assets": false, "unknown": 1 }),
+        ];
+        for n in 0..7 {
+            if cfg!(not(unix)) && (n == 2 || n == 6) { continue; }
+            let lib = Lib::new("plan-bad");
+            let mut old = Old::new(&lib, 3);
+            let a = old.doc("甲", Meta::default());
+            old.write();
+            let plan = plans(&a).remove(n);
+            crate::vfs::create_dir_all(lib.0.join(".quiet")).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&outside.0, lib.0.join("link")).unwrap();
+            if n == 6 {
+                // `.quiet/trash` a link elsewhere: a plan naming it is taken (it is one a move
+                // writes), and the link goes, not what it leads to.
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(outside.0.join("dir"), lib.0.join(".quiet/trash")).unwrap();
+                crate::vfs::write(outside.0.join("dir/inside.xml"), b"keep").unwrap();
+            }
+            crate::vfs::write(lib.0.join(".quiet/migration.json"), serde_json::to_vec(&plan).unwrap()).unwrap();
+            let mut warnings = vec![];
+            migrate::run(&lib.0, &mut warnings).unwrap_or_else(|e| panic!("plan {n} locked the library: {e}"));
+            assert!(outside.0.join("victim.xml").fs_is_file() && outside.0.join("dir").fs_is_dir(), "plan {n}");
+            let rejected = lib.0.join(".quiet/migration.json.rejected");
+            if n == 6 {
+                assert!(outside.0.join("dir/inside.xml").fs_is_file() && !rejected.fs_exists() && warnings.is_empty(), "{warnings:?}");
+            } else {
+                assert!(rejected.fs_is_file() && !lib.0.join(".quiet/migration.json").fs_exists(), "plan {n}");
+                assert!(warnings.iter().any(|w| w.contains("migration.json.rejected")), "plan {n}: {warnings:?}");
+            }
+            #[cfg(unix)]
+            let _ = crate::vfs::remove_file(lib.0.join("link"));
+            let mut s = lib.open();
+            assert_eq!(s.list().into_iter().filter(|e| e.meta.folder.is_none()).map(|e| e.title).collect::<Vec<_>>(), ["甲"], "plan {n}");
+            assert_eq!(s.load(&a).unwrap().title.text, "甲", "plan {n}");
+        }
+        // At launch the warning reaches the library's warnings.
+        let lib = Lib::new("plan-bad-launch");
+        let mut old = Old::new(&lib, 3);
+        old.doc("甲", Meta::default());
+        old.write();
+        crate::vfs::create_dir_all(lib.0.join(".quiet")).unwrap();
+        crate::vfs::write(lib.0.join(".quiet/migration.json"), serde_json::to_vec(&plans("x").remove(0)).unwrap()).unwrap();
+        let mut s = Store::open_library(lib.0.clone()).unwrap();
+        assert!(s.migrated.is_some() && s.take_warnings().iter().any(|w| w.contains("migration.json.rejected")));
+        assert!(outside.0.join("victim.xml").fs_is_file());
     }
 
     /// 清空回收站 writes the 回收站's index once.

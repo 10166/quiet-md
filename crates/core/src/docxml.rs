@@ -472,7 +472,7 @@ fn parse_table(e: &Element) -> Table {
                 rows[r][c] = TableCell {
                     blocks: non_empty(parse_blocks(&td.children)),
                     bg: td.attr("background-color").map(|s| ColorName(s.into())),
-                    valign: td.attr("vertical-align").map(str::to_string),
+                    valign: td.attr("vertical-align").filter(|v| matches!(*v, "top" | "center" | "middle" | "bottom")).map(str::to_string),
                     colspan: colspan as u32,
                     rowspan: rowspan as u32,
                 };
@@ -1387,6 +1387,18 @@ mod tests {
         let doc = parse("<title>T</title><source path=\"/x/y.mp4\"/>").unwrap();
         let BlockKind::File(f) = &doc.blocks[0].kind else { panic!("file expected") };
         assert_eq!((f.name.as_str(), f.view), ("y.mp4", FileView::Card));
+    }
+
+    /// A cell's 垂直对齐 is one of the four kept; anything else is not read.
+    #[test]
+    fn unknown_vertical_align_is_not_read() {
+        let cell = |v: &str| {
+            let doc = parse(&format!("<title>T</title><table><tbody><tr><td vertical-align=\"{v}\"><p>x</p></td></tr></tbody></table>")).unwrap();
+            let BlockKind::Table(t) = &doc.blocks[0].kind else { panic!("table expected") };
+            t.rows[0][0].valign.clone()
+        };
+        for v in ["top", "center", "middle", "bottom"] { assert_eq!(cell(v).as_deref(), Some(v)); }
+        for v in ["x;background:url(//e.x)", "middle&quot; onclick=&quot;x", "Middle", ""] { assert_eq!(cell(v), None, "{v}"); }
     }
 
     /// Every block kind, in the canonical saved form: loading and saving it changes nothing.
