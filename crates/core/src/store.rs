@@ -20,6 +20,8 @@ use web_time::UNIX_EPOCH;
 pub use file_history::{FileState, FileDelta, FileChanges};
 #[path = "layout.rs"] mod layout;
 pub use layout::{file_name_for, relative, resolve, file_link};
+#[path = "shape.rs"] mod shape;
+pub use shape::FolderShape;
 use layout::{parent_rel, base_name, stem_of, join_rel};
 #[path = "migrate.rs"] mod migrate;
 #[path = "meta.rs"] mod meta;
@@ -1106,12 +1108,7 @@ impl Store {
     /// document or folder is added, removed or renamed (by hand, or a model
     /// writing a note), not when one is saved. Cheap enough to poll.
     pub fn shape_at(root: &Path) -> u64 {
-        use std::hash::{Hash, Hasher};
-        // By name: a `.xml` that is not ours changes nothing shown, and `list` looks inside.
-        let found = layout::scan(&if Self::flat_at(root) { root.join("docs") } else { root.to_path_buf() }, &mut |_, _, _, _| true);
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (found.dirs, found.docs, found.pending).hash(&mut h);
-        h.finish()
+        shape::read(&shape::directory(root), &mut |_| {}).0
     }
 
     /// 设置 › 文档库 › 未使用资源 (#237): the files at the top of the asset
@@ -4578,6 +4575,45 @@ mod tests {
         let e = s.list().into_iter().find(|e| e.meta.rel == "model.md").unwrap();
         assert!(e.meta.markdown);
         assert!(e.body.contains("Written by a model"), "{:?}", e.body);
+    }
+
+    #[test]
+    fn folder_poll_follows_external_changes_and_ignore_rules() {
+        let lib = Lib::new("poll-shape");
+        let _store = lib.open();
+        let dir = lib.0.join("nested");
+        let mut folder = FolderShape::default();
+        let mut poll = || {
+            let shape = folder.poll(&lib.0);
+            assert_eq!(shape, Store::shape_at(&lib.0));
+            shape
+        };
+        crate::vfs::create_dir_all(&dir).unwrap();
+        let empty = poll();
+        assert_eq!(poll(), empty);
+        let note = dir.join("one.md");
+        crate::vfs::write(&note, "first").unwrap();
+        let one = poll();
+        assert_ne!(one, empty);
+        crate::vfs::write(&note, "edited").unwrap();
+        assert_eq!(poll(), one);
+        crate::vfs::rename(note, dir.join("two.md")).unwrap();
+        let two = poll();
+        assert_ne!(two, one);
+        let ignore = dir.join(".gitignore");
+        crate::vfs::write(&ignore, "two.md").unwrap();
+        assert_eq!(poll(), empty);
+        crate::vfs::write(ignore, "one.md").unwrap();
+        assert_eq!(poll(), two);
+        let info = dir.join(".git/info");
+        crate::vfs::create_dir_all(&info).unwrap();
+        assert_eq!(poll(), two);
+        crate::vfs::write(info.join("exclude"), "two.md").unwrap();
+        assert_eq!(poll(), empty);
+        crate::vfs::remove_file(info.join("exclude")).unwrap();
+        assert_eq!(poll(), two);
+        crate::vfs::remove_file(dir.join("two.md")).unwrap();
+        assert_eq!(poll(), empty);
     }
 
     #[test]

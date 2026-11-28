@@ -2,7 +2,7 @@
 //!   TMPDIR=<dir's parent> cargo run --release -p fdl_core --example add_folder_bench -- <dir> [rounds]
 //! The folder must be under `$TMPDIR`, so what this computer keeps about it goes there too.
 use std::time::Instant;
-use fdl_core::store::Store;
+use fdl_core::store::{FolderShape, Store};
 
 fn rss_mb() -> f64 {
     let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
@@ -28,4 +28,9 @@ fn main() {
     let t = Instant::now();
     let shape = Store::shape_at(&dir);
     println!("shape_at again (2 s poll)       {:>8.0} ms  hash {shape:x}", t.elapsed().as_secs_f64() * 1e3);
+    let mut folder = FolderShape::default();
+    assert_eq!(folder.poll(&dir), shape);
+    let t = Instant::now();
+    for _ in 0..20 { assert_eq!(folder.poll(&dir), shape); }
+    println!("unchanged folder poll (20 mean) {:>8.2} ms", t.elapsed().as_secs_f64() * 1e3 / 20.);
 }
