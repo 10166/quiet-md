@@ -30,7 +30,7 @@ lipo "$binary" -verify_arch "$arch"
 lipo "$cli" -verify_arch "$arch"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=$(mktemp -d "$PWD/dist-release.XXXXXX")
-app="$out/quiet.md.app"
+app="$out/Quiet.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$cli" "$app/Contents/MacOS/"
 # Kept beside the package, not in it: resolves the addresses a panic logs
@@ -49,8 +49,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>Quiet.md</string>
-<key>CFBundleDisplayName</key><string>Quiet.md</string>
+<key>CFBundleName</key><string>Quiet</string>
+<key>CFBundleDisplayName</key><string>Quiet</string>
 <key>CFBundleIdentifier</key><string>com.s1dashu.quietmd</string>
 <key>CFBundleExecutable</key><string>quiet_md</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -59,7 +59,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleVersion</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSDocumentsFolderUsageDescription</key><string>Quiet.md 将笔记保存在文稿中的 Quiet Notes 文件夹。</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Quiet 将笔记保存在文稿中的 Quiet Notes 文件夹。</string>
   <key>CFBundleDocumentTypes</key><array><dict>
     <key>CFBundleTypeName</key><string>Markdown</string>
     <key>CFBundleTypeRole</key><string>Editor</string>
@@ -109,24 +109,21 @@ fi
 archive="$out/quiet-md-$version-macos-$arch$suffix.zip"
 # No extended attributes: ditto stores them as `._*` entries, which unzip and
 # other tools unpack as real files inside the bundle, breaking its signature
-# ("damaged and can't be opened", #407).
-ditto -c -k --norsrc --noextattr --noqtn --keepParent "$app" "$archive"
+# ("damaged and can't be opened", #407). The bundle goes in as quiet.md.app, its name
+# before 0.2.1: the updater of 0.2.0 and earlier looks for it (the signature does not
+# cover the folder's name); later updaters take either and install Quiet.app.
+legacy="$out/zip-root/quiet.md.app"
+mkdir "$out/zip-root"
+ditto --norsrc --noextattr --noqtn "$app" "$legacy"
+ditto -c -k --norsrc --noextattr --noqtn --keepParent "$legacy" "$archive"
+rm -rf "$out/zip-root"
 if unzip -l "$archive" | grep '/\._' >/dev/null; then echo "AppleDouble entries in $archive" >&2; exit 1; fi
 (cd "$out" && shasum -a 256 "$(basename "$archive")" > "$(basename "$archive").sha256")
 # The download people install from: the same stapled .app beside an /Applications link to drag it onto,
-# LZMA-compressed (ULMO, macOS 10.15+), about a fifth smaller than the zip.
+# in a laid-out window (make-dmg.sh), about a fifth smaller than the zip.
 # The zip above stays the in-app updater's package (latest/update-*.json); both hold the same bundle.
 dmg="$out/quiet-md-$version-macos-$arch$suffix.dmg"
-stage="$out/dmg-root"
-mkdir "$stage"
-ditto --norsrc --noextattr --noqtn "$app" "$stage/quiet.md.app"
-ln -s /Applications "$stage/Applications"
-# hdiutil now and then fails with "Resource busy" on CI runners; a retry gets through.
-for try in 1 2 3; do
-  hdiutil create -quiet -volname "Quiet.md" -srcfolder "$stage" -fs HFS+ -format ULMO "$dmg" && break
-  [ $try = 3 ] && exit 1; rm -f "$dmg"; sleep 5
-done
-rm -rf "$stage"
+SIGNING_IDENTITY="$SIGNING_IDENTITY" scripts/make-dmg.sh "$app" "$dmg"
 if [ "$SIGNING_IDENTITY" = - ]; then
   codesign --force --sign - "$dmg"
 else
@@ -149,7 +146,7 @@ hdiutil verify -quiet "$dmg"
 mount=$(mktemp -d)
 hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mount" "$dmg"
 check=0
-codesign --verify --deep --strict "$mount/quiet.md.app" && [ -L "$mount/Applications" ] || check=1
+codesign --verify --deep --strict "$mount/Quiet.app" && [ -L "$mount/Applications" ] || check=1
 hdiutil detach -quiet "$mount"; rmdir "$mount"
 [ $check = 0 ] || { echo "$dmg: the app inside does not verify" >&2; exit 1; }
 (cd "$out" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
