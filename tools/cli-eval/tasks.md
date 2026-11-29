@@ -1,4 +1,4 @@
-You are evaluating a command line tool called `quiet` that agents use to work in a notes library (Quiet.md). Act as a user's assistant who has only this tool to work with the library.
+You are evaluating a command line tool called `quiet` that agents use to work in a notes library (Quiet). Act as a user's assistant who has only this tool to work with the library.
 
 RULES
 - Use ONLY the wrapper at QUIET (given below) for every library operation. Never read or write the library folder directly, and never touch ~/Documents.

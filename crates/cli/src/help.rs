@@ -4,7 +4,7 @@
 
 use crate::fail::{R, fail};
 
-pub const HELP: &str = "quiet — read, search, edit and script a Quiet.md library
+pub const HELP: &str = "quiet — read, search, edit and script a Quiet library
 
   quiet ls [FOLDER] [-r] [--kind doc|md|board|table|folder]
   quiet find WORDS… [--in FOLDER] [--limit N]
@@ -33,8 +33,8 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet.md libra
   quiet trash | quiet untrash NAME       the trash, and bringing a document back
   quiet import FILE… [--in FOLDER]       Markdown, DocxXML, CSV, .excalidraw
 
-  quiet folders [add PATH | remove NAME] the folders Quiet.md's sidebar lists
-  quiet open DOC[#REF] | --folder F | --trash   show it in Quiet.md, at that block
+  quiet folders [add PATH | remove NAME] the folders Quiet's sidebar lists
+  quiet open DOC[#REF] | --folder F | --trash   show it in Quiet, at that block
 
   quiet run [FILE|-] [-e CODE]           a JavaScript script, as one transaction
   quiet call OP [JSON]                   any operation by name (what run's lib calls)
@@ -45,17 +45,17 @@ pub const HELP: &str = "quiet — read, search, edit and script a Quiet.md libra
   quiet telemetry [on|off|status]        the anonymous daily usage counts
 
 Writes take --dry-run (show the diff, write nothing) and --expect-rev REV.
-Paths start with a top-level folder: the first part is one of the folders Quiet.md
-has open on this computer (`quiet ls` lists them), e.g. Quiet.md/工作/周报.
+Paths start with a top-level folder: the first part is one of the folders Quiet
+has open on this computer (`quiet ls` lists them), e.g. Quiet Notes/工作/周报.
 DOC is such a path (extension optional), a path or title only one document
 has, or an id. REF is what outline/blocks print (#3~k7f2: position and
 fingerprint), a position (#2.1) or a heading's text. New things go to the
 --in folder, else the first folder. Global: --library DIR (that folder on its
 own, paths starting in it), --json.
 
-quiet ships inside Quiet.md (https://quiet.md). On macOS, Settings › 连接
+quiet ships inside Quiet (https://quiet.md). On macOS, Settings › 连接
 Agent › 安装命令行工具 links it into ~/.local/bin (or link
-/Applications/quiet.md.app/Contents/MacOS/quiet there yourself); Homebrew's
+/Applications/Quiet.app/Contents/MacOS/quiet there yourself); Homebrew's
 cask and the Windows installer put it on the PATH; on Linux it is bin/quiet
 in the .tar.gz, and the AppImage runs it when called as quiet. The agent
 skill: npx skills add s1dashu/quiet-md.";
@@ -64,7 +64,7 @@ skill: npx skills add s1dashu/quiet-md.";
 const COMMANDS: &[(&[&str], &str)] = &[
     (&["ls"], "quiet ls [FOLDER] [-r] [--kind doc|md|board|table|folder]
 
-Lists a folder; with none, the top-level folders: those Quiet.md has open, where each
+Lists a folder; with none, the top-level folders: those Quiet has open, where each
 is on disk and whether it opens (two of one name: use its key, which --json
 shows, as the first part of a path). -r goes into subfolders. Each line:
 path, [kind], last modified.
@@ -108,7 +108,7 @@ The whole library: files that do not parse, mentions of documents that are
 gone, empty documents, pictures and files no document uses."),
     (&["new"], "quiet new TITLE [--in FOLDER] [--md TEXT|-] [--kind doc|md|board|table] [--fields A,B,… | --csv TEXT|-] [--open]
 
---open shows it in Quiet.md once written, as 新建 there does (`quiet open`).
+--open shows it in Quiet once written, as 新建 there does (`quiet open`).
 
 A new document (DocxXML; --kind md or --markdown for a .md file), its body
 from Markdown; an empty board; or a 数据库 with the columns --fields names,
@@ -282,7 +282,7 @@ An MCP server on stdin/stdout with two tools: `quiet` (a command line) and
 an MCP client's settings: {\"command\": \"quiet\", \"args\": [\"mcp\"]}"),
     (&["folders"], "quiet folders [ls] | quiet folders add PATH [--force] | quiet folders remove NAME|PATH|KEY
 
-The top-level folders Quiet.md's sidebar lists on this computer (主页), as
+The top-level folders Quiet's sidebar lists on this computer (主页), as
 添加文件夹 / 从侧栏移除 in the app keep them: each line is name, path on disk,
 key, and `default` for the one new things go to. `add` opens a folder where it
 is (nothing is copied; a hidden .quiet folder is made in it); it must exist,
@@ -290,20 +290,20 @@ not be open already, not be inside one that is open, not hold one, and not be
 a disk's top, the home folder or a system folder. A code project or a folder
 with a great many files asks first, as the app does: --force adds it anyway.
 `remove` takes it off the sidebar; its files stay as they are. A running
-Quiet.md shows the change within a few seconds. --dry-run checks, writes nothing.
+Quiet shows the change within a few seconds. --dry-run checks, writes nothing.
 
   quiet folders add ~/Documents/Notes
   quiet folders remove Notes"),
     (&["open"], "quiet open DOC[#REF] [--dry-run] | quiet open --folder FOLDER | quiet open --trash
 
-Shows the document in Quiet.md, scrolled to the block REF names and with that
+Shows the document in Quiet, scrolled to the block REF names and with that
 block selected (REF as `quiet read` takes it: #3~k7f2, #2.1 or a heading's
 text), a folder's page (a top-level folder's name opens its own), or the
-trash (after `quiet rm`, say). `quiet new … --open` opens what it made. Quiet.md
+trash (after `quiet rm`, say). `quiet new … --open` opens what it made. Quiet
 is launched if it isn't running. It goes through a quietmd:// link, which only
 navigates: it prints the link; --dry-run prints it without opening it. The
-link goes to the installed Quiet.md (a development preview does not take them). With
---library DIR, that folder must be open in Quiet.md (`quiet folders add`).
+link goes to the installed Quiet (a development preview does not take them). With
+--library DIR, that folder must be open in Quiet (`quiet folders add`).
 
   quiet open 工作/周报#风险
   quiet open --folder 工作/项目"),
@@ -329,7 +329,7 @@ telemetry.quiet.md, with quiet's version and the system (macos/windows, arm or
 x86). `status` shows what is kept and waiting; `off` stops it and forgets the
 id. Nothing is counted while DO_NOT_TRACK or QUIET_NO_TELEMETRY is set, in CI,
 or while Settings › General › Anonymous usage statistics (设置 › 通用 › 匿名使用统计)
-is off in Quiet.md (untouched, it follows Check for updates automatically)."),
+is off in Quiet (untouched, it follows Check for updates automatically)."),
     (&["guide", "skill"], "quiet guide
 quiet guide import [--in FOLDER] [--lang zh|en]
 
@@ -339,14 +339,14 @@ s1dashu/quiet-md) carries the same guide as its reference.
 
 `guide import` is Settings › About › Import the latest guide (设置 › 关于 ›
 导入最新的开始指南): the Getting started guide (开始指南) that comes with this
-version, as a new folder at the top of a top-level folder: \"Quiet.md Guide\",
-or \"Quiet.md 指南\" in Chinese, numbered when the name is taken. Nothing there
+version, as a new folder at the top of a top-level folder: \"Quiet Guide\",
+or \"Quiet 指南\" in Chinese, numbered when the name is taken. Nothing there
 is overwritten; pictures the library already has under another file of the
 same name go to .assets/guides-2/ (and so on). --in picks the top-level folder
-(default: the one Quiet.md first put the guide in, else the first); --lang
-the guide's language (default: Quiet.md's, Chinese for 简体中文, else English).
+(default: the one Quiet first put the guide in, else the first); --lang
+the guide's language (default: Quiet's, Chinese for 简体中文, else English).
 
-  quiet guide import --in Quiet.md --lang en"),
+  quiet guide import --in \"Quiet Notes\" --lang en"),
 ];
 
 pub fn of(cmd: Option<&str>) -> R<String> {

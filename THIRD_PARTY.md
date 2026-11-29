@@ -1,6 +1,6 @@
 # Third-party components and assets
 
-Quiet.md is distributed under the [MIT license](LICENSE). The following third-party code and assets ship with the application.
+Quiet is distributed under the [MIT license](LICENSE). The following third-party code and assets ship with the application.
 
 ## Rust dependencies
 
@@ -782,7 +782,7 @@ rough.js, hachure-fill, points-on-curve, points-on-path, path-data-parser, perfe
 
 ## Windows runtime
 
-The Windows installer includes an unmodified Microsoft Visual C++ Runtime, `vcruntime140.dll`, copied from the Visual Studio x64 Redistributable directory. Microsoft's redistribution terms govern this DLL separately from Quiet.md's MIT license. The source repository does not contain the binary. See [Visual Studio 2022 Redistribution](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).
+The Windows installer includes an unmodified Microsoft Visual C++ Runtime, `vcruntime140.dll`, copied from the Visual Studio x64 Redistributable directory. Microsoft's redistribution terms govern this DLL separately from Quiet's MIT license. The source repository does not contain the binary. See [Visual Studio 2022 Redistribution](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution).
 
 ## Fonts
 

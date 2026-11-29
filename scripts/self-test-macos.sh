@@ -15,6 +15,7 @@ place=$(mktemp -d "${TMPDIR:-/tmp}/quiet-md 自检 安装.XXXXXX")
 trap 'rm -rf "$place"' EXIT
 # unzip, as third-party tools do: stray `._*` entries would break the seal.
 unzip -q "$zip" -d "$place"
+# The zip keeps the bundle's name from before 0.2.1 (Quiet.app since): older updaters look for it.
 app="$place/quiet.md.app"
 codesign --verify --deep --strict "$app"
 # A notarized package also passes Gatekeeper as downloaded.

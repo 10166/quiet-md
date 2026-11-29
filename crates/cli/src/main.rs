@@ -1,4 +1,4 @@
-//! `quiet`: the Quiet.md library from the command line. Each command is one
+//! `quiet`: the Quiet library from the command line. Each command is one
 //! `Session` operation and its commit; `quiet run` hands the same operations
 //! to a JavaScript script, and `quiet mcp` both to an MCP client. Output is
 //! compact text, `--json` for JSON; errors go to stderr with a code and a
@@ -397,7 +397,7 @@ pub fn execute(raw: Vec<String>, mut input: Input, out: &mut String) -> R<()> {
         } else { *out += &output::report(&report, dry); }
     }
     if json_out { *out += &format!("{v}\n"); }
-    // `new … --open`: written, then shown in Quiet.md, as 新建 there opens what it made.
+    // `new … --open`: written, then shown in Quiet, as 新建 there opens what it made.
     if cmd == "new" && a.has("open") && !dry && let Some(path) = v.get("path").and_then(Value::as_str) {
         let mut s = Session::open(a.get("library"))?;
         let mut how = parse(vec![path.to_string()])?;

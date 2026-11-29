@@ -1,4 +1,4 @@
-# Quiet.md 设计系统
+# Quiet 设计系统
 
 状态：**2026-11-22 定稿**（用户定的）。先在数据表上落地，正在推到整个应用（进度见 [COMPONENTS.md](COMPONENTS.md)）。和代码对不上时以代码为准：token 在 `src/design/mod.rs`，组件在 `src/design/` 的各个文件，所有组件的查看面板在 `src/gallery/`。
 

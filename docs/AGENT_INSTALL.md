@@ -1,11 +1,11 @@
-# Installing Quiet.md for an AI agent
+# Installing Quiet for an AI agent
 
 These instructions are for an AI coding agent (Claude Code, Codex or another)
-that a user asked to "install the Quiet.md skill and CLI". Follow the steps in
+that a user asked to "install the Quiet skill and CLI". Follow the steps in
 order and use the section for the agent you are. Ask the user before changing
 their shell profile.
 
-Quiet.md is a local-first notes app. Its documents are files on the user's
+Quiet is a local-first notes app. Its documents are files on the user's
 computer, and the `quiet` command reads and writes them. The `quiet-md` skill
 teaches you to use that command. Install both: the skill does nothing without
 the command.
@@ -19,15 +19,15 @@ quiet --version
 ```
 
 If it prints `quiet <version>`, go to step 2. Otherwise the command ships
-inside the Quiet.md app:
+inside the Quiet app:
 
-- **macOS:** the app is at `/Applications/quiet.md.app`. Ask the user to open
-  Quiet.md and click **Settings › Agent › Install Command**
+- **macOS:** the app is at `/Applications/Quiet.app`. Ask the user to open
+  Quiet and click **Settings › Agent › Install Command**
   (设置 › Agent › 安装命令行工具; called Agent Connector / 连接 Agent in 0.2.0), or link it yourself (no administrator password needed):
 
   ```sh
   mkdir -p ~/.local/bin
-  ln -sf /Applications/quiet.md.app/Contents/MacOS/quiet ~/.local/bin/quiet
+  ln -sf /Applications/Quiet.app/Contents/MacOS/quiet ~/.local/bin/quiet
   ```
 
   If `~/.local/bin` is not on `PATH`, ask the user before adding
@@ -38,10 +38,10 @@ inside the Quiet.md app:
 - **Linux:** `quiet` is in the package's `bin/` folder, beside `quiet_md`.
   Link it into a folder on `PATH`, e.g. `ln -sf <package>/bin/quiet ~/.local/bin/quiet`.
 
-If Quiet.md is not installed, its app has no `quiet` inside, or `quiet
+If Quiet is not installed, its app has no `quiet` inside, or `quiet
 --version` is below 0.2.0 (versions without 连接 Agent / Agent Connector in
 Settings, which also lack commands the skill uses), tell the user to update to
-the latest Quiet.md from https://quiet.md and open it once, then continue.
+the latest Quiet from https://quiet.md and open it once, then continue.
 
 ## 2. Install the skill
 
@@ -86,7 +86,7 @@ quiet --version
 quiet ls
 ```
 
-`quiet ls` lists the folders Quiet.md has open. If it says there are none,
+`quiet ls` lists the folders Quiet has open. If it says there are none,
 the user can name the folder their notes are in and `quiet folders add PATH`
-puts it in Quiet.md's sidebar. Then tell the user it is installed, and that a
+puts it in Quiet's sidebar. Then tell the user it is installed, and that a
 new session picks up the skill.

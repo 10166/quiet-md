@@ -8,7 +8,7 @@ cask "quietmd" do
   # The zip, not the DMG people download: it is the package the in-app updater installs (auto_updates),
   # so brew and the app swap in byte-identical bundles, and unpacking it needs no hdiutil mount.
   url "https://github.com/s1dashu/quiet-md/releases/download/v#{version}/quiet-md-#{version}-macos-#{arch}.zip"
-  name "Quiet.md"
+  name "Quiet"
   desc "Local-first editor for Markdown notes, documents, tables and boards"
   homepage "https://quiet.md/"
 
@@ -20,10 +20,11 @@ cask "quietmd" do
   auto_updates true
   depends_on macos: :ventura
 
-  app "quiet.md.app"
+  # The zip names the bundle quiet.md.app (its name before 0.2.1) for older updaters; it installs as Quiet.app.
+  app "quiet.md.app", target: "Quiet.app"
   # The `quiet` command line tool inside the app, linked onto the PATH. Releases up to 0.1.14 do not
   # have it: the tap's cask takes this line from the first release that does.
-  binary "#{appdir}/quiet.md.app/Contents/MacOS/quiet"
+  binary "#{appdir}/Quiet.app/Contents/MacOS/quiet"
 
   # The library (~/Documents/Quiet Notes by default, Quiet.md from earlier versions) holds the user's notes and is never removed.
   zap trash: [

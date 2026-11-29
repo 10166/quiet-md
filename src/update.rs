@@ -88,6 +88,8 @@ pub fn init(cx: &mut App) {
             cx.background_executor().timer(Duration::from_secs(12 * 3600)).await;
         }
     }).detach();
+    #[cfg(target_os = "macos")]
+    cx.background_executor().spawn(async { tidy_renamed() }).detach();
     // The policy, regardless of 自动检查更新: soon after launch, then whenever it is due.
     cx.spawn(async |cx| {
         cx.background_executor().timer(Duration::from_secs(3)).await;
@@ -141,7 +143,7 @@ pub fn check(manual: bool, cx: &mut App) {
 
 /// A toast in the front window: the version and the sidebar's 更新 pill.
 fn announce(version: &str, cx: &mut App) {
-    let t = crate::design::Toast::new(crate::ui::ToastKind::Info, crate::localized_format!("Quiet.md {} 已发布", "Quiet.md {} is available", version))
+    let t = crate::design::Toast::new(crate::ui::ToastKind::Info, crate::localized_format!("Quiet {} 已发布", "Quiet {} is available", version))
         .description(crate::settings::tr("点侧栏顶部的「更新」安装", "Click Update at the top of the sidebar to install it"));
     let window = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<crate::app::Workspace>());
     if let Some(w) = window { let _ = w.update(cx, |ws, _, cx| ws.show_toast_with(t, cx)); }
@@ -365,8 +367,8 @@ pub fn prompt(window: &mut Window, cx: &mut Context<crate::app::Workspace>) -> O
     let state = state(cx);
     if blocking(cx) {
         let State::Ready(m, _) = &state else { return None };
-        let body = crate::localized_format!("这个版本需要更新后才能继续使用。{} 已下载好，重启即可完成更新，打开的文档会先保存。", "This version must be updated before you continue. Version {} is downloaded; Quiet.md restarts to finish, and open documents are saved first.", m.version);
-        let dialog = Dialog::alert("forced-update-dialog").title(tr("需要更新 Quiet.md", "Quiet.md needs to update"))
+        let body = crate::localized_format!("这个版本需要更新后才能继续使用。{} 已下载好，重启即可完成更新，打开的文档会先保存。", "This version must be updated before you continue. Version {} is downloaded; Quiet restarts to finish, and open documents are saved first.", m.version);
+        let dialog = Dialog::alert("forced-update-dialog").title(tr("需要更新 Quiet", "Quiet needs to update"))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().flex().flex_col().gap(px(8.))
                 .children(f.message().map(|t| div().child(ui::ui_para(t.to_string()))))
@@ -510,7 +512,8 @@ fn fetch_package(m: &Manifest) -> Result<PathBuf, String> {
     {
         let unpacked = dir.join("app");
         run(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&file).arg(&unpacked))?;
-        let app = unpacked.join("quiet.md.app");
+        // Quiet.app from 0.2.1 on; the zip keeps the old quiet.md.app so 0.2.0 and earlier still update.
+        let app = ["Quiet.app", "quiet.md.app"].map(|n| unpacked.join(n)).into_iter().find(|a| a.is_dir()).ok_or_else(|| failed("bundle"))?;
         run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app)).map_err(|_| failed("codesign"))?;
         // Signed by the same team as this copy (unsigned only against unsigned, when testing).
         let mine = app_bundle().and_then(|a| team(&a));
@@ -706,17 +709,63 @@ fn team(app: &Path) -> Option<String> {
 }
 
 /// Waits for `pid` to exit, swaps the bundles (putting the old one back if the
-/// new one cannot move in) and opens whichever is in place. `open` starts apps
-/// without the caller's environment, so a copy run with its own library
-/// (`QUIET_MD_HOME`) or update folder gets them back through `--env`.
+/// new one cannot move in) and opens whichever is in place. The new bundle goes
+/// in at `dest`: the running one's path, or Quiet.app beside an old quiet.md.app
+/// (the app's name before 0.2.1). `open` starts apps without the caller's
+/// environment, so a copy run with its own library (`QUIET_MD_HOME`) or update
+/// folder gets them back through `--env`.
 #[cfg(target_os = "macos")]
-const SWAP: &str = r#"pid=$1 app=$2 new=$3 old=$4
-shift 4
+const SWAP: &str = r#"pid=$1 app=$2 new=$3 old=$4 dest=$5
+shift 5
 while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
 if mv "$app" "$old"; then
-  if mv "$new" "$app"; then rm -rf "$old"; else mv "$old" "$app"; fi
-fi
-/usr/bin/open -n "$@" "$app""#;
+  if mv "$new" "$dest"; then rm -rf "$old"; else mv "$old" "$app"; dest=$app; fi
+else dest=$app; fi
+/usr/bin/open -n "$@" "$dest""#;
+
+/// After the rename to Quiet.app (0.2.1), for a copy running as Quiet.app: links to
+/// the `quiet` tool in a quiet.md.app beside it (Settings › Agent's, Homebrew's,
+/// one made by hand) point here again, and that old copy, left beside a new
+/// download, goes to the Trash unless it is running. Only a bundle of this app.
+#[cfg(target_os = "macos")]
+fn tidy_renamed() {
+    use objc::runtime::{BOOL, Object};
+    use objc::{class, msg_send, sel, sel_impl};
+    let Some(me) = app_bundle() else { return };
+    if renamed(&me) != me || me.file_name().is_some_and(|n| n.eq_ignore_ascii_case("quiet.md.app")) { return }
+    let old = me.with_file_name("quiet.md.app");
+    let (old_cli, cli) = (old.join("Contents/MacOS/quiet"), me.join("Contents/MacOS/quiet"));
+    let links = [dirs::home_dir().map(|h| h.join(".local/bin/quiet")), Some("/usr/local/bin/quiet".into()), Some("/opt/homebrew/bin/quiet".into())];
+    for link in links.into_iter().flatten() {
+        if std::fs::read_link(&link).is_ok_and(|t| t == old_cli) && cli.exists() {
+            let _ = std::fs::remove_file(&link).and_then(|_| std::os::unix::fs::symlink(&cli, &link));
+        }
+    }
+    // Same name on a case-insensitive disk: this is the old copy (renamed() said so above).
+    if !old.is_dir() || old.canonicalize().ok() == me.canonicalize().ok() { return }
+    let id = Command::new("/usr/bin/plutil").args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"]).arg(old.join("Contents/Info.plist")).output();
+    if !id.is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "com.s1dashu.quietmd") { return }
+    let running = Command::new("/usr/bin/pgrep").arg("-f").arg(old.join("Contents/MacOS/quiet_md")).stdout(Stdio::null()).status();
+    if running.is_ok_and(|s| s.success()) { return }
+    let path = old.to_string_lossy().into_owned();
+    unsafe {
+        let ns: *mut Object = msg_send![class!(NSString), alloc];
+        let ns: *mut Object = msg_send![ns, initWithBytes:path.as_ptr() length:path.len() encoding:4usize];
+        let url: *mut Object = msg_send![class!(NSURL), fileURLWithPath:ns];
+        let fm: *mut Object = msg_send![class!(NSFileManager), defaultManager];
+        let _: BOOL = msg_send![fm, trashItemAtURL:url resultingItemURL:std::ptr::null_mut::<*mut Object>() error:std::ptr::null_mut::<*mut Object>()];
+        let _: () = msg_send![ns, release];
+    }
+}
+
+/// Where an update of the bundle at `app` goes: Quiet.app in place of quiet.md.app
+/// (renamed with the app, 0.2.1) unless a Quiet.app is there already; else `app`.
+#[cfg(target_os = "macos")]
+fn renamed(app: &Path) -> PathBuf {
+    let dest = app.with_file_name("Quiet.app");
+    let old = app.file_name().is_some_and(|n| n.eq_ignore_ascii_case("quiet.md.app"));
+    if old && std::fs::symlink_metadata(&dest).is_err() { dest } else { app.to_path_buf() }
+}
 
 #[cfg(target_os = "macos")]
 fn start_installer(new: &Path) -> Result<(), String> {
@@ -724,14 +773,14 @@ fn start_installer(new: &Path) -> Result<(), String> {
     let app = app_bundle().ok_or_else(|| crate::settings::tr("找不到正在运行的应用", "Could not find the running app").to_string())?;
     let parent = app.parent().ok_or("parent")?;
     if app.to_string_lossy().contains("/AppTranslocation/") {
-        return Err(crate::settings::tr("请先把 Quiet.md 移到「应用程序」文件夹，再更新", "Move Quiet.md to the Applications folder first, then update").into());
+        return Err(crate::settings::tr("请先把 Quiet 移到「应用程序」文件夹，再更新", "Move Quiet to the Applications folder first, then update").into());
     }
     // The folder must take the new bundle (a standard user cannot write to /Applications).
     let probe = parent.join(format!(".quiet.md-update-{}", fdl_core::vfs::process_id()));
     if let Err(e) = std::fs::create_dir(&probe) {
         // Opened straight from the mounted .dmg (/Volumes/…, a read-only volume).
         if e.kind() == std::io::ErrorKind::ReadOnlyFilesystem {
-            return Err(crate::settings::tr("Quiet.md 正在安装盘里运行。请先把它拖到「应用程序」文件夹，从那里打开后再更新", "Quiet.md is running from the installer disk image. Drag it to the Applications folder, open it from there, then update").into());
+            return Err(crate::settings::tr("Quiet 正在安装盘里运行。请先把它拖到「应用程序」文件夹，从那里打开后再更新", "Quiet is running from the installer disk image. Drag it to the Applications folder, open it from there, then update").into());
         }
         return Err(crate::localized_format!("没有写入 {} 的权限，请从网站下载新版本", "No permission to write to {}. Download the new version from the website instead.", parent.display()));
     }
@@ -740,7 +789,7 @@ fn start_installer(new: &Path) -> Result<(), String> {
     let env = ["QUIET_MD_HOME", "QUIET_MD_UPDATE_URL"].into_iter()
         .filter_map(|k| std::env::var(k).ok().map(|v| ["--env".to_string(), format!("{k}={v}")])).flatten();
     Command::new("/bin/sh").arg("-c").arg(SWAP).arg("sh")
-        .arg(fdl_core::vfs::process_id().to_string()).arg(&app).arg(new).arg(&old).args(env)
+        .arg(fdl_core::vfs::process_id().to_string()).arg(&app).arg(new).arg(&old).arg(renamed(&app)).args(env)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .process_group(0).spawn().map(drop).map_err(|e| e.to_string())
 }

@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Quiet.md
+Name=Quiet
 Comment=Local notes
 Exec=quiet_md %U
 Icon=com.s1dashu.quietmd

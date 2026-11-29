@@ -8,7 +8,7 @@
 //! (and cached next to it). So the base never depends on a snapshot this
 //! device had to take, and a device that lost its cache just fetches it.
 //!
-//! Only the files Quiet.md manages are synced ([`synced`], D10); the rest of
+//! Only the files Quiet manages are synced ([`synced`], D10); the rest of
 //! the remote's tree is carried along untouched by each commit.
 
 use super::{Error, Result, Sha, SyncRemote, blob_sha, safe_path};
@@ -25,7 +25,7 @@ pub const LARGE: u64 = 50 * 1024 * 1024;
 
 // ------------------------------------------------------------ what is synced
 
-/// Whether `path` (relative to the library, with `/`) is a file Quiet.md
+/// Whether `path` (relative to the library, with `/`) is a file Quiet
 /// manages and so goes to the remote (D10): documents, `.assets/` but its
 /// thumbnails, and the shared parts of `.quiet/` (format, per-device metadata,
 /// trash, themes). Never the history (D3), locks, temporary files, system
@@ -92,7 +92,7 @@ const GITIGNORE: &[&str] = &[
     "*.sqlite-journal", "*.tmp", ".DS_Store", "Thumbs.db",
 ];
 
-/// `.gitignore` with Quiet.md's marked part put in or brought up to date;
+/// `.gitignore` with Quiet's marked part put in or brought up to date;
 /// everything outside the markers stays as the person wrote it.
 pub fn gitignore(existing: &str) -> String {
     let block = format!("{GITIGNORE_START}\n{}\n{GITIGNORE_END}\n", GITIGNORE.join("\n"));

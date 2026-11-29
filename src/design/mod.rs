@@ -1,4 +1,4 @@
-//! Quiet.md's design system (settled 2026-11-22, docs/design/DESIGN_SYSTEM.md): shadcn/ui (MIT),
+//! Quiet's design system (settled 2026-11-22, docs/design/DESIGN_SYSTEM.md): shadcn/ui (MIT),
 //! **Nova's colours** — the Neutral theme, fields on a hairline, `accent` under the pointer, `muted`
 //! for what is selected — on **Vega's geometry**: 36pt controls at 8pt corners, 8pt menus over 6pt
 //! rows of 32, popovers padded 16, a 40pt table head over 8pt cell padding; all corners hang off one
@@ -84,7 +84,7 @@ pub fn alpha(mut h: Hsla, a: f32) -> Hsla { h.a *= a; h }
 
 /// Semantic colours: shadcn's theme variables (Neutral).
 ///
-/// One change for shadcn's dark look: its page is 0.145 and its popovers 0.205, but Quiet.md's dark
+/// One change for shadcn's dark look: its page is 0.145 and its popovers 0.205, but Quiet's dark
 /// page is lighter (#1c1c1c), so popovers and cards go one step up (0.269) and `accent`, drawn on
 /// them, with them (0.371, shadcn's own dark accent on its site).
 pub mod color {

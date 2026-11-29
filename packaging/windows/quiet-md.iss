@@ -7,11 +7,12 @@
 
 [Setup]
 AppId={{59DC98EE-A136-40C9-A7BD-EB0CC50E37C2}
-AppName=Quiet.md
+AppName=Quiet
 AppVersion={#AppVersion}
-AppPublisher=Quiet.md
+AppPublisher=Quiet
 AppPublisherURL=https://github.com/s1dashu/quiet-md
-DefaultDirName={localappdata}\Programs\quiet.md
+; quiet.md before 0.2.1 (the app was Quiet.md): an earlier install keeps its folder (UsePreviousAppDir).
+DefaultDirName={localappdata}\Programs\Quiet
 DisableDirPage=no
 DisableProgramGroupPage=yes
 DisableWelcomePage=yes
@@ -48,8 +49,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
 SelectDirLabel3=Choose an install folder. Your notes are stored separately.
-SelectTasksLabel2=Make Quiet.md easier to reach.
-FinishedLabel=Quiet.md is ready. A quiet place for your notes.
+SelectTasksLabel2=Make Quiet easier to reach.
+FinishedLabel=Quiet is ready. A quiet place for your notes.
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
@@ -62,9 +63,14 @@ Source: "{#AppSource}\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"
 Source: "..\..\THIRD_PARTY.md"; DestDir: "{app}"
 
+; The shortcuts were named Quiet.md before 0.2.1.
+[InstallDelete]
+Type: files; Name: "{userprograms}\Quiet.md.lnk"
+Type: files; Name: "{userdesktop}\Quiet.md.lnk"
+
 [Icons]
-Name: "{userprograms}\Quiet.md"; Filename: "{app}\quiet_md.exe"; WorkingDir: "{app}"
-Name: "{userdesktop}\Quiet.md"; Filename: "{app}\quiet_md.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{userprograms}\Quiet"; Filename: "{app}\quiet_md.exe"; WorkingDir: "{app}"
+Name: "{userdesktop}\Quiet"; Filename: "{app}\quiet_md.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 ; "Open with" for Markdown files and folders (not the default app): they are edited in place.
 [Registry]
@@ -75,18 +81,18 @@ Root: HKA; Subkey: "Software\Classes\.md\OpenWithProgids"; ValueType: string; Va
 Root: HKA; Subkey: "Software\Classes\.markdown\OpenWithProgids"; ValueType: string; ValueName: "QuietMd.Markdown"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\Applications\quiet_md.exe\SupportedTypes"; ValueType: string; ValueName: ".md"; ValueData: ""; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Applications\quiet_md.exe\SupportedTypes"; ValueType: string; ValueName: ".markdown"; ValueData: ""
-; Folders: "Open with Quiet.md" in the Explorer's context menu, listed under 本机文件.
-Root: HKA; Subkey: "Software\Classes\Directory\shell\QuietMd"; ValueType: string; ValueName: ""; ValueData: "Open with Quiet.md"; Flags: uninsdeletekey
+; Folders: "Open with Quiet" in the Explorer's context menu, listed under 本机文件.
+Root: HKA; Subkey: "Software\Classes\Directory\shell\QuietMd"; ValueType: string; ValueName: ""; ValueData: "Open with Quiet"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Directory\shell\QuietMd"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\quiet_md.exe,0"
 Root: HKA; Subkey: "Software\Classes\Directory\shell\QuietMd\command"; ValueType: string; ValueName: ""; ValueData: """{app}\quiet_md.exe"" ""%1"""
 ; quietmd:// links (`quiet open`): they only navigate, see crates/core/src/app_url.rs.
-Root: HKA; Subkey: "Software\Classes\quietmd"; ValueType: string; ValueName: ""; ValueData: "URL:Quiet.md link"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\quietmd"; ValueType: string; ValueName: ""; ValueData: "URL:Quiet link"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\quietmd"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\quietmd\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\quiet_md.exe,0"
 Root: HKA; Subkey: "Software\Classes\quietmd\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\quiet_md.exe"" ""%1"""
 
 [Run]
-Filename: "{app}\quiet_md.exe"; Description: "Launch Quiet.md"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\quiet_md.exe"; Description: "Launch Quiet"; Flags: nowait postinstall skipifsilent
 ; The in-app updater installs silently with /UPDATE=1 and expects the app back afterwards.
 Filename: "{app}\quiet_md.exe"; Flags: nowait; Check: IsUpdate
 
@@ -138,5 +144,5 @@ end;
 
 procedure InitializeWizard;
 begin
-  WizardForm.Caption := 'Quiet.md';
+  WizardForm.Caption := 'Quiet';
 end;

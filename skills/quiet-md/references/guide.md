@@ -1,6 +1,6 @@
-# quiet: the Quiet.md library for agents
+# quiet: the Quiet library for agents
 
-`quiet` reads, searches and edits a Quiet.md library: a folder of documents
+`quiet` reads, searches and edits a Quiet library: a folder of documents
 (`.xml` DocxXML and `.md` Markdown), boards (`.excalidraw`) and 数据库
 (`.sqlite`). `quiet guide` prints this guide as the installed `quiet` knows
 it; `quiet help COMMAND` shows one command in detail.
@@ -94,7 +94,7 @@ quiet restore DOC VERSION    put DOC back as it was (undoable: the current text 
 quiet trash                  what is in the trash
 quiet untrash NAME           bring a document back
 quiet import FILE… [--in FOLDER]   .md/.txt, .xml, .csv/.tsv (as a 数据库), .excalidraw
-quiet guide import [--in FOLDER] [--lang zh|en]   Quiet.md's 开始指南 as a new folder
+quiet guide import [--in FOLDER] [--lang zh|en]   Quiet's 开始指南 as a new folder
 
 quiet run [FILE|-] [-e CODE] [--timeout SECS]
 quiet call OP [JSON]         any operation by name, as run's lib calls it
@@ -113,7 +113,7 @@ them by path and id: write the id, `[[id]]`, or the full path).
 Reading as Markdown writes mentions back as `[[path]]`, or as `[[id]]` when
 the path would find another document from here, so copied sections keep
 their links.
-**Where the library is.** Every folder the user has open in Quiet.md on
+**Where the library is.** Every folder the user has open in Quiet on
 this computer: its top folders. Paths start with one of them: the
 first part is the top folder's name (any case), e.g. `Quiet.md/工作/周报`;
 `quiet ls` lists the top folders, where each is on disk, and why one is

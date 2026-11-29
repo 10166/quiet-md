@@ -26,7 +26,7 @@ def main():
     rows = (len(contributors) + columns - 1) // columns
     width, height = columns * 68 - 4, rows * 68 - 4
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
-             '<title>Quiet.md contributors</title>']
+             '<title>Quiet contributors</title>']
     for index, person in enumerate(contributors):
         url = urlsplit(person['avatar_url'])
         if url.scheme != 'https' or url.hostname != 'avatars.githubusercontent.com':

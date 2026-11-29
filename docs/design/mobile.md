@@ -12,7 +12,7 @@
 
 - **推荐路线 A′：GPUI 上 iOS + 薄原生外壳。** 编辑器、首页和文档树直接复用根 crate（GPUI 绘制），平台后端用上游 Zed 官方的 `gpui_ios`，从我们 vendor 快照的**同一个 rev** 拿，不引入第二份 GPUI。系统级的东西走原生 UIKit：文件选择、分享、编辑菜单（拷贝/粘贴）、iCloud 文件协调、设置里的系统项。
 - **iPad 先做，直接能编辑**，文字类 block 全部可编辑，复杂 block（画板、公式、数据表、分栏拖拽）先只读或沿用桌面交互不做专门适配。
-- **文档库默认放在 App 的 iCloud 容器**（文件 App 和 Mac 访达里都显示为 iCloud 云盘下的 `Quiet.md` 文件夹），未登录 iCloud 时退回本机沙盒。
+- **文档库默认放在 App 的 iCloud 容器**（文件 App 和 Mac 访达里都显示为 iCloud 云盘下的 `Quiet` 文件夹），未登录 iCloud 时退回本机沙盒。
 - **iOS 测试版依赖同步第一期的 1a（元数据按设备拆分、锁挪回本机）和 1c（文件监听与静默重载）**，否则 iPad 和 Mac 同时改就会撞 `index.json`。
 - **最大的风险不是能不能跑起来**（同一套代码已经有人跑在 iOS 上，见 2.2），而是 `gpui_ios` 很新（2026-10-14 才合入上游）、触摸编辑的细节（选区手柄、硬件键盘快捷键、块边界的退格/回车）要我们自己补。验证计划就盯这几项。
 
@@ -55,7 +55,7 @@
 
 ### 2.2 feinotes（飞记）：同一套代码已经跑在 iOS 上
 
-feinotes 是 Quiet.md 的 fork（`qhhonx/feinotes`，最近同步到上游 11-17），已经在 TestFlight 上同时支持 iPhone 和 iPad。读的是它 main `78a2c6c`：
+feinotes 是 Quiet 的 fork（`qhhonx/feinotes`，最近同步到上游 11-17），已经在 TestFlight 上同时支持 iPhone 和 iPad。读的是它 main `78a2c6c`：
 
 - 做法和 A′ 一样：根 crate 整个编成 staticlib，**编辑区全部由 GPUI 绘制**；Swift/UIKit 外壳约 7200 行，负责导航、笔记列表、iPad 三栏、编辑工具栏、查找（UIFindInteraction）、设置、各种表单、打印、提醒。整个 App 只有一个 GPUI 视图，在各页面之间挪。
 - 根 crate 里加了 `src/mobile*.rs`、`src/ipad*.rs` 约 2400 行，`cfg(target_os = "ios")` 约 900 处。
@@ -190,7 +190,7 @@ iOS 本身不需要新的同步机制：**iCloud 云盘把文件夹同步过来�
 
 | 选项 | 优点 | 缺点 |
 |---|---|---|
-| **App 的 iCloud 容器**（`iCloud~com~s1dashu~quietmd/Documents`，设为公开） | 文件 App 和 Mac 访达里都显示为 iCloud 云盘下的 `Quiet.md` 文件夹；系统负责同步；Mac 端是非沙盒 App，直接按路径 `~/Library/Mobile Documents/iCloud~com~s1dashu~quietmd/Documents` 打开就行，不需要 Mac 端加权限 | 需要 iOS App 有 iCloud Documents 权限（我们的团队可以开）；容器只在登录 iCloud 时可用 |
+| **App 的 iCloud 容器**（`iCloud~com~s1dashu~quietmd/Documents`，设为公开） | 文件 App 和 Mac 访达里都显示为 iCloud 云盘下的 `Quiet` 文件夹；系统负责同步；Mac 端是非沙盒 App，直接按路径 `~/Library/Mobile Documents/iCloud~com~s1dashu~quietmd/Documents` 打开就行，不需要 Mac 端加权限 | 需要 iOS App 有 iCloud Documents 权限（我们的团队可以开）；容器只在登录 iCloud 时可用 |
 | App 沙盒（"我的 iPad 上"） | 最简单，离线可靠 | 不能和 Mac 同步，只能靠导入导出 |
 | 用户在文件 App 里选的任意文件夹（安全作用域书签） | 能直接打开 Mac 上已有的 iCloud 云盘库、第三方网盘 | 书签可能失效；第三方 File Provider 的行为不可控；每次访问要 `startAccessingSecurityScopedResource` |
 
@@ -207,7 +207,7 @@ iOS 本身不需要新的同步机制：**iCloud 云盘把文件夹同步过来�
 
 ### 6.3 分发
 
-- 签名团队用现有的 `9UXM7M6CX5`。Bundle id 建议和 Mac 共用 `com.s1dashu.quietmd`，以后可以做 Mac App Store 的通用购买；如果担心和现有 Developer ID 版冲突，iOS 用 `com.s1dashu.quietmd.ios` 也行（见决策 M8）。`CFBundleDisplayName` 定为「Quiet.md」，和 Mac 的 `scripts/release.sh` 保持一致。iCloud 容器在文件 App 和访达里的名字、主页里这个顶层文件夹的显示名（workspaces.md W20），都取自这个值。
+- 签名团队用现有的 `9UXM7M6CX5`。Bundle id 建议和 Mac 共用 `com.s1dashu.quietmd`，以后可以做 Mac App Store 的通用购买；如果担心和现有 Developer ID 版冲突，iOS 用 `com.s1dashu.quietmd.ios` 也行（见决策 M8）。`CFBundleDisplayName` 定为「Quiet」，和 Mac 的 `scripts/release.sh` 保持一致。iCloud 容器在文件 App 和访达里的名字、主页里这个顶层文件夹的显示名（workspaces.md W20），都取自这个值。
 - 要在开发者后台建：App ID（iCloud Documents 能力）、iCloud 容器 `iCloud.com.s1dashu.quietmd`、App Store Connect 的 App 记录。
 - 先内部测试（TestFlight 内部测试员，不需要审核），稳定后开外部测试（要过 Beta 审核）。
 - 工程：`packaging/ios/`，XcodeGen 生成工程，`build-rust.sh` 编 `aarch64-apple-ios` 和 `aarch64-apple-ios-sim` 的 staticlib；最低系统版本建议 iOS 17（feinotes 同样是 17，`gpui_ios` 代码里也照顾到了 15/16）。
@@ -243,7 +243,7 @@ iOS 本身不需要新的同步机制：**iCloud 云盘把文件夹同步过来�
 
 1. 用团队 `9UXM7M6CX5` 签名装到真机 iPad，测内存、电量、发热，以及真机拼音和手写输入。
 2. 建 iCloud 容器，iOS 侧写一个测试文件夹，看：
-   - Mac 访达里 iCloud 云盘下是否出现 `Quiet.md` 文件夹（**Mac 上不装任何带容器权限的 App 时**）；
+   - Mac 访达里 iCloud 云盘下是否出现 `Quiet` 文件夹（**Mac 上不装任何带容器权限的 App 时**）；
    - Mac 上的非沙盒进程按路径读写，iPad 侧能否收到变化，文件协调和 `NSFileVersion` 冲突是否照常；
    - 开着"优化 Mac 存储"时，容器里的文件会不会变成占位文件。
    - 初步证据（2026-11-22，本机实测）：`~/Library/Mobile Documents/` 下有只在 iPhone 上装过的 App 的容器，比如 `iCloud~com~lamborghini~connectedcar`、`iCloud~host~exp~Exponent`，这些 App 在 Mac 上都没装，容器却照样出现了。非沙盒进程调用 `FileManager.displayName(atPath:)` 和 URL 的 `localizedName`，返回的都是 App 名。说明第一项（容器出现在 Mac 上）和顶层文件夹方案 W20（顶层文件夹的显示名就用系统给容器的显示名）大概率成立，还要验证双向写入。另外，在 iOS 模拟器里也要调一次 `localizedName`，确认返回的是 App 名。
@@ -265,7 +265,7 @@ iOS 本身不需要新的同步机制：**iCloud 云盘把文件夹同步过来�
 | M5 | 文档库位置 | iCloud 容器 / 沙盒 / 用户选文件夹 | **默认 iCloud 容器，未登录用沙盒**，用户选文件夹放第二版 |
 | M6 | 和同步的先后 | 等 sync 1a+1c(+1d) 做完再发测试版 / 先发不同步的单机版 | **开发并行，TestFlight 等 1a+1c+1d 的 Apple 部分**；在那之前只做内部单机测试 |
 | M7 | 硬件键盘快捷键 | 第一版必须 / 以后 | **第一版必须**（iPad 先做的前提） |
-| M8 | Bundle id | 和 Mac 共用 `com.s1dashu.quietmd` / 单独 `…quietmd.ios` | **共用**，以后方便通用购买；要先确认对现有 Developer ID 版和自动更新没有影响。显示名两端都用「Quiet.md」 |
+| M8 | Bundle id | 和 Mac 共用 `com.s1dashu.quietmd` / 单独 `…quietmd.ios` | **共用**，以后方便通用购买；要先确认对现有 Developer ID 版和自动更新没有影响。显示名两端都用「Quiet」 |
 | M9 | 最低系统 | iOS 17 / iOS 18 | **iOS 17**，spike 时确认 `gpui_ios` 没用到 18 才有的接口 |
 | M10 | iOS 工程放哪 | 本仓库 `packaging/ios/` / 单独私有仓库 | **本仓库**，签名材料不进仓库 |
 | M11 | 是否先跑 1–3 天验证 | 先验证 / 直接开工 | **先验证**，第 1–2 天的结果足以决定 M1 |

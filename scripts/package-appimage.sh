@@ -14,7 +14,7 @@ curl --fail --location --retry 3 --proto '=https' --proto-redir '=https' \
   https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage -o "$tool"
 echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  $tool" | sha256sum -c -
 chmod +x "$tool"
-appdir="$stage/Quiet.md.AppDir"
+appdir="$stage/Quiet.AppDir"
 mkdir -p "$appdir/usr/share/doc/quiet-md"
 cp LICENSE THIRD_PARTY.md "$appdir/usr/share/doc/quiet-md/"
 mkdir -p "$appdir/usr/share/X11"

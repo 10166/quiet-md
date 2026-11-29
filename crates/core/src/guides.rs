@@ -21,4 +21,4 @@ pub fn files(chinese: bool) -> Vec<(&'static str, &'static [u8])> {
 
 /// The folder an import makes, by the guides' language (the app's other
 /// languages name it through their own tables).
-pub fn folder_name(chinese: bool) -> &'static str { if chinese { "Quiet.md 指南" } else { "Quiet.md Guide" } }
+pub fn folder_name(chinese: bool) -> &'static str { if chinese { "Quiet 指南" } else { "Quiet Guide" } }

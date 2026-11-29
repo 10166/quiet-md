@@ -1,6 +1,6 @@
-<title>欢迎使用 Quiet.md</title>
-<p>Quiet.md 是一个安静记笔记的地方。不用注册账号，也没有云端空间：每篇文档都是 Mac 上的一个文件。随手记下一个想法也好，用标题、列表、表格、代码和图片梳理一件复杂的事也好，都可以在这里完成。</p>
-<p>这组指南大约十分钟就能带你熟悉 Quiet.md。它们本身就是用 Quiet.md 写的，你看到的每一种排版都可以自己做出来。<b>尽管放心修改。</b>它们是可以动手练习的示例，而不是只读的说明书。</p>
+<title>欢迎使用 Quiet</title>
+<p>Quiet 是一个安静记笔记的地方。不用注册账号，也没有云端空间：每篇文档都是 Mac 上的一个文件。随手记下一个想法也好，用标题、列表、表格、代码和图片梳理一件复杂的事也好，都可以在这里完成。</p>
+<p>这组指南大约十分钟就能带你熟悉 Quiet。它们本身就是用 Quiet 写的，你看到的每一种排版都可以自己做出来。<b>尽管放心修改。</b>它们是可以动手练习的示例，而不是只读的说明书。</p>
 <callout emoji="💡" background-color="light-blue" border-color="blue"><p>最好的学习方式是边读边试。想找一块空白的地方随便练习，按 <code>⌘ N</code> 新建一篇文档即可。</p></callout>
 <h1>认识界面</h1>
 <img src=".assets/guides/home.jpg" caption="文件夹：所有文档一目了然" align="center"/>
@@ -25,14 +25,14 @@
 <tr><td><p><cite type="doc" href="文档/书写：文字、列表与高亮块.xml" file-type="docx">书写：文字、列表与高亮块</cite></p></td><td><p>标题、文字样式、颜色、链接、列表、任务、引用、高亮块、提醒和按钮</p></td></tr>
 <tr><td><p><cite type="doc" href="文档/表格、分栏、代码与公式.xml" file-type="docx">表格、分栏、代码与公式</cite></p></td><td><p>表格、分栏、代码块和 LaTeX 公式</p></td></tr>
 <tr><td><p><cite type="doc" href="文档/图片、附件与封面.xml" file-type="docx">图片、附件与封面</cite></p></td><td><p>图片、裁剪、附件、文档图标和封面</p></td></tr>
-<tr><td><p><cite type="doc" href="Markdown 文件/Quiet.md 里的 Markdown.xml" file-type="docx">Quiet.md 里的 Markdown</cite></p></td><td><p>原位编辑 Markdown 文件、Markdown 快捷写法和导出 Markdown</p></td></tr>
+<tr><td><p><cite type="doc" href="Markdown 文件/Quiet 里的 Markdown.xml" file-type="docx">Quiet 里的 Markdown</cite></p></td><td><p>原位编辑 Markdown 文件、Markdown 快捷写法和导出 Markdown</p></td></tr>
 <tr><td><p><cite type="doc" href="画板/画板：图表与草图.xml" file-type="docx">画板：图表与草图</cite></p></td><td><p>在画板上画图形、连接箭头、便签和草图</p></td></tr>
 <tr><td><p><cite type="doc" href="数据库/数据库：记录、字段与筛选.xml" file-type="docx">数据库：记录、字段与筛选</cite></p></td><td><p>带类型字段的记录、筛选、排序和分组</p></td></tr>
 <tr><td><p><cite type="doc" href="日常使用/整理与查找笔记.xml" file-type="docx">整理与查找笔记</cite></p></td><td><p>文件夹、置顶、反向链接、搜索、阅读模式和回收站</p></td></tr>
 <tr><td><p><cite type="doc" href="日常使用/导入、导出与备份.xml" file-type="docx">导入、导出与备份</cite></p></td><td><p>导入、导出、打印、备份和迁移文档</p></td></tr>
 <tr><td><p><cite type="doc" href="日常使用/个性化：主题与快捷键.xml" file-type="docx">个性化：主题与快捷键</cite></p></td><td><p>主题、自定义 CSS、快捷键、快速笔记和界面语言</p></td></tr>
 </tbody></table>
-<p>Quiet.md 的新版本可能带来更新过的指南。在 设置 › 关于 中点“导入最新的开始指南”，会把它放进一个新文件夹，这些指南和你的文档保持不变。</p>
+<p>Quiet 的新版本可能带来更新过的指南。在 设置 › 关于 中点“导入最新的开始指南”，会把它放进一个新文件夹，这些指南和你的文档保持不变。</p>
 <h1>值得记住的快捷键</h1>
 <table><colgroup><col width="210"/><col width="480"/></colgroup><tbody>
 <tr><td><p><code>⌘ N</code> / <code>⌘ J</code></p></td><td><p>新建文档 / 搜索文档</p></td></tr>

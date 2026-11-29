@@ -1,4 +1,4 @@
-//! 匿名使用统计 for the app: per UTC day, how often Quiet.md was opened (launched
+//! 匿名使用统计 for the app: per UTC day, how often Quiet was opened (launched
 //! or brought to the front), under a random id for this computer, for the
 //! stats.quiet.md dashboard (sent to telemetry.quiet.md/v1/app). Only counts:
 //! nothing about the library, its documents, file names or the user.
@@ -67,7 +67,7 @@ fn today() -> String {
 /// When an open was last counted: coming back within half an hour is the same use.
 static LAST: std::sync::Mutex<Option<web_time::Instant>> = std::sync::Mutex::new(None);
 
-/// Quiet.md was launched or came to the front: one more open today, unless
+/// Quiet was launched or came to the front: one more open today, unless
 /// it was counted less than half an hour ago.
 pub fn opened() {
     if !on() { return }

@@ -124,7 +124,7 @@ fn folders_named<'a>(list: &'a [Entry], s: &str) -> Vec<&'a Entry> {
 /// made anew, and copies a crash left stay for the app to restore and report.
 pub(crate) fn open_top(e: &TopFolderEntry) -> anyhow::Result<Store> {
     anyhow::ensure!(e.path.is_dir(), "the folder is not there");
-    anyhow::ensure!(!Store::flat_at(&e.path), "it still has the old layout: open it in Quiet.md once");
+    anyhow::ensure!(!Store::flat_at(&e.path), "it still has the old layout: open it in Quiet once");
     Store::open_for_tools_as(e.path.clone(), &e.key)
 }
 
@@ -146,15 +146,15 @@ impl Session {
         let tops = match library {
             Some(dir) => {
                 let dir = PathBuf::from(dir);
-                // A `.quiet` folder without its format file is a library Quiet.md
+                // A `.quiet` folder without its format file is a library Quiet
                 // began and never wrote into (an earlier version stopped at its
                 // first-launch pages): the app opens it, so does the CLI. A plain
                 // folder is no library, and the CLI never makes one of it.
                 if !Store::is_library(&dir) && !dir.join(fdl_core::store::INTERNAL).is_dir() {
-                    return Err(fail("no_library", format!("{} is not a Quiet.md library", dir.display())).hint("pass a folder Quiet.md has open, or leave out --library to use every folder it has open"));
+                    return Err(fail("no_library", format!("{} is not a Quiet library", dir.display())).hint("pass a folder Quiet has open, or leave out --library to use every folder it has open"));
                 }
                 if Store::flat_at(&dir) {
-                    return Err(fail("old_library", "this library still has the old layout").hint("open it in Quiet.md once to move it to real folders"));
+                    return Err(fail("old_library", "this library still has the old layout").hint("open it in Quiet once to move it to real folders"));
                 }
                 TopFolders::open_with(vec![TopFolderEntry { key: "library".into(), path: dir, bookmark: None, added: 0 }], true, open_top)
             }
@@ -162,7 +162,7 @@ impl Session {
             None => TopFolders::open_with(TopFolders::entries().0, true, open_top),
         };
         if tops.folders.is_empty() {
-            return Err(fail("no_library", "Quiet.md has no folders open on this computer")).map_err(|f| f.hint("`quiet folders add PATH` adds the folder your notes are in (as 添加文件夹 in Quiet.md does), or pass --library DIR"));
+            return Err(fail("no_library", "Quiet has no folders open on this computer")).map_err(|f| f.hint("`quiet folders add PATH` adds the folder your notes are in (as 添加文件夹 in Quiet does), or pass --library DIR"));
         }
         let mut s = Session { tops, entries: vec![], all: vec![], docs: vec![], tables: vec![], pending: vec![], assets: vec![], sandbox: false, alone: library.is_some() };
         s.refresh();
@@ -263,7 +263,7 @@ impl Session {
     pub(crate) fn landing(&self, spec: Option<&str>) -> R<(String, Option<String>)> {
         if let Some(t) = self.locate(spec)? { return Ok(t); }
         let key = self.tops.first().map(|r| r.key.clone());
-        Ok((key.ok_or_else(|| fail("no_library", "none of Quiet.md's folders opens")).map_err(|f| f.hint("`quiet ls` says why; or pass --library DIR"))?, None))
+        Ok((key.ok_or_else(|| fail("no_library", "none of Quiet's folders opens")).map_err(|f| f.hint("`quiet ls` says why; or pass --library DIR"))?, None))
     }
 
     /// Entry `e`'s path, its top-level folder first.

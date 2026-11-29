@@ -1,4 +1,4 @@
-// Daily statistics for Quiet.md, written to the D1 database `quiet-md-stats`.
+// Daily statistics for Quiet, written to the D1 database `quiet-md-stats`.
 // It never sits in front of a download: a cron trigger reads what Cloudflare and
 // GitHub already count and stores daily aggregates (no IPs) in the `metrics` table.
 //
@@ -23,7 +23,7 @@
 //     cli.errors             commands that failed  {}
 //     cli.commands           runs per command name  {command}
 //     cli.versions           installs per quiet version  {version}
-//   app         what the Quiet.md app reports to POST telemetry.quiet.md/v1/app (src/usage.rs),
+//   app         what the Quiet app reports to POST telemetry.quiet.md/v1/app (src/usage.rs),
 //               kept per day and random install id in app_reports, summed here
 //     app.users              installs opened that day (daily active)  {os}
 //     app.new                installs whose first reported day it is  {}

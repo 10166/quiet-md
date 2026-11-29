@@ -23,7 +23,7 @@ fn canonical(p: &Path) -> PathBuf { fdl_core::top_folders::plain(p.canonicalize(
 fn top_folders(writing: bool) -> R<TopFolders> {
     let (entries, fixed) = TopFolders::entries();
     if fixed && writing {
-        return Err(fail("fixed", "this run's folder list is fixed (QUIET_MD_HOME is set)").hint("unset QUIET_MD_HOME to change the folders Quiet.md lists on this computer"));
+        return Err(fail("fixed", "this run's folder list is fixed (QUIET_MD_HOME is set)").hint("unset QUIET_MD_HOME to change the folders Quiet lists on this computer"));
     }
     Ok(TopFolders::open_with(entries, fixed, crate::session::open_top))
 }
@@ -70,7 +70,7 @@ pub fn folders(a: &Args, out: &mut String) -> R<()> {
             if !dir.join(INTERNAL).exists() && !a.has("force") {
                 let why = match fdl_core::shown::survey(&dir) { Survey::Plain => None, Survey::Project => Some("looks like a code project"), Survey::Big => Some("holds a great many files") };
                 if let Some(why) = why {
-                    return Err(fail("confirm", format!("{} {why}; Quiet.md shows only its Markdown and Quiet.md documents, skips dependencies, build output and what .gitignore ignores, and adds a hidden .quiet folder", dir.display())).hint("add --force to add it anyway"));
+                    return Err(fail("confirm", format!("{} {why}; Quiet shows only its Markdown and Quiet documents, skips dependencies, build output and what .gitignore ignores, and adds a hidden .quiet folder", dir.display())).hint("add --force to add it anyway"));
                 }
             }
             if a.has("dry-run") {
@@ -80,7 +80,7 @@ pub fn folders(a: &Args, out: &mut String) -> R<()> {
             let key = tops.add(&dir).map_err(|e| fail("io", e.to_string()))?;
             let r = tops.folder(&key).unwrap();
             let first = tops.first().is_some_and(|f| f.key == key);
-            *out += &if json_out { format!("{}\n", json!({ "added": folder_json(r, first) })) } else { format!("added {}\t{}\tkey {key}\n(used where it is, not copied; Quiet.md shows it in the sidebar)\n", r.name(), r.path.display()) };
+            *out += &if json_out { format!("{}\n", json!({ "added": folder_json(r, first) })) } else { format!("added {}\t{}\tkey {key}\n(used where it is, not copied; Quiet shows it in the sidebar)\n", r.name(), r.path.display()) };
             Ok(())
         }
         Some("remove" | "rm") => {
@@ -113,7 +113,7 @@ fn app_key(s: &Session, key: &str) -> R<String> {
     if !s.alone { return Ok(key.to_string()); }
     let dir = canonical(&s.top_dir(key));
     TopFolders::entries().0.into_iter().find(|e| canonical(&e.path) == dir).map(|e| e.key)
-        .ok_or_else(|| fail("not_open", format!("{} is not open in Quiet.md", dir.display())).hint(format!("`quiet folders add {}` adds it to the sidebar", dir.display())))
+        .ok_or_else(|| fail("not_open", format!("{} is not open in Quiet", dir.display())).hint(format!("`quiet folders add {}` adds it to the sidebar", dir.display())))
 }
 
 /// `quiet open DOC[#REF]` / `quiet open --folder FOLDER`: the app shows it.
@@ -133,7 +133,7 @@ pub fn open(s: &mut Session, a: &Args, out: &mut String) -> R<()> {
     let launched = !a.has("dry-run");
     if launched { launch(&url)?; }
     *out += &if a.has("json") { format!("{}\n", json!({ "open": shown, "url": url, "launched": launched })) }
-        else { format!("{} {shown} in Quiet.md\n{url}\n", if launched { "opening" } else { "would open" }) };
+        else { format!("{} {shown} in Quiet\n{url}\n", if launched { "opening" } else { "would open" }) };
     Ok(())
 }
 
@@ -156,7 +156,7 @@ fn folder_target(s: &Session, spec: &str) -> R<(Target, String)> {
     Ok((Target::Folder { top: app_key(s, &key)?, folder }, shown))
 }
 
-/// Hand `url` to the system, which passes it to Quiet.md (launching it when it isn't running).
+/// Hand `url` to the system, which passes it to Quiet (launching it when it isn't running).
 fn launch(url: &str) -> R<()> {
     // Tests: the link is written down in that file instead of handed over.
     if let Some(p) = std::env::var_os("QUIET_MD_OPEN_LOG") {
@@ -170,7 +170,7 @@ fn launch(url: &str) -> R<()> {
         else { std::process::Command::new("xdg-open") };
     let o = cmd.arg(url).output().map_err(|e| fail("launch", format!("could not hand the link to the system: {e}")))?;
     if !o.status.success() {
-        return Err(fail("launch", format!("the system could not open the link: {}", String::from_utf8_lossy(&o.stderr).trim())).hint("is Quiet.md installed? Its installer registers quietmd:// links"));
+        return Err(fail("launch", format!("the system could not open the link: {}", String::from_utf8_lossy(&o.stderr).trim())).hint("is Quiet installed? Its installer registers quietmd:// links"));
     }
     Ok(())
 }

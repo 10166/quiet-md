@@ -1,7 +1,7 @@
 <title>Writing: text, lists and callouts</title>
 <p>A document is made of blocks: paragraphs, headings, lists, quotes, callouts and more. This guide covers writing and structuring text and the blocks you will use most, with the shortcuts for the things you do most often.</p>
 <h1>Headings give your writing structure</h1>
-<p>Quiet.md supports nine heading levels. Two or three are usually enough; deeper levels are useful for long specifications and detailed outlines.</p>
+<p>Quiet supports nine heading levels. Two or three are usually enough; deeper levels are useful for long specifications and detailed outlines.</p>
 <h2>Heading levels</h2><p>Here are a few examples:</p>
 <h3>A section within a chapter</h3><h4>A smaller point</h4><h5>One more level of detail</h5>
 <p>Type one to nine <code>#</code> characters followed by a space. You can also use <code>⌘ ⌥ 1</code> through <code>⌘ ⌥ 9</code>. The slash menu lists the first five levels; <code>⌘ ⌥ 0</code> turns a heading back into body text.</p>
@@ -67,14 +67,14 @@
 <callout emoji="🗒️" background-color="light-gray"><p>A quiet, borderless note for supporting details.</p></callout>
 <p>Hover over a callout to change its text, border and fill colors with the palette control. Click its icon to choose another emoji.</p>
 <h1>Dividers</h1><p>Type <code>---</code> or press <code>⌘ ⌥ S</code>. The document theme decides whether the divider is dotted, solid or dashed.</p><hr/>
-<h1>Interactive blocks</h1><h2>Date reminders</h2><p>Insert a reminder from the slash menu or press <code>⌘ ⌥ W</code>. For example, a review could be scheduled for <time expire-time="1794178800000" notify-time="1794178800000" should-notify="true">2026-11-09 10:00</time>, with a year-end deadline of <time expire-time="1798721940000" notify-time="1798668000000" should-notify="true" is-whole-day="true">2026-12-31</time>.</p>
+<h1>Interactive blocks</h1><h2>Date reminders</h2><p>Insert a reminder from the slash menu or press <code>⌘ ⌥ W</code>. For example, a review could be scheduled for <time expire-time="1794232800000" notify-time="1794232800000" should-notify="true">2026-11-09 10:00</time>, with a year-end deadline of <time expire-time="1798775940000" notify-time="1798722000000" should-notify="true" is-whole-day="true">2026-12-31</time>.</p>
 <ul><li>Click the date to edit it. Add a time or use an all-day event.</li><li>Choose a notification at the event time or in advance. All-day reminders use 9:00 a.m.</li><li>Upcoming dates within a week appear orange, overdue dates red, and later dates blue.</li></ul>
-<callout emoji="🔔" background-color="light-yellow" border-color="yellow"><p>Quiet.md must be running to send a reminder notification. Quitting the app stops reminders until it is running again.</p></callout>
+<callout emoji="🔔" background-color="light-yellow" border-color="yellow"><p>Quiet must be running to send a reminder notification. Quitting the app stops reminders until it is running again.</p></callout>
 <h2>Countdowns</h2><p>Insert a countdown, then use its pencil control to set a duration or a date. Use the palette to change its color. This example counts down to New Year's Day:</p>
-<countdown duration="2858658" start-time="1795863343000" notify="true" color="#4E83FD" timing="date" date="2027-01-01" time="00:00"/>
+<countdown duration="2832188" start-time="1795943813000" notify="true" color="#4E83FD" timing="date" date="2027-01-01" time="00:00"/>
 <p>You can enable an in-app notification when the countdown finishes.</p>
 <h2>Buttons</h2><p>A button can open a URL or duplicate the current document. A duplicate button is useful on a reusable meeting or journal template.</p>
 <p><button action="OpenLink" src="https://www.apple.com/macos/" background-color="light-blue">Explore macOS</button> <button action="DuplicatePage" background-color="light-green">Make a copy of this guide</button></p><p>Hover over a button and edit it to change its label, color or action.</p>
-<callout emoji="⌨️" background-color="light-gray"><p>Markdown markers such as <code>## </code>, <code>- </code> and <code>**bold**</code> format as you type, including the full-width ones a Chinese input method produces. The full list is in <cite type="doc" href="../Markdown files/Markdown in Quiet.md.xml" file-type="docx">Markdown in Quiet.md</cite>.</p></callout>
-<h1>Undo, copy and paste</h1><ul><li><code>⌘ Z</code> undoes an edit; <code>⌘ ⇧ Z</code> or <code>⌘ Y</code> redoes it. Continuous typing is grouped into a single undo step.</li><li>Copying within Quiet.md preserves styles, colors, tables and images.</li><li>Pasting from a web page or Feishu preserves supported document structure. Markdown text is converted on paste.</li><li><code>⌘ ⇧ V</code> pastes plain text.</li></ul>
+<callout emoji="⌨️" background-color="light-gray"><p>Markdown markers such as <code>## </code>, <code>- </code> and <code>**bold**</code> format as you type, including the full-width ones a Chinese input method produces. The full list is in <cite type="doc" href="../Markdown files/Markdown in Quiet.xml" file-type="docx">Markdown in Quiet</cite>.</p></callout>
+<h1>Undo, copy and paste</h1><ul><li><code>⌘ Z</code> undoes an edit; <code>⌘ ⇧ Z</code> or <code>⌘ Y</code> redoes it. Continuous typing is grouped into a single undo step.</li><li>Copying within Quiet preserves styles, colors, tables and images.</li><li>Pasting from a web page or Feishu preserves supported document structure. Markdown text is converted on paste.</li><li><code>⌘ ⇧ V</code> pastes plain text.</li></ul>
 <hr/><p>Next: <cite type="doc" href="Tables, columns, code and equations.xml" file-type="docx">Tables, columns, code and equations</cite>.</p>

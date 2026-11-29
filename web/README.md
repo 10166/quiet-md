@@ -1,6 +1,6 @@
-# Quiet.md for the web
+# Quiet for the web
 
-The website's [example notebooks](../site/public/notebooks/) run Quiet.md itself, compiled for wasm32. The web and desktop apps share their source. GPUI's single-threaded web backend in `vendor/zed/crates/gpui_web` builds on the stable toolchain.
+The website's [example notebooks](../site/public/notebooks/) run Quiet itself, compiled for wasm32. The web and desktop apps share their source. GPUI's single-threaded web backend in `vendor/zed/crates/gpui_web` builds on the stable toolchain.
 
 ## Platform differences
 

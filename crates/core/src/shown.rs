@@ -1,5 +1,5 @@
 //! What a folder shows, one list for the whole app (docs/FORMAT.md, "What a folder
-//! shows"). A file is listed only when Quiet.md opens it: its extension is in
+//! shows"). A file is listed only when Quiet opens it: its extension is in
 //! `LIBRARY_FILES`, and a `.xml` starts the way DocxXML does and a `.sqlite`
 //! holds a 数据表's tables. A scan does not go into folders that hold no notes:
 //! version control, dependencies, build output and caches (`skips_dir`), and
@@ -167,7 +167,7 @@ fn glob(p: &[char], s: &[char]) -> bool {
 
 // ---------------------------------------------------------------- files by their contents
 
-/// Whether a file of `kind` at `path` is one Quiet.md opens: a `.xml` starts the way
+/// Whether a file of `kind` at `path` is one Quiet opens: a `.xml` starts the way
 /// DocxXML does (`docxml_head`, the first KB read), a `.sqlite` holds a 数据表's own
 /// tables; the rest by name. A file still only in iCloud is taken by its name (reading
 /// it would download it).

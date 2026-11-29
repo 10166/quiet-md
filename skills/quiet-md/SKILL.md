@@ -1,11 +1,11 @@
 ---
 name: quiet-md
-description: Read, search, edit and organize the user's Quiet.md notes library (documents, Markdown notes, boards, databases — 数据库) with the `quiet` command line tool. Use it whenever a task touches the user's notes or knowledge base — "my notes", "my library", "Quiet.md", 笔记, 笔记库, 文档库, 知识库, 周报, 会议纪要, 待办, 数据库 — to find or summarize something in them, write a new note, update or reorganize existing ones, collect todos, query or fill a data table, or draw a diagram on a board. Edit the library through `quiet`, not by writing its files directly.
+description: Read, search, edit and organize the user's Quiet notes library (documents, Markdown notes, boards, databases — 数据库) with the `quiet` command line tool. Use it whenever a task touches the user's notes or knowledge base — "my notes", "my library", "Quiet", 笔记, 笔记库, 文档库, 知识库, 周报, 会议纪要, 待办, 数据库 — to find or summarize something in them, write a new note, update or reorganize existing ones, collect todos, query or fill a data table, or draw a diagram on a board. Edit the library through `quiet`, not by writing its files directly.
 ---
 
-# Quiet.md: the user's notes library
+# Quiet: the user's notes library
 
-Quiet.md keeps notes as plain files in the folders the user opened in it:
+Quiet keeps notes as plain files in the folders the user opened in it:
 `.xml` documents, `.md` notes, `.excalidraw` boards and `.sqlite` 数据库. The
 user edits them in the app; you work on the same files with `quiet`, which
 keeps them valid, rewrites links when a document moves, keeps every replaced
@@ -13,11 +13,11 @@ text as a version, and refuses to overwrite a change made since you read.
 
 ## First: is `quiet` there?
 
-Run `quiet version`. If it is not found, it ships inside the Quiet.md app:
+Run `quiet version`. If it is not found, it ships inside the Quiet app:
 
 - **macOS**: ask the user to click Settings › Agent › Install Command (设置 › Agent › 安装命令行工具; Agent Connector in 0.2.0) in
-  Quiet.md (it links `quiet` into `~/.local/bin`), or do it yourself:
-  `mkdir -p ~/.local/bin && ln -sf /Applications/quiet.md.app/Contents/MacOS/quiet ~/.local/bin/quiet`
+  Quiet (it links `quiet` into `~/.local/bin`), or do it yourself:
+  `mkdir -p ~/.local/bin && ln -sf /Applications/Quiet.app/Contents/MacOS/quiet ~/.local/bin/quiet`
   (the app may be in `~/Applications` instead). If `~/.local/bin` is not on
   the PATH, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` (or the
   user's shell profile) and call `~/.local/bin/quiet` until a new shell.
@@ -26,8 +26,8 @@ Run `quiet version`. If it is not found, it ships inside the Quiet.md app:
   `%LOCALAPPDATA%\Programs\quiet.md\` by default.
 - **Linux**: `bin/quiet` in the `.tar.gz` package; the AppImage runs it when
   called through a link named `quiet` (`ln -sf /path/to/quiet-md-*.AppImage ~/.local/bin/quiet`).
-- No Quiet.md, or an app without `quiet` in it: ask the user to download
-  the latest Quiet.md from https://quiet.md and open it once.
+- No Quiet, or an app without `quiet` in it: ask the user to download
+  the latest Quiet from https://quiet.md and open it once.
 
 Then `quiet ls` lists the folders the app has open: you are set.
 

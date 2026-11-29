@@ -184,7 +184,7 @@ fn not_a_library() {
 
 #[test]
 fn a_library_begun_but_never_written_opens_empty() {
-    // An earlier Quiet.md left only an empty `.quiet` at its first-launch pages.
+    // An earlier Quiet left only an empty `.quiet` at its first-launch pages.
     let dir = std::env::temp_dir().join(format!("quiet-cli-test-begun-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join(".quiet")).unwrap();
@@ -879,19 +879,19 @@ fn guide_import_makes_a_folder_of_its_own() {
     let lib = library(&[("Plan", PLAN)]);
     let dry = json(&lib, &["guide", "import", "--lang", "en", "--dry-run"]);
     assert_eq!(dry["committed"], false);
-    assert!(!lib.join("Quiet.md Guide").exists());
-    for (lang, name) in [("en", "Quiet.md Guide"), ("zh", "Quiet.md 指南"), ("en", "Quiet.md Guide (2)")] {
+    assert!(!lib.join("Quiet Guide").exists());
+    for (lang, name) in [("en", "Quiet Guide"), ("zh", "Quiet 指南"), ("en", "Quiet Guide (2)")] {
         let v = json(&lib, &["guide", "import", "--lang", lang]);
         assert_eq!(v["changes"][0]["path"], name, "{v}");
         assert!(lib.join(name).is_dir());
     }
     let ls = ok(&lib, &["ls"]);
-    assert!(ls.contains("Plan") && ls.contains("Quiet.md 指南/"), "{ls}");
-    assert!(ok(&lib, &["ls", "Quiet.md Guide (2)"]).contains("Welcome to Quiet.md"));
+    assert!(ls.contains("Plan") && ls.contains("Quiet 指南/"), "{ls}");
+    assert!(ok(&lib, &["ls", "Quiet Guide (2)"]).contains("Welcome to Quiet"));
     let check = json(&lib, &["check"]);
     assert_eq!(check["issues"].as_array().map_or(0, Vec::len), 0, "{check}");
     assert!(!quiet(&lib, &["guide", "import", "--lang", "fr"]).status.success());
-    assert!(!quiet(&lib, &["guide", "import", "--in", "Quiet.md Guide"]).status.success());
+    assert!(!quiet(&lib, &["guide", "import", "--in", "Quiet Guide"]).status.success());
     assert!(ok(&lib, &["guide"]).contains("# quiet"));
     let _ = std::fs::remove_dir_all(&lib);
 }

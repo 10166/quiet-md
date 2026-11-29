@@ -35,12 +35,12 @@ const WINDOWS_TEXT: &[(&str, &str)] = &[
     ("Back up the whole folder with Time Machine or copy it to another Mac.", "Back up the whole folder with your backup tool or copy it to another computer."),
     ("On macOS, <code>⌘ ⌃ ⇧ 4</code> captures a selection to the clipboard.", "<code>Win+Shift+S</code> captures a selection to the clipboard."),
     ("Drag an image from Finder into the document.", "Drag an image from File Explorer into the document."),
-    ("In the Finder, use Open With › Quiet.md.", "In File Explorer, use Open with › Quiet.md."),
+    ("In the Finder, use Open With › Quiet.", "In File Explorer, use Open with › Quiet."),
     ("show the file in the Finder,", "show the file in File Explorer,"),
     ("what you see in the Finder is what the sidebar shows.", "what you see in File Explorer is what the sidebar shows."),
     ("you put into the folder in the Finder show up", "you put into the folder in File Explorer show up"),
     ("a project banner from your Mac.", "a project banner from your computer."),
-    ("<h2>Move to another Mac</h2><ol><li>Quit Quiet.md on the old Mac with", "<h2>Move to another computer</h2><ol><li>Quit Quiet.md on the old computer with"),
+    ("<h2>Move to another Mac</h2><ol><li>Quit Quiet on the old Mac with", "<h2>Move to another computer</h2><ol><li>Quit Quiet on the old computer with"),
     ("Copy the complete documents folder into Documents on the new Mac.", "Copy the complete documents folder into Documents on the new computer."),
     ("Press a new combination containing Command, Control or Option.", "Press a new combination containing Ctrl or Alt."),
     ("Hold <code>⌥</code> to do the same for every folder inside.", "Hold <code>Alt</code> to do the same for every folder inside."),
@@ -57,7 +57,7 @@ const WINDOWS_TEXT_ZH: &[(&str, &str)] = &[
     ("用时间机器备份整个文件夹，或者把它拷到另一台 Mac 上即可。", "用你的备份工具备份整个文件夹，或者把它拷到另一台电脑上即可。"),
     ("在 macOS 上，按 <code>⌘ ⌃ ⇧ 4</code> 可以把框选的区域截图到剪贴板。", "按 <code>Win+Shift+S</code> 可以把框选的区域截图到剪贴板。"),
     ("从访达把图片拖进文档。", "从文件资源管理器把图片拖进文档。"),
-    ("在访达中，也可以用“打开方式 › Quiet.md”打开。", "在文件资源管理器中，也可以用“打开方式 › Quiet.md”打开。"),
+    ("在访达中，也可以用“打开方式 › Quiet”打开。", "在文件资源管理器中，也可以用“打开方式 › Quiet”打开。"),
     ("在访达中显示该文件，", "在文件资源管理器中显示该文件，"),
     ("你在访达里看到的，就是侧栏里显示的。", "你在文件资源管理器里看到的，就是侧栏里显示的。"),
     ("在访达中放进这个文件夹", "在文件资源管理器中放进这个文件夹"),
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(store.devices().iter().map(|d| d.device.id.clone()).collect::<Vec<_>>(), [me]);
         // The top level in build.py's TOP order: the first guide, then its folders.
         let top: Vec<_> = { let mut v: Vec<_> = list.iter().filter(|e| e.meta.parent.is_none()).collect(); v.sort_by_key(|e| e.meta.top_order); v.into_iter().map(|e| e.title.clone()).collect() };
-        assert_eq!(top[0], if chinese { "欢迎使用 Quiet.md" } else { "Welcome to Quiet.md" }, "{top:?}");
+        assert_eq!(top[0], if chinese { "欢迎使用 Quiet" } else { "Welcome to Quiet" }, "{top:?}");
         let docs: Vec<_> = list.iter().filter(|e| e.meta.folder.is_none()).collect();
         assert_eq!(docs.len(), super::files(chinese).iter().filter(|(n, _)| super::is_page(n)).count());
         // The examples beside the guides are files of their own kinds.

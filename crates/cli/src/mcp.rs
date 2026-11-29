@@ -9,13 +9,13 @@ use serde_json::{Value, json};
 
 use crate::{Input, execute};
 
-const INSTRUCTIONS: &str = "Quiet.md is a notes library of documents, boards and databases. Read the guide first: call `quiet` with args [\"skill\"]. Use `quiet` for one step (outline, read a section, insert…) and `quiet_run` for anything with a loop or several steps.";
+const INSTRUCTIONS: &str = "Quiet is a notes library of documents, boards and databases. Read the guide first: call `quiet` with args [\"skill\"]. Use `quiet` for one step (outline, read a section, insert…) and `quiet_run` for anything with a loop or several steps.";
 
 fn tools() -> Value {
     json!([
         {
             "name": "quiet",
-            "description": "Run one `quiet` command on the Quiet.md library and get its output, e.g. [\"outline\", \"周报\"], [\"find\", \"budget\"], [\"insert\", \"周报\", \"--after\", \"#3~k7f2\", \"--md\", \"- [ ] item\"]. [\"help\"] lists commands; [\"skill\"] prints the full guide. An option value of \"-\" reads `stdin`.",
+            "description": "Run one `quiet` command on the Quiet library and get its output, e.g. [\"outline\", \"周报\"], [\"find\", \"budget\"], [\"insert\", \"周报\", \"--after\", \"#3~k7f2\", \"--md\", \"- [ ] item\"]. [\"help\"] lists commands; [\"skill\"] prints the full guide. An option value of \"-\" reads `stdin`.",
             "inputSchema": { "type": "object", "properties": {
                 "args": { "type": "array", "items": { "type": "string" }, "description": "The command line after `quiet`, one argument per item" },
                 "stdin": { "type": "string", "description": "Text for an option given as -, e.g. --md -" }

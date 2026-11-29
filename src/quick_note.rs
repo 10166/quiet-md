@@ -118,7 +118,7 @@ pub fn open_document(document: Option<String>, opener: Option<Opener>, cx: &mut 
         app_id: Some(crate::APP_ID.into()),
         window_decorations: if cfg!(target_os = "linux") { Some(WindowDecorations::Client) } else { None },
         titlebar: Some(TitlebarOptions {
-            title: Some(crate::settings::text("Quiet.md · 快速笔记").into()),
+            title: Some(crate::settings::text("Quiet · 快速笔记").into()),
             appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
             traffic_light_position: Some(crate::focus::lights_at()),
         }),

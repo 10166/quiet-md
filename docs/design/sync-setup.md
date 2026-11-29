@@ -1,6 +1,6 @@
 # 同步第一期：需要用户动手的准备
 
-配合 [sync.md](sync.md)。两件事：注册 Quiet.md 的 GitHub App（2.2 节），以及 D12 的三项实测（1.1 节）。都写成照着做的步骤，做完把结果告诉同步会话。
+配合 [sync.md](sync.md)。两件事：注册 Quiet 的 GitHub App（2.2 节），以及 D12 的三项实测（1.1 节）。都写成照着做的步骤，做完把结果告诉同步会话。
 
 ## 一、注册 GitHub App
 
@@ -15,7 +15,7 @@ GitHub 同步用它来实现「登录 GitHub」：用户在浏览器里确认一
 | 字段 | 填什么 | 说明 |
 |---|---|---|
 | GitHub App name | `Quiet.md` | 全 GitHub 唯一，被占用就用 `Quiet.md Sync`。这个名字会出现在用户的授权页上 |
-| Description | `Sync your Quiet.md notes with a GitHub repository.` | 授权页上显示 |
+| Description | `Sync your Quiet notes with a GitHub repository.` | 授权页上显示 |
 | Homepage URL | 官网地址 | 必填 |
 | **Callback URL** | **留空** | 我们用设备码登录，不走浏览器回调 |
 | Expire user authorization tokens | **勾选**（默认已勾） | token 8 小时过期，应用用 refresh token 自动续期 |
@@ -53,16 +53,16 @@ GitHub 同步用它来实现「登录 GitHub」：用户在浏览器里确认一
 
 这就是用户第一次开 GitHub 同步时要在网页上点的两下。如果觉得太绕，备选方案是给 App 开 Administration 权限，让应用直接建仓库，代价是授权页多一行权限。
 
-## 二、D12 实测：Mac 能不能直接按路径用 Quiet.md 的 iCloud 容器
+## 二、D12 实测：Mac 能不能直接按路径用 Quiet 的 iCloud 容器
 
-背景：iOS 版准备把库放在 app 自己的 iCloud 容器里（在"文件"App 和访达里都显示成 iCloud 云盘下的 `Quiet.md` 文件夹）。Mac 版没有沙盒，我们希望它不加任何 iCloud 权限，直接按路径打开这个文件夹。下面三项全通过，D12 就按这个做；有一项不通过，就退回"Mac 版也加 iCloud 权限"。
+背景：iOS 版准备把库放在 app 自己的 iCloud 容器里（在"文件"App 和访达里都显示成 iCloud 云盘下的 `Quiet` 文件夹）。Mac 版没有沙盒，我们希望它不加任何 iCloud 权限，直接按路径打开这个文件夹。下面三项全通过，D12 就按这个做；有一项不通过，就退回"Mac 版也加 iCloud 权限"。
 
 ### 准备（一次）
 
-1. 开发者后台建 iCloud 容器 `iCloud.com.s1dashu.quietmd`、给 iOS App ID 打开 iCloud Documents，并在 iPad 上装好**把默认库放在 iCloud 容器里的 Quiet.md iOS 版**：步骤见移动端的真机清单 `docs/design/mobile-device.md`（分支 `claude/ios-device-checklist`）第一节，两份清单写的是同一件事，做一次就行。
-2. 下面"在 iPad 上新建文档"都是在 iPad 上的 Quiet.md 里做；Quiet.md 只显示 `.xml` 和 `.md`，所以 Mac 这边写的测试文件用 `.md`。
+1. 开发者后台建 iCloud 容器 `iCloud.com.s1dashu.quietmd`、给 iOS App ID 打开 iCloud Documents，并在 iPad 上装好**把默认库放在 iCloud 容器里的 Quiet iOS 版**：步骤见移动端的真机清单 `docs/design/mobile-device.md`（分支 `claude/ios-device-checklist`）第一节，两份清单写的是同一件事，做一次就行。
+2. 下面"在 iPad 上新建文档"都是在 iPad 上的 Quiet 里做；Quiet 只显示 `.xml` 和 `.md`，所以 Mac 这边写的测试文件用 `.md`。
 3. iPad（或 iPhone）和 Mac 登录**同一个 Apple ID**，都打开了 iCloud 云盘。
-4. Mac 上**不要装任何带这个容器权限的 app**（现在发布的 Quiet.md 是 Developer ID 签名、没有 iCloud 权限，正好）。
+4. Mac 上**不要装任何带这个容器权限的 app**（现在发布的 Quiet 是 Developer ID 签名、没有 iCloud 权限，正好）。
 
 下面的命令里，`C` 代表容器的路径：
 
@@ -72,12 +72,12 @@ C=~/Library/Mobile\ Documents/iCloud~com~s1dashu~quietmd/Documents
 
 ### 实测 1：容器会不会同步到一台"没装带权限 app"的 Mac 上，并且双向同步
 
-1. 在 iPad 上的 Quiet.md 里新建一篇文档，标题写 `from-ipad`，随便写一行字。
+1. 在 iPad 上的 Quiet 里新建一篇文档，标题写 `from-ipad`，随便写一行字。
 2. 在 Mac 上等最多 5 分钟，看两处：
-   - 访达左栏 iCloud 云盘里，是否出现 `Quiet.md` 文件夹，里面有 `from-ipad.xml`；
+   - 访达左栏 iCloud 云盘里，是否出现 `Quiet` 文件夹，里面有 `from-ipad.xml`；
    - 终端里 `ls "$C"` 是否列出 `from-ipad.xml`。
 3. 在 Mac 上写一个文件：`echo "# from-mac" > "$C/from-mac.md"`。
-4. 在 iPad 的 Quiet.md 里（也可以看"文件"App → iCloud 云盘 → Quiet.md），等最多 5 分钟，看是否出现 `from-mac` 这篇文档，内容对不对。
+4. 在 iPad 的 Quiet 里（也可以看"文件"App → iCloud 云盘 → Quiet），等最多 5 分钟，看是否出现 `from-mac` 这篇文档，内容对不对。
 5. 重启 Mac，在 iPad 上再改一下 `from-ipad`，看 Mac 上 `cat "$C/from-ipad.xml"` 的内容是否更新。
 
 **通过**：第 2、4、5 步都在 5 分钟内看到。**不通过**：Mac 上一直没有这个文件夹，或者只能单向同步。
@@ -103,9 +103,9 @@ C=~/Library/Mobile\ Documents/iCloud~com~s1dashu~quietmd/Documents
    for x in v { print(" -", x.localizedNameOfSavingComputer ?? "?", x.modificationDate ?? Date()) }
    ```
 
-2. Mac 上：`swift ~/conflicts.swift "$C/same.md" "Mac 第一版"`，等 iPad 的 Quiet.md 里出现 `same` 这篇文档。
+2. Mac 上：`swift ~/conflicts.swift "$C/same.md" "Mac 第一版"`，等 iPad 的 Quiet 里出现 `same` 这篇文档。
 3. **Mac 断网**（关掉 Wi-Fi）。
-4. iPad 上在 Quiet.md 里打开 `same`，随便改一句（等自动保存）。
+4. iPad 上在 Quiet 里打开 `same`，随便改一句（等自动保存）。
 5. Mac 上（仍然断网）：`swift ~/conflicts.swift "$C/same.md" "Mac 断网时改的"`。
 6. Mac 重新联网，等 2–5 分钟，然后：
    - `ls "$C"`：看有没有出现 `same 2.md`；

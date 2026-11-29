@@ -92,7 +92,7 @@
   /* A macOS window (Tahoe), measured from a real one: continuous corners
      23pt long (about a 16pt circle), 14pt
      traffic lights at 23pt spacing, centred 23.75pt down. The app inside is
-     the real Quiet.md (/demo/), which leaves the lights' 92pt free. */
+     the real Quiet (/demo/), which leaves the lights' 92pt free. */
   .stage { display: flex; flex-direction: column; align-items: center; padding: clamp(28px, 5vh, 56px) 16px 0; perspective: 1800px; }
   .window {
     position: relative; width: min(1180px, 100%); max-width: 100%; height: min(760px, calc(100svh - 96px)); min-height: 520px;
@@ -287,19 +287,19 @@
 const T = {
   "zh-Hans": { doc: "quiet.md — 又快又安静的本地笔记", desc: "Rust + GPUI 原生绘制的本地笔记应用。百万字文档依然流畅，笔记全部存在你的电脑上，兼容飞书文档格式。支持 macOS、Windows 和 Linux（实验性）。",
     badge: "开源免费 · macOS · Windows · Linux", title: "又快又安静的<br><span>本地笔记</span>", lede: "Rust + GPUI 原生绘制，百万字文档依然流畅。笔记全部存在你的电脑上，兼容飞书文档格式。",
-    dlMac: "下载 · Apple Silicon", dlWin: "下载 · x64", dlIntel: "Intel Mac 版", dlLinux: "下载 · AppImage", dlAll: "所有版本与校验值", alt: "quiet.md 的主页：左侧是文档树，右侧按网格排列所有笔记。" },
+    dlMac: "下载 · Apple Silicon", dlWin: "下载 · x64", dlIntel: "Intel Mac 版", dlLinux: "下载 · AppImage", dlAll: "所有版本与校验值", alt: "Quiet 的主页：左侧是文档树，右侧按网格排列所有笔记。" },
   "zh-Hant": { doc: "quiet.md — 又快又安靜的本地筆記", desc: "以 Rust + GPUI 原生繪製的本地筆記應用。百萬字文件依然流暢，筆記全部存在你的電腦上，相容飛書文件格式。支援 macOS、Windows 與 Linux（實驗性）。",
     badge: "開源免費 · macOS · Windows · Linux", title: "又快又安靜的<br><span>本地筆記</span>", lede: "Rust + GPUI 原生繪製，百萬字文件依然流暢。筆記全部存在你的電腦上，相容飛書文件格式。",
-    dlMac: "下載 · Apple Silicon", dlWin: "下載 · x64", dlIntel: "Intel Mac 版", dlLinux: "下載 · AppImage", dlAll: "所有版本與校驗值", alt: "quiet.md 的首頁：左側是文件樹，右側以網格排列所有筆記。" },
+    dlMac: "下載 · Apple Silicon", dlWin: "下載 · x64", dlIntel: "Intel Mac 版", dlLinux: "下載 · AppImage", dlAll: "所有版本與校驗值", alt: "Quiet 的首頁：左側是文件樹，右側以網格排列所有筆記。" },
   en: { doc: "quiet.md — Fast, quiet, local notes", desc: "A native notes app drawn with Rust + GPUI. Smooth even with million-character documents, your notes stay on your computer, and it reads and writes Feishu (Lark) docs. For macOS, Windows and Linux (experimental).",
     badge: "Open source · macOS · Windows · Linux", title: "Fast, quiet<br><span>local notes</span>", lede: "Drawn natively with Rust + GPUI, smooth even with million-character documents. Your notes stay on your computer, compatible with Feishu (Lark) docs.",
-    dlMac: "Download · Apple Silicon", dlWin: "Download · x64", dlIntel: "Intel Mac", dlLinux: "Download · AppImage", dlAll: "All releases & checksums", alt: "The quiet.md home screen: a document tree on the left and all notes in a grid on the right." },
+    dlMac: "Download · Apple Silicon", dlWin: "Download · x64", dlIntel: "Intel Mac", dlLinux: "Download · AppImage", dlAll: "All releases & checksums", alt: "The Quiet home screen: a document tree on the left and all notes in a grid on the right." },
   fr: { doc: "quiet.md — Des notes locales, rapides et discrètes", desc: "Une application de notes native dessinée avec Rust + GPUI. Fluide même avec des documents d’un million de caractères, vos notes restent sur votre ordinateur, et elle lit et écrit les documents Feishu (Lark). Pour macOS, Windows et Linux (expérimental).",
     badge: "Open source · macOS · Windows · Linux", title: "Des notes locales<br><span>rapides et discrètes</span>", lede: "Conçue nativement en Rust + GPUI, fluide même avec des documents d'un million de caractères. Vos notes restent sur votre ordinateur, compatibles avec les documents Feishu (Lark).",
-    dlMac: "Télécharger · Apple Silicon", dlWin: "Télécharger · x64", dlIntel: "Mac Intel", dlLinux: "Télécharger · AppImage", dlAll: "Toutes les versions et sommes de contrôle", alt: "L’accueil de quiet.md : l’arborescence des documents à gauche, toutes les notes en grille à droite." },
+    dlMac: "Télécharger · Apple Silicon", dlWin: "Télécharger · x64", dlIntel: "Mac Intel", dlLinux: "Télécharger · AppImage", dlAll: "Toutes les versions et sommes de contrôle", alt: "L’accueil de Quiet : l’arborescence des documents à gauche, toutes les notes en grille à droite." },
   ja: { doc: "quiet.md — 速くて静かなローカルノート", desc: "Rust + GPUI でネイティブ描画するノートアプリ。100万字の文書でもなめらかで、ノートはすべてあなたのPCに保存。Feishu（Lark）ドキュメント形式に対応。macOS、Windows、Linux（試験的）に対応。",
     badge: "オープンソース · macOS · Windows · Linux", title: "速くて静かな<br><span>ローカルノート</span>", lede: "Rust + GPUI によるネイティブ描画で、100万字の文書もなめらか。ノートはすべてあなたのPCに保存され、Feishu（Lark）ドキュメント形式に対応します。",
-    dlMac: "ダウンロード · Apple Silicon", dlWin: "ダウンロード · x64", dlIntel: "Intel Mac 版", dlLinux: "ダウンロード · AppImage", dlAll: "すべてのリリースとチェックサム", alt: "quiet.md のホーム画面：左にドキュメントツリー、右にすべてのノートをグリッド表示。" },
+    dlMac: "ダウンロード · Apple Silicon", dlWin: "ダウンロード · x64", dlIntel: "Intel Mac 版", dlLinux: "ダウンロード · AppImage", dlAll: "すべてのリリースとチェックサム", alt: "Quiet のホーム画面：左にドキュメントツリー、右にすべてのノートをグリッド表示。" },
 };
 Object.assign(T["zh-Hans"], {"liveT": "翻翻别人的笔记本", "liveP": "一位科学史博士生的笔记本：五万字、一百多张图。它就在你的浏览器里运行，点进去随便翻、随便改。"});
 Object.assign(T["zh-Hant"], {"liveT": "翻翻別人的筆記本", "liveP": "一位科學史博士生的筆記本：五萬字、一百多張圖。它就在你的瀏覽器裡執行，點進去隨便翻、隨便改。"});

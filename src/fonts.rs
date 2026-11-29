@@ -72,7 +72,7 @@ fn other_name(family: &str, cx: &App) -> bool {
 /// resolves to the same fallback face as any other it does not have.
 fn resolves(family: &str, cx: &App) -> bool {
     let ts = cx.text_system();
-    ts.resolve_font(&gpui::font(family.to_string())) != ts.resolve_font(&gpui::font("Quiet.md: no such family"))
+    ts.resolve_font(&gpui::font(family.to_string())) != ts.resolve_font(&gpui::font("Quiet: no such family"))
 }
 
 static CJK_PUNCT_MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

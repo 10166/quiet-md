@@ -1,6 +1,6 @@
 # quiet CLI：设计与路线图
 
-目标：让 Quiet.md 的文档库成为人和 Agent 共用的知识库。人用应用，Agent 用 `quiet`。两边读写同一批普通文件，互不打断。实现以 `crates/cli` 的代码为准，和本文对不上时以代码为准。
+目标：让 Quiet 的文档库成为人和 Agent 共用的知识库。人用应用，Agent 用 `quiet`。两边读写同一批普通文件，互不打断。实现以 `crates/cli` 的代码为准，和本文对不上时以代码为准。
 
 ## 原则
 
@@ -117,7 +117,7 @@
       quiet open --trash        # 或 open 'quietmd://open?view=trash'
       ```
       测完重新跑一次 `scripts/preview.sh`（重写 Info.plist 并重新注册），预览包就不再认领 `quietmd`。同一台机器上还装着正式版时，两个都声明了 `quietmd`，系统挑哪个不固定（和是否在运行无关），在没装正式版的机器上测最确定。
-    - 用正式包测：`SIGNING_IDENTITY=- scripts/release.sh` 生成一个 ad-hoc 签名、不公证的正式包（`dist-release.*/quiet.md.app`），`lsregister -f` 注册后再 `quiet open …`。注意它就是正式版：从系统启动时没有 `QUIET_MD_HOME`，打开的是默认文档库。测完 `lsregister -u` 并删掉这个目录，链接回到装好的 Quiet.md。装着正式版时同样有两个候选。
+    - 用正式包测：`SIGNING_IDENTITY=- scripts/release.sh` 生成一个 ad-hoc 签名、不公证的正式包（`dist-release.*/Quiet.app`），`lsregister -f` 注册后再 `quiet open …`。注意它就是正式版：从系统启动时没有 `QUIET_MD_HOME`，打开的是默认文档库。测完 `lsregister -u` 并删掉这个目录，链接回到装好的 Quiet。装着正式版时同样有两个候选。
   - 应用没有单实例：Windows 和 Linux 上，应用开着时再打开链接会另起一个进程（macOS 由系统交给正在运行的那个）。做单实例转发之前，这两个平台上的 `quiet open` 会多开一个窗口。
 
 ## GUI 操作 → CLI 命令
@@ -186,7 +186,7 @@
 
 `quiet` 随应用一起发版，不单独发包。各平台怎么拿到（`help.rs` 总帮助末尾、skill 开头「`quiet` 在不在」一节和这里保持一致）：
 
-- **macOS：** `.app` 里的 `Contents/MacOS/quiet`（`release.sh` 一起签名、公证）。应用「设置 › Agent › 安装命令行工具」软链到 `~/.local/bin/quiet`（另行实现），也可以自己 `ln -s`。Homebrew cask 有 `binary "#{appdir}/quiet.md.app/Contents/MacOS/quiet"`，用 cask 安装时直接进 PATH；仓库里的 cask 已经加上，tap 里那份要等第一个带 `quiet` 的版本（0.1.14 之后）发布时再加，否则旧版本安装会失败。
+- **macOS：** `.app` 里的 `Contents/MacOS/quiet`（`release.sh` 一起签名、公证）。应用「设置 › Agent › 安装命令行工具」软链到 `~/.local/bin/quiet`（另行实现），也可以自己 `ln -s`。Homebrew cask 有 `binary "#{appdir}/Quiet.app/Contents/MacOS/quiet"`，用 cask 安装时直接进 PATH；仓库里的 cask 已经加上，tap 里那份要等第一个带 `quiet` 的版本（0.1.14 之后）发布时再加，否则旧版本安装会失败。
 - **Windows：** `package-windows.ps1` 把 `quiet.exe` 和 `quiet_md.exe` 一起放进安装包（签名时一起签）。安装包有一个默认勾选的任务「Add the quiet command to PATH」：只改当前用户的 PATH（`HKCU\Environment`），已有就不重复加，取消勾选重装或卸载时去掉，`ChangesEnvironment=yes` 通知正在运行的程序。`self-test-windows.ps1` 检查装好后 `quiet.exe version` 能跑、PATH 里有安装目录，卸载后没有。
 - **Linux：** tar 包里是 `bin/quiet`。AppImage 也带 `usr/bin/quiet`：以名为 `quiet` 的软链接调用（`ln -s …/quiet-md-*.AppImage ~/.local/bin/quiet`；AppImage 运行时把调用名放进 `ARGV0`），或 `quiet-md-*.AppImage --cli ARGS`，由 `AppRun` 转给 `quiet`；`package-appimage.sh` 打包后两种都验证。
 
