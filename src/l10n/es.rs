@@ -1369,7 +1369,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{} 天后自动删除", "{|one:Eliminar tras # día|other:Eliminar tras # días}"),
     ("{} 天后", "{|one:Tras # día|other:Tras # días}"),
     ("自动删除", "Eliminación automática"),
-    ("连接 Agent", "Conector de agentes"),
+    ("Agent", "Agentes"),
     ("让 Agent 帮你安装", "Deja que tu agente lo instale"),
     ("推荐", "Recomendado"),
     ("已安装", "Instalado"),

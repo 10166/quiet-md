@@ -1380,7 +1380,7 @@ pub(super) const STRINGS: &[(&str, &str)] = &[
     ("{} 天后自动删除", "{|one:# gün sonra sil|other:# gün sonra sil}"),
     ("{} 天后", "{|one:# gün sonra|other:# gün sonra}"),
     ("自动删除", "Otomatik silme"),
-    ("连接 Agent", "Ajan Bağlantısı"),
+    ("Agent", "Ajan"),
     ("让 Agent 帮你安装", "Kurulumu ajanınıza bırakın"),
     ("推荐", "Önerilen"),
     ("已安装", "Kuruldu"),

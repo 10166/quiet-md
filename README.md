@@ -77,7 +77,7 @@ Import from Another App… (in the File menu) finds your Obsidian, Logseq, iA Wr
 
 ### Work with agents
 
-The `quiet` command line tool lets an AI agent (Claude Code, Codex and others) read, search and edit the same library you write in. It finds blocks by outline, edits through the same engine as the app, rewrites links when notes move, adds rows to databases and draws on boards, and refuses to overwrite what you changed since it read. A note you have open takes in the agent's edit as it lands, every save keeps the previous text as a version, and `quiet run` takes a whole JavaScript script as one change that is written in full or not at all. Settings › Agent Connector gives your agent one line to paste and, on macOS, installs the command. The [Quiet.md agent skill](#use-with-ai-agents) teaches Claude Code, Codex and other agents to reach for `quiet` whenever you ask about your notes. `quiet` counts which of its commands run each day, under a random id and never with your notes, and sends the counts once a day; `quiet telemetry off`, `DO_NOT_TRACK=1` or turning off Settings › General › Anonymous usage statistics stops it.
+The `quiet` command line tool lets an AI agent (Claude Code, Codex and others) read, search and edit the same library you write in. It finds blocks by outline, edits through the same engine as the app, rewrites links when notes move, adds rows to databases and draws on boards, and refuses to overwrite what you changed since it read. A note you have open takes in the agent's edit as it lands, every save keeps the previous text as a version, and `quiet run` takes a whole JavaScript script as one change that is written in full or not at all. Settings › Agent gives your agent one line to paste and, on macOS, installs the command. The [Quiet.md agent skill](#use-with-ai-agents) teaches Claude Code, Codex and other agents to reach for `quiet` whenever you ask about your notes. `quiet` counts which of its commands run each day, under a random id and never with your notes, and sends the counts once a day; `quiet telemetry off`, `DO_NOT_TRACK=1` or turning off Settings › General › Anonymous usage statistics stops it.
 
 `quiet` ships inside the app. On macOS, put it on your PATH with `ln -s /Applications/quiet.md.app/Contents/MacOS/quiet /usr/local/bin/quiet`; on Windows it sits beside `quiet_md.exe` in the install folder. See [docs/design/CLI.md](docs/design/CLI.md).
 
@@ -135,7 +135,7 @@ On first launch, Quiet.md opens straight into a **Quiet Notes** folder in your D
 
 ## Use with AI agents
 
-> **Requires Quiet.md 0.2.0 or later.** Agent Connector and the `quiet` commands the skill relies on arrive in 0.2.0; earlier versions may not have `quiet` at all. If `quiet` isn't found, a command is unknown, or Settings has no Agent Connector, update to the latest Quiet.md from [quiet.md](https://quiet.md).
+> **Requires Quiet.md 0.2.0 or later.** The Agent settings page and the `quiet` commands the skill relies on arrive in 0.2.0; earlier versions may not have `quiet` at all. If `quiet` isn't found, a command is unknown, or Settings has no Agent, update to the latest Quiet.md from [quiet.md](https://quiet.md).
 
 Two pieces: the `quiet` command line tool, which ships inside the Quiet.md app, and the agent skill in [`skills/quiet-md`](skills/quiet-md/SKILL.md), which teaches the agent to use it.
 
@@ -145,7 +145,7 @@ Two pieces: the `quiet` command line tool, which ships inside the Quiet.md app, 
    npx skills add s1dashu/quiet-md -g -y -a claude-code   # or -a codex, …; leave out -a to choose
    ```
 
-2. **Put `quiet` on your PATH.** macOS: Settings › Agent Connector › Install Command (设置 › 连接 Agent › 安装命令行工具) in Quiet.md (it links `quiet` into `~/.local/bin`), or `ln -sf /Applications/quiet.md.app/Contents/MacOS/quiet ~/.local/bin/quiet`; the Homebrew cask links it for you. Windows: the installer adds it to your PATH (open a new terminal). Linux: `bin/quiet` in the `.tar.gz`, or a link named `quiet` to the AppImage.
+2. **Put `quiet` on your PATH.** macOS: Settings › Agent › Install Command (设置 › Agent › 安装命令行工具; called Agent Connector in 0.2.0) in Quiet.md (it links `quiet` into `~/.local/bin`), or `ln -sf /Applications/quiet.md.app/Contents/MacOS/quiet ~/.local/bin/quiet`; the Homebrew cask links it for you. Windows: the installer adds it to your PATH (open a new terminal). Linux: `bin/quiet` in the `.tar.gz`, or a link named `quiet` to the AppImage.
 
 3. **Check:** `quiet ls` lists the folders Quiet.md has open.
 

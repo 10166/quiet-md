@@ -175,7 +175,7 @@
 | 设置 › 通用 | 匿名使用统计 | 已有 `quiet telemetry` |
 | 设置 › 关于 | 导入最新的开始指南 | 已有 `quiet guide import [--in F] [--lang zh\|en]`（2026-11-28，guide-import）：和应用同一个 `Store::import_guides`，放进顶层文件夹 F 的顶层（默认首启放指南的那个，否则第一个），语言默认跟应用的界面语言 |
 | 设置 › 通用 / 外观 / 快捷键 / 关于 | 语言、主题、字体、动画、快捷键、检查更新… | 只属于界面 |
-| 设置 › 连接 Agent | 安装 skill 和命令行工具 | 不需要（这是装 CLI 本身） |
+| 设置 › Agent | 安装 skill 和命令行工具 | 不需要（这是装 CLI 本身） |
 | 文件操作撤销 | ⌘Z / ⌘⇧Z 撤销移动、删除 | 缺（大：依赖窗口里的撤销栈；CLI 用 `--dry-run` 和版本历史） |
 | 数据表 | 行、字段、视图、筛选排序分组、统计、导入导出 | 已有 `quiet table …`；缺复制记录、字段、视图（小） |
 | 画板 | 列出、加、删元素 | 已有 `quiet board`；缺对齐、图层、复制、导出 SVG（中） |
@@ -186,7 +186,7 @@
 
 `quiet` 随应用一起发版，不单独发包。各平台怎么拿到（`help.rs` 总帮助末尾、skill 开头「`quiet` 在不在」一节和这里保持一致）：
 
-- **macOS：** `.app` 里的 `Contents/MacOS/quiet`（`release.sh` 一起签名、公证）。应用「设置 › 连接 Agent › 安装命令行工具」软链到 `~/.local/bin/quiet`（另行实现），也可以自己 `ln -s`。Homebrew cask 有 `binary "#{appdir}/quiet.md.app/Contents/MacOS/quiet"`，用 cask 安装时直接进 PATH；仓库里的 cask 已经加上，tap 里那份要等第一个带 `quiet` 的版本（0.1.14 之后）发布时再加，否则旧版本安装会失败。
+- **macOS：** `.app` 里的 `Contents/MacOS/quiet`（`release.sh` 一起签名、公证）。应用「设置 › Agent › 安装命令行工具」软链到 `~/.local/bin/quiet`（另行实现），也可以自己 `ln -s`。Homebrew cask 有 `binary "#{appdir}/quiet.md.app/Contents/MacOS/quiet"`，用 cask 安装时直接进 PATH；仓库里的 cask 已经加上，tap 里那份要等第一个带 `quiet` 的版本（0.1.14 之后）发布时再加，否则旧版本安装会失败。
 - **Windows：** `package-windows.ps1` 把 `quiet.exe` 和 `quiet_md.exe` 一起放进安装包（签名时一起签）。安装包有一个默认勾选的任务「Add the quiet command to PATH」：只改当前用户的 PATH（`HKCU\Environment`），已有就不重复加，取消勾选重装或卸载时去掉，`ChangesEnvironment=yes` 通知正在运行的程序。`self-test-windows.ps1` 检查装好后 `quiet.exe version` 能跑、PATH 里有安装目录，卸载后没有。
 - **Linux：** tar 包里是 `bin/quiet`。AppImage 也带 `usr/bin/quiet`：以名为 `quiet` 的软链接调用（`ln -s …/quiet-md-*.AppImage ~/.local/bin/quiet`；AppImage 运行时把调用名放进 `ARGV0`），或 `quiet-md-*.AppImage --cli ARGS`，由 `AppRun` 转给 `quiet`；`package-appimage.sh` 打包后两种都验证。
 

@@ -22,8 +22,8 @@ If it prints `quiet <version>`, go to step 2. Otherwise the command ships
 inside the Quiet.md app:
 
 - **macOS:** the app is at `/Applications/quiet.md.app`. Ask the user to open
-  Quiet.md and click **Settings › Agent Connector › Install Command**
-  (设置 › 连接 Agent › 安装命令行工具), or link it yourself (no administrator password needed):
+  Quiet.md and click **Settings › Agent › Install Command**
+  (设置 › Agent › 安装命令行工具; called Agent Connector / 连接 Agent in 0.2.0), or link it yourself (no administrator password needed):
 
   ```sh
   mkdir -p ~/.local/bin

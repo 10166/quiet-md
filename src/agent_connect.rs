@@ -1,4 +1,4 @@
-//! 设置 › 连接 Agent: how to let an AI agent (Claude Code, Codex, …)
+//! 设置 › Agent: how to let an AI agent (Claude Code, Codex, …)
 //! read and write the library: the skill and the `quiet` CLI it drives, a
 //! pair. First the line that installs the skill (`npx skills add`, pasted to
 //! the agent), then a sentence that has the agent set up both by following
@@ -84,7 +84,7 @@ fn part(title: &'static str, badge: Option<&'static str>, line: &'static str, bo
 
 fn small(s: &'static str) -> Div { div().text_size(px(geo().text_xs)).line_height(px(geo().text_xs * 1.5)).text_color(color::muted_foreground()).child(s) }
 
-/// 设置 › 连接 Agent: the skill's install line, a prompt for the agent, the CLI.
+/// 设置 › Agent: the skill's install line, a prompt for the agent, the CLI.
 pub(crate) fn page(cx: &mut Context<Workspace>) -> AnyElement {
     let skill = part(tr("安装 Skill", "Install the skill"), Some(tr("推荐", "Recommended")), tr("把这行粘贴给你的 Agent，它会自己装好，之后就知道怎么用 Quiet.md。", "Paste this line to your agent. It installs itself and learns how to use Quiet.md."), vec![
         code("copy-skill", SKILL_ADD.into(), cx).into_any_element(),
