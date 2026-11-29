@@ -101,7 +101,7 @@
     transform-origin: 50% 0; transform: rotateX(var(--tilt, 0deg)); will-change: transform;
   }
   @supports (corner-shape: squircle) { .window { border-radius: 23px; corner-shape: squircle; } }
-  /* GitHub stars, read live from the GitHub API (1,936 on 2026-11-17 until it answers). */
+  /* GitHub stars, read live through /api/stars (3,096 on 2026-11-29 until it answers). */
   .stars { display: inline-flex; align-items: center; gap: 4px; margin-left: 2px; padding-left: 9px; border-left: 1px solid rgba(29, 33, 31, .16); font-variant-numeric: tabular-nums; }
   .stars svg { width: 15px; height: 15px; color: #f5b400; filter: drop-shadow(0 0 4px rgba(255, 196, 0, .55)); }
   /* Last call: the download buttons again. */
@@ -194,7 +194,7 @@
     </select>
     <a class="pill-link" href="https://github.com/s1dashu/quiet-md">
       <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-      <span>GitHub</span><span class="stars"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .9l2.2 4.6 5 .7-3.6 3.5.9 5L8 12.3l-4.5 2.4.9-5L.8 6.2l5-.7z"/></svg><b data-stars>1.9k</b></span>
+      <span>GitHub</span><span class="stars"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .9l2.2 4.6 5 .7-3.6 3.5.9 5L8 12.3l-4.5 2.4.9-5L.8 6.2l5-.7z"/></svg><b data-stars>3.1k</b></span>
     </a>
     </div>
   </nav>
@@ -415,7 +415,7 @@ if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
 }
 </script>
 <script>
-// GitHub stars, live (cached an hour in this browser).
+// GitHub stars, live from /api/stars (src/index.js, cached an hour there and in this browser).
 (async () => {
   const el = document.querySelector("[data-stars]");
   if (!el) return;
@@ -425,9 +425,9 @@ if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
     if (c && Date.now() - c.t < 3600e3) return show(c.n);
   } catch {}
   try {
-    const r = await fetch("https://api.github.com/repos/s1dashu/quiet-md", { headers: { Accept: "application/vnd.github+json" } });
+    const r = await fetch("/api/stars");
     if (!r.ok) return;
-    const n = (await r.json()).stargazers_count;
+    const n = (await r.json()).stars;
     if (typeof n !== "number") return;
     show(n);
     try { localStorage.setItem("gh-stars", JSON.stringify({ n, t: Date.now() })); } catch {}
