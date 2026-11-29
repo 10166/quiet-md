@@ -554,6 +554,16 @@ pub(crate) fn sort_entries(v: &mut [Entry], order: Order) {
     v.sort_by(|a, b| order.cmp(a, b));
 }
 
+/// What a folder's page shows of `parent` (`None`: the top level), in `order`: the sidebar's
+/// `Tree::with_order` sorts the same rows with the same `Order`, so the two agree (#479).
+/// A folder's 正文 is the folder's own card, not one inside it.
+pub(crate) fn level_of(entries: &[Entry], parent: Option<&str>, order: Order) -> Vec<Entry> {
+    let notes: std::collections::HashSet<&str> = entries.iter().filter_map(|e| e.note.as_deref()).collect();
+    let mut v: Vec<Entry> = entries.iter().filter(|e| e.meta.parent.as_deref() == parent && !notes.contains(e.id.as_str())).map(crate::tree::face).collect();
+    sort_entries(&mut v, order);
+    v
+}
+
 /// How pages are ordered, as one value: the folder pages' setting, used there and by the
 /// sidebar's tree so both lists always agree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -603,7 +613,7 @@ thread_local! {
 pub(crate) fn held_generation() -> u64 { HELD.with_borrow(|h| h.0) }
 
 /// `e` sorts by the visit it has now until released; one held already keeps the first.
-fn hold(e: &Entry) {
+pub(crate) fn hold(e: &Entry) {
     let t = visited(e);
     HELD.with_borrow_mut(|h| if !h.1.contains_key(&e.id) { h.1.insert(e.id.clone(), (e.meta.parent.clone(), t)); h.0 += 1; });
 }
@@ -666,9 +676,7 @@ impl Workspace {
         let (key, order) = (self.list_key(), self.folder_page.order());
         let mut level = self.folder_page.level.borrow_mut();
         if let Some(l) = level.as_ref().filter(|l| l.key == key && l.order == order && l.parent.as_deref() == parent) { return l.entries.clone(); }
-        // A folder's 正文 is the folder's own card, not one inside it.
-        let notes: std::collections::HashSet<&str> = self.entries.iter().filter_map(|e| e.note.as_deref()).collect();
-        let entries = Rc::new(self.sorted_entries(self.entries.iter().filter(|e| e.meta.parent.as_deref() == parent && !notes.contains(e.id.as_str())).map(crate::tree::face).collect()));
+        let entries = Rc::new(level_of(&self.entries, parent, order));
         *level = Some(Level { key, parent: parent.map(str::to_string), order, entries: entries.clone() });
         entries
     }
@@ -741,12 +749,6 @@ impl Workspace {
         self.folder_page.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.folder_page.folder_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
-    }
-
-    /// Mix folders and documents unless the user explicitly groups folders first.
-    fn sorted_entries(&self, mut v: Vec<Entry>) -> Vec<Entry> {
-        sort_entries(&mut v, self.folder_page.order());
-        v
     }
 
     fn thumb(&self, e: &Entry) -> Thumb {

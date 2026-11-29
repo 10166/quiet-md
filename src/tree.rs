@@ -612,6 +612,38 @@ mod tests {
         assert!(t.subtree("a").contains(&"c".to_string()) && !t.subtree("b").contains(&"a".to_string()));
     }
 
+    /// #479: in every sort (each field, both directions, folders first or not, a visit held),
+    /// a folder's page lists its level in the order the sidebar shows it.
+    #[test]
+    fn folder_page_and_sidebar_agree() {
+        let mut seed = 11u64;
+        let mut next = |n: u64| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) % n };
+        let fields = [PageSort::Manual, PageSort::Visited, PageSort::Modified, PageSort::Created, PageSort::Title];
+        for round in 0..200 {
+            let n = 1 + next(40) as usize;
+            let mut entries: Vec<Entry> = (0..n).map(|i| {
+                let parent = if i > 0 && next(2) == 0 { Some(format!("e{}", next(i as u64))) } else { None };
+                let mut e = entry(format!("e{i}"), next(3) == 0, parent, next(9));
+                e.meta.opened = next(4) * next(30);
+                e
+            }).collect();
+            // Only folders take children: a page under a page sits at the top level in both.
+            let folders: HashSet<String> = entries.iter().filter(|e| e.meta.folder.is_some()).map(|e| e.id.clone()).collect();
+            for e in &mut entries { if e.meta.parent.as_ref().is_some_and(|p| !folders.contains(p)) { e.meta.parent = None; } }
+            if n > 2 { crate::folder_page::hold(&entries[next(n as u64) as usize]); }
+            for field in fields { for dir in [SortDir::Asc, SortDir::Desc] { for folders_first in [false, true] {
+                let order = Order { field, dir, folders_first };
+                let tree = Tree::with_order(&entries, Some(order));
+                for level in std::iter::once(None).chain(folders.iter().map(|f| Some(f.as_str()))) {
+                    let side: Vec<&str> = tree.children(level).iter().map(|e| e.id.as_str()).collect();
+                    let page: Vec<String> = crate::folder_page::level_of(&entries, level, order).into_iter().map(|e| e.id).collect();
+                    assert_eq!(side, page, "round {round}, {order:?}, level {level:?}");
+                }
+            } } }
+            crate::folder_page::release_visits(None);
+        }
+    }
+
     /// Same rows, depths and children as the old build, on random libraries
     /// with cycles, pages that are their own parent, 本机文件 and folders' 正文.
     #[test]
