@@ -836,10 +836,10 @@ impl Workspace {
                 Anchor::TopRight | Anchor::BottomRight => origin.x - px(menu_w),
                 _ => origin.x,
             };
-            let x = left + px(menu_w + 4.);
             out.push(
                 deferred(
-                    anchored().anchor(Anchor::TopLeft).position(point(x, px(top))).snap_to_window_with_margin(px(8.)).child(
+                    // on the right, 4 off the menu; on its left when the right has no room
+                    crate::design::beside(Bounds::new(point(left, px(top)), size(px(menu_w), px(0.))), 4., false).child(
                         Popover::new("rm-download-menu")
                             .menu()
                             .submenu()

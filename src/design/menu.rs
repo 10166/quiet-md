@@ -45,6 +45,27 @@ pub fn hang(b: Bounds<Pixels>, align: Align, menu_h: Option<f32>) -> (Point<Pixe
     (point(x, if up { b.top() - px(SIDE_OFFSET) } else { b.bottom() + px(SIDE_OFFSET) }), corner)
 }
 
+/// Where a row's submenu goes (Radix's `DropdownMenuSubContent`: side right, align start, and its
+/// collision handling): its top-left `gap` off the top-right of `menu`, the menu's span across with
+/// the submenu's top as its top (height 0); when it overflows the window there and fits better on
+/// the other side, `gap` off the menu's left edge instead (`left` starts on the left, flipping
+/// right). Up and down, and across when neither side fits, it is kept `EDGE` inside the window.
+/// The caller sets the position mode and the child (`beside_in` does both for a submenu drawn in
+/// its menu's parent).
+pub fn beside(menu: Bounds<Pixels>, gap: f32, left: bool) -> Anchored {
+    let (corner, anchor, dx) = if left { (Anchor::TopLeft, Anchor::TopRight, -gap) } else { (Anchor::TopRight, Anchor::TopLeft, gap) };
+    anchored().attach(menu, corner).anchor(anchor).offset(point(px(dx), px(0.))).snap_to_window_with_margin(px(EDGE))
+}
+
+/// `beside` for a submenu `el` drawn in its menu's `relative()` parent, the menu `menu_w` wide at the
+/// parent's left: the submenu's top `top` below the parent's, on the right unless that overflows.
+pub fn beside_in(menu_w: f32, top: f32, gap: f32, el: impl IntoElement) -> AnyElement {
+    // `anchored` moves by whole points: a top between them (a 0.5pt rule above the row) is padded
+    let (whole, part) = (top.floor(), top - top.floor());
+    let menu = Bounds::new(point(px(0.), px(whole)), size(px(menu_w), px(0.)));
+    div().absolute().top_0().left_0().child(beside(menu, gap, false).position_mode(AnchoredPositionMode::Local).child(div().pt(px(part)).child(el))).into_any_element()
+}
+
 /// The most a menu `anchored` at `pos` by `corner` may be tall in the window, `EDGE` short of
 /// the window's edge (for `Popover::fit`).
 pub fn room(pos: Point<Pixels>, corner: Anchor) -> f32 {

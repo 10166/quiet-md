@@ -294,7 +294,7 @@ pub fn menus(g: &mut Gallery, w: &mut Window, cx: &mut Cx) -> Div {
         .child(MenuItem::new("sd1").icon("page-width").label("页面宽度").submenu(true).open(sub_open)
             .on_hover(crate::design::sub_hover(cx.listener(move |g, on: &bool, _, cx| if *on && !g.is(sub_k) { g.on.insert(sub_k); cx.notify(); })))
             .on_click(tap(cx, move |g, _, _| g.flip(sub_k)))
-            .when(sub_open, |d| d.child(div().absolute().left_full().top(px(-crate::design::menu::PAD)).child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(div().pl(px(4.)).child(sub))).with_priority(1)))))
+            .when(sub_open, |d| d.child(div().absolute().top_0().left_0().child(deferred(crate::design::beside(Bounds::new(point(px(0.), px(-crate::design::menu::PAD)), size(px(220. - 2. * crate::design::menu::PAD), px(0.))), 4., false).position_mode(AnchoredPositionMode::Local).child(sub)).with_priority(1)))))
         .child(MenuItem::new("sd2").icon("search").label("查找和替换").shortcut("⌘F").on_hover(shut(cx)).on_click(says(cx, "查找和替换")))
         .child(MenuItem::new("sd5").icon("copy").label("创建副本").shortcut("⌘D").on_hover(shut(cx)).on_click(says(cx, "创建副本")))
         .child(MenuItem::new("sd7").icon("info").label("文档信息").disabled(true).on_hover(shut(cx)))

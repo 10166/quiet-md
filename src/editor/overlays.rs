@@ -70,6 +70,17 @@ pub(super) fn at(rel: Point<Pixels>, corner: Anchor, el: impl IntoElement) -> An
         .into_any_element()
 }
 
+/// `at` for a submenu beside the menu spanning `menu` (content-column coordinates, its top the
+/// submenu's): on its right, or its left when the right has no room (`design::beside`).
+pub(super) fn at_beside(menu: Bounds<Pixels>, gap: f32, el: impl IntoElement) -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .child(deferred(crate::design::beside(menu, gap, false).position_mode(AnchoredPositionMode::Local).child(el)).with_priority(1))
+        .into_any_element()
+}
+
 pub fn kind_icon(k: &BlockKind) -> &'static str {
     match k {
         BlockKind::Text => "type",
@@ -541,20 +552,10 @@ impl Editor {
         }
         let view_h = content_h.min(SLASH_MAX_H);
         let vh = f32::from(window.viewport_size().height);
-        let (pos, corner) = if let Some(p) = beside {
-            // The panel's padding lines up with the row's top, inside the window.
-            let top = (f32::from(p.y) - PAD).min(vh - 8. - view_h).max(8.);
-            (point(p.x, px(top)), Anchor::TopLeft)
-        } else if vh - f32::from(anchor_bottom.y) < 240. {
-            (anchor_top, Anchor::BottomLeft)
-        } else {
-            // The menu hangs right off the line box, no gap.
-            (anchor_bottom, Anchor::TopLeft)
-        };
         // The shared scrollbar (shadcn's ScrollArea): shows while the pointer is over the menu or it scrolls.
         let thumb = self.slash_bar.render(&self.slash_scroll);
         // beside the handle menu's 在下方添加 it is that row's submenu
-        let el = Popover::new("slash-menu")
+        let menu = Popover::new("slash-menu")
             .when(beside.is_some(), |d| d.submenu())
             .relative()
             .w(px(SLASH_W + lane))
@@ -562,20 +563,29 @@ impl Editor {
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
             .child(list)
             .child(thumb);
-        out.push(at(self.rel(pos), corner, el));
-        let (kind, row_top) = picker_at?;
-        // The picker hangs 4pt off the menu's right edge (as submenus do), centred on its row and
-        // kept inside the window.
-        let (picker, ph) = if kind == menus::SlashKind::Button {
-            (self.button_type_menu(cx).into_any_element(), super::button::TYPE_MENU_H)
+        // The picker hangs 4pt off the menu's side (as submenus do), centred on its row: it goes
+        // with the menu, wherever that landed, and is kept inside the window (`design::beside`).
+        let picker = picker_at.map(|(kind, row_top)| {
+            let (picker, ph) = if kind == menus::SlashKind::Button {
+                (self.button_type_menu(cx).into_any_element(), super::button::TYPE_MENU_H)
+            } else {
+                (self.size_picker(kind, cx).into_any_element(), picker_height(kind))
+            };
+            let off = -f32::from(self.slash_scroll.offset().y);
+            crate::design::beside_in(SLASH_W + lane, row_top - off + ROW_H / 2. - ph / 2., 4., div().relative().child(picker).child(crate::design::submenu_area()))
+        });
+        let el = div().relative().child(menu).children(picker);
+        out.push(if let Some(p) = beside {
+            // The panel's padding lines up with the row's top, inside the window; right next to the
+            // block menu, or on its left when the right has no room.
+            let top = (f32::from(p.y) - PAD).min(vh - 8. - view_h).max(8.);
+            at_beside(Bounds::new(self.rel(point(p.x - px(MENU_W), px(top))), size(px(MENU_W), px(0.))), 0., el)
+        } else if vh - f32::from(anchor_bottom.y) < 240. {
+            at(self.rel(anchor_top), Anchor::BottomLeft, el)
         } else {
-            (self.size_picker(kind, cx).into_any_element(), picker_height(kind))
-        };
-        let menu_top = if corner == Anchor::TopLeft { pos.y } else { pos.y - px(view_h) };
-        let off = -f32::from(self.slash_scroll.offset().y);
-        let top = (f32::from(menu_top) + row_top - off + ROW_H / 2. - ph / 2.).min(vh - 8. - ph).max(8.);
-        let left = pos.x + px(SLASH_W + lane + 4.);
-        out.push(at(self.rel(point(left, px(top))), Anchor::TopLeft, div().relative().child(picker).child(crate::design::submenu_area())));
+            // The menu hangs right off the line box, no gap.
+            at(self.rel(anchor_bottom), Anchor::TopLeft, el)
+        });
         Some(())
     }
 
@@ -753,13 +763,13 @@ impl Editor {
                         row_off(id, ic, label).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     }
                 };
-                Some(
+                Some(crate::design::beside_in(
+                    MENU_W,
+                    indent_y - PAD,
+                    4.,
                     Popover::new("bm-indent-sub")
                         .menu()
                         .submenu()
-                        .absolute()
-                        .left(px(MENU_W + 4.))
-                        .top(px(indent_y - PAD))
                         .w(px(MENU_W))
                         .when(shape == menus::MenuShape::Text && !self.markdown, |d| {
                             d.child(align_row("al-l", "align-left", crate::settings::text("左对齐"), crate::shortcuts::hint("editor::AlignLeft", "⌘ + Shift + L"), Align::Left))
@@ -768,9 +778,8 @@ impl Editor {
                                 .child(separator_h())
                         })
                         .child(indent_row("in-inc", "indent-increase", crate::settings::text("增加缩进"), None, can_in, BlockAct::Indent))
-                        .child(indent_row("in-dec", "indent-decrease", crate::settings::text("减少缩进"), Some("Shift + Tab"), can_out, BlockAct::Outdent))
-                        .into_any_element(),
-                )
+                        .child(indent_row("in-dec", "indent-decrease", crate::settings::text("减少缩进"), Some("Shift + Tab"), can_out, BlockAct::Outdent)),
+                ))
             }
             Some(BlockSub::Color) if colorable => {
                 let p = if matches!(kind, BlockKind::Callout { .. }) {
@@ -778,7 +787,7 @@ impl Editor {
                 } else {
                     self.color_panel(Some(block), cx).into_any_element()
                 };
-                Some(div().absolute().left(px(MENU_W + 4.)).top(px(color_y - PAD)).child(p).child(crate::design::submenu_area()).into_any_element())
+                Some(crate::design::beside_in(MENU_W, color_y - PAD, 4., div().relative().child(p).child(crate::design::submenu_area())))
             }
             _ => None,
         };
@@ -1757,16 +1766,12 @@ impl Editor {
                     row_off(id, ic, label).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 }
             };
-            Popover::new("bm-indent-sub")
+            crate::design::beside_in(MENU_W, 0., 4., Popover::new("bm-indent-sub")
                 .menu()
                 .submenu()
-                .absolute()
-                .left(px(MENU_W + 4.))
-                .top_0()
                 .w(px(MENU_W))
                 .child(indent_row("in-inc", "indent-increase", crate::settings::text("增加缩进"), None, self.core.can_indent(block), BlockAct::Indent))
-                .child(indent_row("in-dec", "indent-decrease", crate::settings::text("减少缩进"), Some("Shift + Tab"), self.core.can_outdent(block), BlockAct::Outdent))
-                .into_any_element()
+                .child(indent_row("in-dec", "indent-decrease", crate::settings::text("减少缩进"), Some("Shift + Tab"), self.core.can_outdent(block), BlockAct::Outdent)))
         });
         let el = div()
             .relative()

@@ -351,8 +351,8 @@ impl Workspace {
                 .with_priority(2)
                 .into_any_element(),
         ];
-        // Submenus open to the left, 4px from the menu, level with their item.
-        let sub_at = point(right - px(MENU_W + 4.), px(0.));
+        // Submenus open to the left, 4px from the menu, level with their item; on the right when
+        // the left has no room (`design::beside`).
         let record = self.doc_sub_bounds.clone();
         record.set(None);
         let recorder = move || {
@@ -381,7 +381,7 @@ impl Workspace {
         };
         if let Some((top, el)) = sub_el {
             out.push(
-                deferred(anchored().anchor(Anchor::TopRight).position(point(sub_at.x, px(top))).snap_to_window_with_margin(px(8.)).child(el))
+                deferred(crate::design::beside(Bounds::new(point(right - px(MENU_W), px(top)), size(px(MENU_W), px(0.))), 4., true).child(el))
                     .with_priority(2)
                     .into_any_element(),
             );
