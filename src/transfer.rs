@@ -1164,6 +1164,48 @@ mod tests {
         std::fs::remove_dir_all(tmp).unwrap();
     }
 
+    /// #469 / #464: a Markdown file's pictures however it names them — relative, absolute, with
+    /// Windows' `\\` (alone or mixed with `/`), percent-encoded, `file://`, `![[…]]`, `<img>` — are
+    /// copied into the library and written relative to the note with `/`; none keeps a path to
+    /// where it came from. The same, imported as part of a folder one level down.
+    #[test]
+    fn imported_pictures_are_copied_in_and_written_relative() {
+        let tmp = fdl_core::vfs::temp_dir().join(format!("quiet-import-pics-{}", uuid::Uuid::new_v4()));
+        let src = tmp.join("from");
+        for d in ["pics/sub", "my pics"] { std::fs::create_dir_all(src.join(d)).unwrap(); }
+        let names = ["pics/a.png", "pics/b.png", "pics/c.png", "pics/sub/d.png", "my pics/e f.png", "pics/g.png", "w.png", "pics/h.png", "pics/i.png"];
+        for (i, f) in names.iter().enumerate() { image::RgbImage::from_pixel(2, 2, image::Rgb([i as u8 * 20, 0, 0])).save(src.join(f)).unwrap(); }
+        let abs = |f: &str| src.join(f).to_string_lossy().into_owned();
+        let md = format!("![a](pics/a.png)\n\n![b]({})\n\n![c](pics\\c.png)\n\n![d](pics\\sub/d.png)\n\n![e](my%20pics/e%20f.png)\n\n![g](file://{})\n\n![[w.png]]\n\n<img src=\"pics/h.png\" width=\"120\">\n\n![i](<pics/i.png>)\n",
+            abs("pics/b.png"), abs("pics/g.png"));
+        std::fs::write(src.join("Note.md"), &md).unwrap();
+        let mut store = crate::store::Store::open_at(tmp.join("library")).unwrap();
+        let check = |store: &mut crate::store::Store, id: &str| {
+            let path = store.file_path(id).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let up = "../".repeat(path.parent().unwrap().strip_prefix(tmp.join("library")).unwrap().components().count());
+            assert_eq!(text.matches(&format!("{up}.assets/")).count(), names.len(), "{text}");
+            assert!(!text.contains('\\') && !text.contains(&*tmp.to_string_lossy()) && !text.contains("file:") && !text.contains("pics"), "{text}");
+            let doc = store.load(id).unwrap();
+            let assets = crate::store::Store::assets_in(&tmp.join("library"));
+            let pics: Vec<std::path::PathBuf> = doc.blocks.iter().filter_map(|b| match &b.kind { BlockKind::Image { src, .. } => Some(src.into()), _ => None }).collect();
+            assert_eq!(pics.len(), names.len(), "{text}");
+            assert!(pics.iter().all(|p| p.starts_with(&assets) && p.is_file()), "{pics:?}");
+            // Each its own picture, in order.
+            let px: Vec<u8> = pics.iter().map(|p| image::open(p).unwrap().to_rgb8().get_pixel(0, 0)[0]).collect();
+            assert_eq!(px, (0..names.len() as u8).map(|i| i * 20).collect::<Vec<_>>());
+        };
+        let one = super::import_file(&mut store, &src.join("Note.md"), None).unwrap();
+        check(&mut store, &one);
+        let tree = super::scan_folder(&src, 0).unwrap();
+        let mut failed = 0;
+        let folder = store.batch(|s| super::import_tree(s, &tree, None, &mut failed)).unwrap().unwrap();
+        assert_eq!(failed, 0);
+        let inner = store.list().into_iter().find(|e| e.title == "Note" && e.meta.parent.as_deref() == Some(folder.as_str())).unwrap();
+        check(&mut store, &inner.id);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
     /// An Obsidian vault imported: its `![[picture.png]]` embeds — in the
     /// attachment folder, by a path, by a name only, with a width — are pictures
     /// copied into the library, written as Markdown writes one; `![[Note]]` stays.

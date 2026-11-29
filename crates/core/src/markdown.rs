@@ -399,12 +399,16 @@ pub fn apply_table_widths(blocks: &mut [Block], widths: &[Vec<f32>]) {
 
 /// A link target that survives the parser: spaces and parentheses escaped.
 /// `b` (or a block in it) is a picture whose relative source is not beside the
-/// file (`resolve_present` left it) but is the library's own.
-fn stale(b: &Block, opts: &Options) -> bool {
+/// file (`resolve_present` left it) but is the library's own; `absolute`: or one
+/// an older build wrote as this computer's absolute path to a file in the library (#464).
+fn stale(b: &Block, opts: &Options, absolute: bool) -> bool {
     let root = opts.library_dir.map(Path::to_path_buf).unwrap_or_else(crate::store::Store::active_dir);
-    let here = |src: &str| !src.contains("://") && !src.starts_with("data:") && !Path::new(src).fs_is_absolute() && crate::paths::resolve(&percent_decode(src), &root).fs_is_file();
-    matches!(&b.kind, BlockKind::Image { src, .. } if here(src)) || b.children.iter().any(|c| stale(c, opts))
-        || matches!(&b.kind, BlockKind::Table(t) if t.rows.iter().flatten().any(|c| c.blocks.iter().any(|c| stale(c, opts))))
+    let here = |src: &str| !src.contains("://") && !src.starts_with("data:") && {
+        let p = Path::new(src);
+        if p.fs_is_absolute() { absolute && crate::paths::portable_in(&PathBuf::from(percent_decode(src)), &root).is_some() } else { crate::paths::resolve(&percent_decode(src), &root).fs_is_file() }
+    };
+    matches!(&b.kind, BlockKind::Image { src, .. } if here(src)) || b.children.iter().any(|c| stale(c, opts, absolute))
+        || matches!(&b.kind, BlockKind::Table(t) if t.rows.iter().flatten().any(|c| c.blocks.iter().any(|c| stale(c, opts, absolute))))
 }
 
 /// `resolve_images` for a library Markdown file: a relative source is read
@@ -418,7 +422,7 @@ pub fn resolve_present(blocks: &mut [Block], dir: &Path) {
         }
         let BlockKind::Image { src, .. } = &mut b.kind else { continue };
         if src.contains("://") || src.starts_with("data:") || Path::new(src.as_str()).fs_is_absolute() { continue }
-        let path = found_source(src, |s| crate::paths::lexical(&dir.join(percent_decode(s))));
+        let path = from_dir(dir, src);
         if path.fs_is_file() || crate::vfs::lazy(&path) { *src = path.to_string_lossy().into_owned(); }
     }
 }
@@ -432,6 +436,17 @@ fn callout_title(b: &Block) -> bool {
 fn pipe_widths(text: &str) -> bool {
     static PIPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[[^\]\n]*\|\d+(?:x\d+)?\]\(").unwrap());
     PIPE.is_match(text)
+}
+
+/// A relative source `src` read from `dir`: percent-decoded, its query off when only that names
+/// a file (`found_source`), and with Windows' `\` taken as a separator too when no file has the
+/// name as written (a note written on Windows, #469).
+fn from_dir(dir: &Path, src: &str) -> PathBuf {
+    found_source(src, |s| {
+        let s = percent_decode(s);
+        let path = crate::paths::lexical(&dir.join(&s));
+        if s.contains('\\') && !path.fs_exists() { crate::paths::resolve(&s, dir) } else { path }
+    })
 }
 
 fn link_target(s: &str) -> String {
@@ -510,7 +525,7 @@ pub fn resolve_images(blocks: &mut [Block], base: &Path) {
         }
         let path = match file_url(src) {
             Some(p) => p,
-            None => found_source(src, |s| base.join(percent_decode(s))),
+            None => from_dir(base, src),
         };
         *src = path.to_string_lossy().to_string();
     }
@@ -794,6 +809,8 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
     if blocks.len() != spans.len() { return joined(pieces); }
     if let Some(dir) = opts.base { resolve_images(&mut blocks, dir); }
     if let Some(dir) = opts.dir { resolve_present(&mut blocks, dir); }
+    // Before `![[…]]` embeds are found (as absolute paths): those stay written as they are.
+    let absolute: Vec<bool> = blocks.iter().map(|b| opts.dir.is_some() && stale(b, opts, true)).collect();
     if let Some((dir, vault)) = opts.wiki { wiki_images(&mut blocks, dir, vault); }
     // The file's blocks as written now, each with the lines it came from.
     let mut old: Vec<(String, (usize, usize))> = vec![];
@@ -802,7 +819,7 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
         let mut prev_list = false;
         let mut seq = 0u32;
         // `pieces` drops empty blocks; walk the same way to keep each span.
-        for (b, span) in blocks.iter().zip(&spans) {
+        for ((b, span), absolute) in blocks.iter().zip(&spans).zip(absolute) {
             let list = b.kind.is_list();
             match &b.kind {
                 BlockKind::Ordered { seq: Some(n) } => seq = *n,
@@ -812,8 +829,8 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
             let s = w.block(b, seq);
             if s.is_empty() && !list { continue; }
             // A picture found only from the library (the file moved, or an older build
-            // wrote `.assets/…`) is written again, relative to the file: never kept as it was.
-            let s = if opts.dir.is_some() && stale(b, opts) { format!("{s}\u{0}") } else { s };
+            // wrote `.assets/…` or an absolute path) is written again, relative to the file: never kept as it was.
+            let s = if absolute || (opts.dir.is_some() && stale(b, opts, false)) { format!("{s}\u{0}") } else { s };
             old.push((s, *span));
             prev_list = list;
         }
@@ -1655,6 +1672,23 @@ mod tests {
         local.blocks[0].align = Align::Left;
         assert_eq!(write_file(&local, "", Some(&notes)), "![](../files/b.png)\n");
         assert!(srcs.iter().all(|p| p.fs_is_file()));
+        let _ = crate::vfs::remove_dir_all(&root);
+    }
+
+    /// #469: a note written on Windows names its pictures with `\\` (alone or with `/`): read on
+    /// any system, from the file's folder (a library note) or `base` (an import), each is the file.
+    #[test]
+    fn windows_separators_in_a_picture_reach_the_file() {
+        let root = crate::vfs::temp_dir().join(format!("fdl-backslash-{}", uuid::Uuid::new_v4()));
+        crate::vfs::create_dir_all(root.join("pics/sub")).unwrap();
+        for f in ["pics/a.png", "pics/sub/b c.png"] { crate::vfs::write(root.join(f), b"png").unwrap(); }
+        let text = "![](pics\\a.png)\n\n![](pics\\sub/b%20c.png)\n\n![](.\\pics\\a.png)\n";
+        let want = [root.join("pics/a.png"), root.join("pics/sub/b c.png"), root.join("pics/a.png")];
+        let srcs = |d: &Document| d.blocks.iter().filter_map(|b| match &b.kind { BlockKind::Image { src, .. } => Some(PathBuf::from(src)), _ => None }).collect::<Vec<_>>();
+        let mut here = parse_file(text, "t", None);
+        resolve_present(&mut here.blocks, &root);
+        assert_eq!(srcs(&here), want);
+        assert_eq!(srcs(&parse_file(text, "t", Some(&root))), want);
         let _ = crate::vfs::remove_dir_all(&root);
     }
 

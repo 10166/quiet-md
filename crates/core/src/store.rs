@@ -8542,6 +8542,29 @@ mod tests {
         assert_eq!(crate::vfs::read_to_string(s.path(&id)).unwrap(), want);
     }
 
+    /// #464: a Markdown note an older build wrote with absolute paths to the library's pictures
+    /// (Windows' `D:\\App%20File\\mynote\\.assets\\x.png`, this Mac's, mixed separators) shows
+    /// them, and the next save of an edit writes them relative to the note with `/`, as Obsidian on a phone reads them.
+    #[test]
+    fn a_markdown_notes_old_absolute_pictures_become_relative() {
+        let lib = Lib::new("md-absolute");
+        let mut s = lib.open();
+        let assets = Store::assets_in(&lib.0);
+        crate::vfs::create_dir_all(&assets).unwrap();
+        for f in ["a.png", "b.png", "c.png"] { crate::vfs::write(assets.join(f), b"x").unwrap(); }
+        crate::vfs::create_dir_all(lib.0.join("工作")).unwrap();
+        let here = assets.join("c.png").to_string_lossy().replace(' ', "%20");
+        crate::vfs::write(lib.0.join("工作/旧.md"), format!("![](D:\\App%20File\\mynote\\.assets\\a.png)\n\n![](D:\\AppData\\mynote\\.assets/b.png)\n\n![]({here})\n")).unwrap();
+        let id = s.list().into_iter().find(|e| e.meta.rel == "工作/旧.md").unwrap().id;
+        let doc = s.load_for_edit(&id, false).unwrap();
+        let shown: Vec<PathBuf> = doc.asset_sources().into_iter().map(PathBuf::from).collect();
+        assert_eq!(shown, [assets.join("a.png"), assets.join("b.png"), assets.join("c.png")]);
+        let mut doc = doc;
+        doc.blocks.push(crate::model::Block::text("新"));
+        s.save(&id, &doc).unwrap();
+        assert_eq!(crate::vfs::read_to_string(s.path(&id)).unwrap(), "![](../.assets/a.png)\n\n![](../.assets/b.png)\n\n![](../.assets/c.png)\n\n新\n");
+    }
+
     /// docs/FORMAT.md's rule, for every writer: what a library holds names its
     /// own files relative, with `/`. Every file each one writes (a page, a
     /// Markdown page in a folder, one outside the library with its copies,
