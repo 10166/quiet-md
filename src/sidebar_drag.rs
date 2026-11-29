@@ -40,7 +40,7 @@ struct Row { entry: Rc<Entry>, depth: usize }
 /// expanded folders stay as they were: building them
 /// walks every entry, most of a frame in a vault of 15,000 notes.
 #[derive(Default)]
-struct RowCache { key: u64, order: Option<crate::folder_page::Order>, expanded: HashSet<String>, rows: Vec<Row>, parents: HashSet<String> }
+struct RowCache { key: (u64, u64), order: Option<crate::folder_page::Order>, expanded: HashSet<String>, rows: Vec<Row>, parents: HashSet<String> }
 
 /// A row whose middle a drop goes into: a plain folder. A document, one with child pages (#357)
 /// too, only opens a slot before or after it (#418): dropping on a page reorders, never nests.
@@ -241,7 +241,7 @@ pub(crate) fn faded(shadows: Vec<BoxShadow>, a: f32) -> Vec<BoxShadow> {
 
 impl Workspace {
     fn drag_rows(&self) -> Vec<Row> {
-        let (key, order) = (self.entries.generation(), self.folder_page.order());
+        let (key, order) = (self.list_key(), self.folder_page.order());
         let mut c = self.folder_drag.rows.borrow_mut();
         if c.key != key || c.order != Some(order) || c.expanded != self.expanded {
             c.rows = crate::tree::Tree::with_order(&self.entries, Some(order)).rows(|id| self.expanded.contains(id)).into_iter()
@@ -855,7 +855,8 @@ impl Workspace {
                     crate::tree::Tree::new(&self.entries).subtree(id).into_iter()
                         .filter(|k| self.entries.iter().any(|e| &e.id == k && e.meta.folder.is_some())).collect()
                 } else { vec![id.to_string()] };
-                for f in folders { if opening { self.expanded.insert(f); } else { self.expanded.remove(&f); } }
+                // Unfolded again: what was opened in it moves to its latest visit (`HELD`).
+                for f in folders { if opening { crate::folder_page::release_visits(Some(&f)); self.expanded.insert(f); } else { self.expanded.remove(&f); } }
             } else if !self.open_folder(id, window, cx) { return; }
             self.folder_drag.kick(id, 3.5);
             cx.notify();

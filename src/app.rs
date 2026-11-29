@@ -1134,6 +1134,7 @@ impl Workspace {
         }
         // A 画板 opens straight into its board, over the whole window.
         editor.update(cx, |e, cx| { e.open_board_file(window, cx); e.open_table_file(window, cx); });
+        self.hold_visit(id);
         if let Some(m) = self.store.touch(id)
             && let Some(e) = self.entries.edit().iter_mut().find(|e| e.id == id) {
                 e.meta.opened = m.opened;

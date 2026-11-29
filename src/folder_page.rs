@@ -429,7 +429,7 @@ impl SortDir {
 pub(crate) enum PageSort { Manual, Visited, Modified, Created, Title }
 impl PageSort {
     fn key(self) -> &'static str { match self { Self::Manual => "manual", Self::Visited => "visited", Self::Modified => "modified", Self::Created => "created", Self::Title => "title" } }
-    fn of(key: &str) -> Self { match key { "manual" => Self::Manual, "modified" => Self::Modified, "created" => Self::Created, "title" => Self::Title, _ => Self::Visited } }
+    fn of(key: &str) -> Self { match key { "manual" => Self::Manual, "modified" => Self::Modified, "created" => Self::Created, "title" => Self::Title, "visited" => Self::Visited, _ => Self::Manual } }
 }
 impl PageSort {
     fn label(self) -> &'static str {
@@ -474,7 +474,7 @@ pub struct FolderPage {
     pub(crate) list_hover: Option<SharedString>,
 }
 
-struct Level { key: u64, parent: Option<String>, order: Order, entries: Rc<Vec<Entry>> }
+struct Level { key: (u64, u64), parent: Option<String>, order: Order, entries: Rc<Vec<Entry>> }
 
 impl Default for FolderPage {
     fn default() -> Self {
@@ -586,7 +586,33 @@ impl Order {
 }
 
 fn visited(e: &Entry) -> u64 {
+    if let Some(t) = HELD.with_borrow(|h| if h.1.is_empty() { None } else { h.1.get(&e.id).map(|v| v.1) }) { return t; }
     if e.meta.opened > 0 { e.meta.opened } else { e.meta.modified }
+}
+
+thread_local! {
+    /// 最近访问时间: what was just opened keeps its place in the lists on screen (飞书 and Finder
+    /// keep the sidebar still), sorted by the visit it had until its folder is shown or unfolded
+    /// again (`release_visits`). The generation, then id → (parent, visit sorted by).
+    static HELD: RefCell<(u64, HashMap<String, (Option<String>, u64)>)> = Default::default();
+}
+
+/// Bumps whenever `HELD` changes, so the cached orders (`Level`, the sidebar's rows) are redone.
+pub(crate) fn held_generation() -> u64 { HELD.with_borrow(|h| h.0) }
+
+/// `e` sorts by the visit it has now until released; one held already keeps the first.
+fn hold(e: &Entry) {
+    let t = visited(e);
+    HELD.with_borrow_mut(|h| if !h.1.contains_key(&e.id) { h.1.insert(e.id.clone(), (e.meta.parent.clone(), t)); h.0 += 1; });
+}
+
+/// Sort what is in `parent` (`None`: everything) by its latest visits again.
+pub(crate) fn release_visits(parent: Option<&str>) {
+    HELD.with_borrow_mut(|h| {
+        let n = h.1.len();
+        h.1.retain(|_, v| parent.is_some_and(|p| v.0.as_deref() != Some(p)));
+        if h.1.len() != n { h.0 += 1; }
+    });
 }
 
 fn cell_text(e: &Entry, c: Col) -> String {
@@ -635,7 +661,7 @@ impl Workspace {
     /// One level of the tree as a folder's page shows it.
     /// Cards show no body, links or reminders: the entries come without them (`tree::face`).
     pub(crate) fn level_entries(&self, parent: Option<&str>) -> Rc<Vec<Entry>> {
-        let (key, order) = (self.entries.generation(), self.folder_page.order());
+        let (key, order) = (self.list_key(), self.folder_page.order());
         let mut level = self.folder_page.level.borrow_mut();
         if let Some(l) = level.as_ref().filter(|l| l.key == key && l.order == order && l.parent.as_deref() == parent) { return l.entries.clone(); }
         // A folder's 正文 is the folder's own card, not one inside it.
@@ -645,7 +671,10 @@ impl Workspace {
         entries
     }
 
-    pub(crate) fn prepare_manual_order(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Numbers the pages not yet placed by hand. `record`: as an undo step of its own (picking
+    /// 手动排序); opening a folder (`open_folder`) writes it into whatever is being recorded, so
+    /// ⌘Z never first undoes a renumbering nobody sees.
+    pub(crate) fn prepare_manual_order(&mut self, record: bool, cx: &mut Context<Self>) -> bool {
         if self.tree_writes_pending() { return false; }
         let previous = self.store.track_file_changes();
         match self.store.initialize_manual_order() {
@@ -654,11 +683,20 @@ impl Workspace {
             Ok(false) => return true,
             Ok(true) => self.entries.set(self.store.list()),
         }
-        self.remember_files(previous, crate::settings::tr("初始化手动排序", "Initialize manual order"));
+        if record { self.remember_files(previous, crate::settings::tr("初始化手动排序", "Initialize manual order")); }
         true
     }
 
     pub(crate) fn manual_page_sort(&self) -> bool { self.folder_page.sort == PageSort::Manual }
+
+    /// What the lists' cached orders depend on: the entries and the visits held (`HELD`).
+    pub(crate) fn list_key(&self) -> (u64, u64) { (self.entries.generation(), held_generation()) }
+
+    /// Before `store.touch(id)`: under 最近访问时间 the item keeps sorting by its visit until now.
+    pub(crate) fn hold_visit(&self, id: &str) {
+        if self.folder_page.sort != PageSort::Visited { return }
+        if let Some(e) = self.entries.iter().find(|e| e.id == id) { hold(e) }
+    }
 
     /// A list header: clicking it sorts by that column; clicking the sorted
     /// one flips the direction. Headers without an order are not clickable.
@@ -687,7 +725,7 @@ impl Workspace {
     /// reshuffle it.
     fn sort_by(&mut self, field: PageSort, cx: &mut Context<Self>) {
         if field == PageSort::Manual {
-            if self.folder_page.sort != PageSort::Manual && !self.prepare_manual_order(cx) { return; }
+            if self.folder_page.sort != PageSort::Manual && !self.prepare_manual_order(true, cx) { return; }
             self.folder_page.sort = PageSort::Manual;
         } else if self.folder_page.sort == field {
             self.folder_page.sort_dir = self.folder_page.sort_dir.flip();
@@ -695,6 +733,8 @@ impl Workspace {
             self.folder_page.sort = field;
             self.folder_page.sort_dir = field.default_dir();
         }
+        // A sort picked shows everything in it, the latest visits too.
+        release_visits(None);
         self.save_page_view();
         self.folder_page.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.folder_page.folder_list_scroll.set_offset(point(px(0.), px(0.)));
@@ -836,7 +876,9 @@ impl Workspace {
         let s = self.store.settings();
         self.folder_page.grid = !s.page_list;
         self.folder_page.folders_first = s.page_folders_first;
+        // Never set: 手动排序, the sidebar's own order; one picked stays as it was saved.
         self.folder_page.sort = s.page_sort.as_deref().map(PageSort::of).unwrap_or(PageSort::Manual);
+        release_visits(None);
         // Settings from before directions existed keep the order they used to show.
         self.folder_page.sort_dir = s.page_sort_dir.as_deref().map(SortDir::of).unwrap_or_else(|| self.folder_page.sort.default_dir());
         self.store.set_place_by_hand(self.folder_page.sort == PageSort::Manual);
@@ -1120,7 +1162,7 @@ impl Workspace {
 #[cfg(test)]
 mod sort_tests {
     // Not `use super::*`: it would bring in gpui's `test` attribute macro.
-    use super::{PageSort, Order, SortDir, sort_entries};
+    use super::{PageSort, Order, SortDir, sort_entries, hold, release_visits, held_generation};
     use crate::store::Entry;
 
     fn page(id: &str, title: &str, modified: u64, created: u64, order: u64, folder: bool) -> Entry {
@@ -1147,6 +1189,48 @@ mod sort_tests {
     }
 
     fn ids(v: &[Entry]) -> Vec<&str> { v.iter().map(|e| e.id.as_str()).collect() }
+
+    #[test]
+    fn manual_unless_picked() {
+        assert!(crate::app::Workspace::sorts_by_hand(&crate::store::Settings::default()), "never set: 手动排序");
+        let s: crate::store::Settings = serde_json::from_str(r#"{"home_sort":"visited","home_sort_dir":"asc"}"#).unwrap();
+        assert!(!crate::app::Workspace::sorts_by_hand(&s), "a 最近访问时间 picked stays");
+        assert_eq!((s.page_sort.as_deref(), s.page_sort_dir.as_deref()), (Some("visited"), Some("asc")));
+        for (key, sort) in [("manual", PageSort::Manual), ("visited", PageSort::Visited), ("modified", PageSort::Modified), ("created", PageSort::Created), ("title", PageSort::Title)] {
+            assert_eq!(PageSort::of(key), sort);
+            assert_eq!(sort.key(), key, "saved back as it was read");
+        }
+        assert_eq!(PageSort::of("something newer"), PageSort::Manual);
+    }
+
+    #[test]
+    fn an_opened_page_keeps_its_place_until_shown_again() {
+        let visited = Order { field: PageSort::Visited, dir: SortDir::Desc, folders_first: false };
+        let mut v = vec![page("a", "A", 0, 0, 1, false), page("b", "B", 0, 0, 2, false), page("c", "C", 0, 0, 3, false)];
+        for (e, t) in v.iter_mut().zip([30, 20, 10]) { e.meta.opened = t; }
+        let mut other = page("x", "X", 0, 0, 1, false);
+        other.meta.parent = Some("q".into());
+        sort_entries(&mut v, visited);
+        assert_eq!(ids(&v), ["a", "b", "c"]);
+        // c is opened: held at 10 while its list is on screen.
+        let g = held_generation();
+        hold(&v[2]);
+        hold(&other);
+        assert!(held_generation() > g, "the cached orders are redone");
+        v[2].meta.opened = 99;
+        hold(&v[2]);
+        sort_entries(&mut v, visited);
+        assert_eq!(ids(&v), ["a", "b", "c"], "no reordering on the spot, nor after a second open");
+        // Another folder shown again leaves this one as it is.
+        release_visits(Some("q"));
+        sort_entries(&mut v, visited);
+        assert_eq!(ids(&v), ["a", "b", "c"]);
+        // Its own folder shown again (or unfolded): the latest visit.
+        release_visits(Some("p"));
+        sort_entries(&mut v, visited);
+        assert_eq!(ids(&v), ["c", "a", "b"]);
+        release_visits(None);
+    }
 
     #[test]
     fn directions_apply_to_every_field() {
