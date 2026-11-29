@@ -4669,6 +4669,8 @@ mod tests {
             shape
         };
         crate::vfs::create_dir_all(&dir).unwrap();
+        // Not a note: the folder shows nothing (one with nothing at all in it would show, #493).
+        crate::vfs::write(dir.join("readme.txt"), "x").unwrap();
         let empty = poll();
         assert_eq!(poll(), empty);
         let note = dir.join("one.md");
@@ -5329,7 +5331,7 @@ mod tests {
     }
 
     /// #493: what the Finder does in the library shows in the app at the next look (the 2 s
-    /// `shape_at` poll, then `list`): a folder made there, empty; one copied in with notes; a
+    /// `FolderShape` poll, then `list`): a folder made there, empty; one copied in with notes; a
     /// note copied into it, renamed, deleted. A folder holding only files that are not notes
     /// stays out, as in a code checkout.
     #[test]
@@ -5338,8 +5340,10 @@ mod tests {
         let mut s = lib.open();
         let rels = |s: &mut Store| { let mut r: Vec<String> = s.list().iter().map(|e| if e.meta.folder.is_some() { format!("{}/", e.meta.rel) } else { e.meta.rel.clone() }).collect(); r.sort(); r };
         let before = rels(&mut s);
-        let mut shape = Store::shape_at(&lib.0);
-        let mut changed = |want: bool| { let now = Store::shape_at(&lib.0); assert_eq!(now != shape, want); shape = now; };
+        let mut poll = FolderShape::default();
+        let mut shape = poll.poll(&lib.0);
+        // The poll that reuses what it read (`FolderShape`) sees it too.
+        let mut changed = |want: bool| { let now = poll.poll(&lib.0); assert_eq!(now, Store::shape_at(&lib.0)); assert_eq!(now != shape, want); shape = now; };
         crate::vfs::create_dir_all(lib.0.join("未命名文件夹")).unwrap();
         crate::vfs::write(lib.0.join("未命名文件夹/.DS_Store"), "x").unwrap();
         changed(true);
