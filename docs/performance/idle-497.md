@@ -144,3 +144,7 @@ Measured 2026-11-29 on the M5 Pro with a temporary library of one folder of 15,0
 Dragging a sidebar row through that folder (`bench 150 dragby 0 ±4`, three alternating runs each): frame mean 5.2–6.4 ms on main, 3.8–5.2 ms on the branch; P95 5.7–9.1 ms against 4.3–6.8 ms. Screenshots of the sidebar at rest, opened, hovered and scrolled, and of `menus.txt`, are identical to main's.
 
 Some two-window runs of both builds still rose to 15–28% for tens of seconds without any change on disk, with no sidebar, card or loading animation asking for frames (checked with logging in each). That trace is the open item in the follow-ups above.
+
+## A folder page's list view
+
+The list view built a row for every entry of the folder on every frame; the grid has drawn only the rows in view (`uniform_list`) for a while. The list does too now; an empty folder keeps its illustration. Same folder of 15,000 notes, `bench 60 noop` and 60 wheel steps, two runs each: a frame took 444–479 ms on main and 1.7–4.3 ms with the change (no frame over 8.3 ms). Screenshots of the list (at rest, hovered, its row menu, scrolled, at the end, one row, empty, back at the top) are identical to main's, and `manual_order.py` (list rows reordered by dragging among its cases) passes.

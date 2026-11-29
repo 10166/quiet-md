@@ -450,7 +450,7 @@ impl PageSort {
 pub struct FolderPage {
     pub grid: bool,
     folder_grid_scroll: UniformListScrollHandle,
-    folder_list_scroll: ScrollHandle,
+    folder_list_scroll: UniformListScrollHandle,
     grid_scrollbar: Rc<crate::design::ScrollBar>,
     list_scrollbar: Rc<crate::design::ScrollBar>,
     /// The 搜索 dialog's results (`search.rs`).
@@ -737,7 +737,7 @@ impl Workspace {
         release_visits(None);
         self.save_page_view();
         self.folder_page.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.folder_page.folder_list_scroll.set_offset(point(px(0.), px(0.)));
+        self.folder_page.folder_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -865,7 +865,7 @@ impl Workspace {
     /// A newly opened folder page starts at its top.
     pub(crate) fn reset_folder_scroll(&self) {
         self.folder_page.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.folder_page.folder_list_scroll.set_offset(point(px(0.), px(0.)));
+        self.folder_page.folder_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     /// The folder pages' view and sort order are remembered (`settings.json`).
@@ -899,7 +899,12 @@ impl Workspace {
         div().flex_1().min_w_0().h_full().flex().flex_col().child(header).child(self.empty_main(cx)).into_any_element()
     }
 
-    pub(crate) fn render_page_list(&self, entries: &[Entry], cx: &mut Context<Self>) -> AnyElement {
+    fn page_row_lit(&self, entry: &Entry) -> bool {
+        self.folder_page.list_hover.as_ref().is_some_and(|h| *h == format!("page-row-{}", entry.id))
+            || self.row_menu.as_ref().is_some_and(|m| m.id == entry.id)
+    }
+
+    pub(crate) fn render_page_list(&self, entries: &Rc<Vec<Entry>>, cx: &mut Context<Self>) -> AnyElement {
         let list_scroll = &self.folder_page.folder_list_scroll;
         let cols = COLS.to_vec();
         let sort = self.folder_page.sort_col();
@@ -909,10 +914,6 @@ impl Workspace {
         // The list: 13pt tertiary headers over a hairline; the
         // sorted column in the text colour, semibold, with its arrow.
         // A row is lit while hovered or holding its menu; the lines touching it hide.
-        let lit = |i: usize| entries.get(i).is_some_and(|e| {
-            self.folder_page.list_hover.as_ref().is_some_and(|h| *h == format!("page-row-{}", e.id))
-                || self.row_menu.as_ref().is_some_and(|m| m.id == e.id)
-        });
         // its top where the grid's first row starts, 64pt down the window
         let mut header = div()
             .h(px(33.))
@@ -921,7 +922,7 @@ impl Workspace {
             .flex()
             .items_center()
             .border_b_1()
-            .border_color(row_line(lit(0)))
+            .border_color(row_line(entries.first().is_some_and(|e| self.page_row_lit(e))))
             .child(
                 weight3(title_cell()).pl(px(20.)).child(
                     self.sort_head(SharedString::from("page-col-title"), "标题", self.folder_page.sort == PageSort::Title, Some(PageSort::Title), cx),
@@ -936,64 +937,69 @@ impl Workspace {
             );
         }
         header = header.child(div().w(px(60.)).flex_none());
-        let mut rows = div().id("page-rows").on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, _, cx| w.track_card_press(ev, cx)))
-            .flex_1().min_h_0().overflow_y_scroll().track_scroll(list_scroll).px(px(24.)).pb(px(24.));
-        if entries.is_empty() {
-            rows = rows.child(div().pt(px(72.)).child(empty_state("illus/empty-list.svg", crate::settings::text("当前列表暂无内容"))));
-        }
-        for (i, e) in entries.iter().enumerate() {
-            let (id, id2, arm) = (e.id.clone(), e.id.clone(), e.id.clone());
-            let menu_on = self.row_menu.as_ref().is_some_and(|m| m.id == e.id);
-            let check = self.card_check(e);
-            let key = SharedString::from(format!("page-row-{}", e.id));
-            // Carried away: its place an empty row, as a card's is.
-            if self.card_dragging(&e.id) {
-                let slot = div().id(key).relative().h(px(56.)).child(self.record_card(&e.id))
-                    .child(div().absolute().inset_0().rounded(px(ROW_RADIUS)).bg(Theme::fill_hover()));
-                rows = rows.child(self.card_motion(&e.id, slot.into_any_element()));
-                continue;
-            }
-            let over = self.card_drop_over(&e.id);
-            let mut row = div()
-                .id(key.clone())
-                .relative().child(self.record_card(&e.id)).children(crate::devtools::anchor_probe(format!("list:{}", display_title(&e.title))))
-                .when(check.is_none(), |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |w, ev: &MouseDownEvent, _, cx| w.arm_card_drag(&arm, ev.position, cx))))
-                .when(over, |d| d.bg(Theme::sidebar_drop()).rounded(px(ROW_RADIUS)))
-                .h(px(56.))
-                .flex()
-                .items_center()
-                .when(i > 0, |d| d.border_t_1().border_color(row_line(lit(i - 1) || lit(i))))
-                .cursor_pointer()
-                .hover(row_hover)
-                .on_hover(cx.listener(move |w, on: &bool, _, cx| if w.folder_page.hover_row(&key, *on) { cx.notify() }))
-                .when(menu_on, |d| d.bg(Theme::fill_hover()).rounded(px(ROW_RADIUS)))
-                .on_click(cx.listener(move |w, _, window, cx| w.card_click(&id, window, cx)))
-                .when(check.is_none(), |d| d.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
-                        w.row_menu = Some(RowMenu { id: id2.clone(), pos: ev.position, corner: Anchor::TopLeft, sub: false, batch: false, from: None });
-                        cx.notify();
-                    }),
-                ))
-                .child(
-                    weight3(title_cell())
-                        .pl(px(24.))
-                        .pr(px(16.))
-                        .flex()
-                        .items_center()
-                        .when_some(check, |d, c| d.child(c.mr(px(12.))))
-                        .child(entry_icon(e))
-                        .child(div().min_w_0().text_size(px(15.)).line_height(px(22.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(display_title(&e.title))))
-                        .when(e.meta.pinned, |d| d.child(icon("pin-filled", 14., Theme::pinned()).ml(px(6.)))),
-                );
-            for c in &cols {
-                row = row.child(col_cell().pl(px(24.)).text_size(px(13.)).text_color(Theme::text_caption()).whitespace_nowrap().overflow_hidden().child(cell_text(e, *c)));
-            }
-            row = row.child(div().w(px(60.)).flex_none().flex().justify_end().pr(px(12.)).when(self.batch.is_none(), |d| d.child(self.card_more(e, format!("page-more-{}", e.id), cx))));
-            rows = rows.child(self.card_motion(&e.id, row.into_any_element()));
-        }
+        let entries = entries.clone();
+        // Nothing here: the illustration in the rows' place, as before the rows were virtual.
+        let rows = if entries.is_empty() {
+            div().id("page-rows").flex_1().min_h_0().overflow_y_scroll().track_scroll(&list_scroll.0.borrow().base_handle).px(px(24.)).pb(px(24.))
+                .child(div().pt(px(72.)).child(empty_state("illus/empty-list.svg", crate::settings::text("当前列表暂无内容")))).into_any_element()
+        } else { uniform_list("page-rows", entries.len(), cx.processor(move |ws, range: std::ops::Range<usize>, _, cx| {
+            ws.folder_page.folders.clear_row_bounds();
+            range.map(|i| {
+                let e = &entries[i];
+                let (id, id2, arm) = (e.id.clone(), e.id.clone(), e.id.clone());
+                let menu_on = ws.row_menu.as_ref().is_some_and(|m| m.id == e.id);
+                let check = ws.card_check(e);
+                let key = SharedString::from(format!("page-row-{}", e.id));
+                // Carried away: its place an empty row, as a card's is.
+                if ws.card_dragging(&e.id) {
+                    let slot = div().id(key).relative().h(px(56.)).child(ws.record_card(&e.id))
+                        .child(div().absolute().inset_0().rounded(px(ROW_RADIUS)).bg(Theme::fill_hover()));
+                    return div().px(px(24.)).child(ws.card_motion(&e.id, slot.into_any_element())).into_any_element();
+                }
+                let over = ws.card_drop_over(&e.id);
+                let mut row = div()
+                    .id(key.clone())
+                    .relative().child(ws.record_card(&e.id)).children(crate::devtools::anchor_probe(format!("list:{}", display_title(&e.title))))
+                    .when(check.is_none(), |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |w, ev: &MouseDownEvent, _, cx| w.arm_card_drag(&arm, ev.position, cx))))
+                    .when(over, |d| d.bg(Theme::sidebar_drop()).rounded(px(ROW_RADIUS)))
+                    .h(px(56.))
+                    .flex()
+                    .items_center()
+                    .when(i > 0, |d| d.border_t_1().border_color(row_line(ws.page_row_lit(&entries[i - 1]) || ws.page_row_lit(e))))
+                    .cursor_pointer()
+                    .hover(row_hover)
+                    .on_hover(cx.listener(move |w, on: &bool, _, cx| if w.folder_page.hover_row(&key, *on) { cx.notify() }))
+                    .when(menu_on, |d| d.bg(Theme::fill_hover()).rounded(px(ROW_RADIUS)))
+                    .on_click(cx.listener(move |w, _, window, cx| w.card_click(&id, window, cx)))
+                    .when(check.is_none(), |d| d.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |w, ev: &MouseDownEvent, _, cx| {
+                            w.row_menu = Some(RowMenu { id: id2.clone(), pos: ev.position, corner: Anchor::TopLeft, sub: false, batch: false, from: None });
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        weight3(title_cell())
+                            .pl(px(24.))
+                            .pr(px(16.))
+                            .flex()
+                            .items_center()
+                            .when_some(check, |d, c| d.child(c.mr(px(12.))))
+                            .child(entry_icon(e))
+                            .child(div().min_w_0().text_size(px(15.)).line_height(px(22.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(display_title(&e.title))))
+                            .when(e.meta.pinned, |d| d.child(icon("pin-filled", 14., Theme::pinned()).ml(px(6.)))),
+                    );
+                for c in &cols {
+                    row = row.child(col_cell().pl(px(24.)).text_size(px(13.)).text_color(Theme::text_caption()).whitespace_nowrap().overflow_hidden().child(cell_text(e, *c)));
+                }
+                row = row.child(div().w(px(60.)).flex_none().flex().justify_end().pr(px(12.)).when(ws.batch.is_none(), |d| d.child(ws.card_more(e, format!("page-more-{}", e.id), cx))));
+                div().px(px(24.)).child(ws.card_motion(&e.id, row.into_any_element())).into_any_element()
+            }).collect::<Vec<_>>()
+        })).flex_1().min_h_0().pb(px(24.)).track_scroll(list_scroll).into_any_element() };
         div().flex_1().min_h_0().flex().flex_col().child(header.mx(px(24.)))
-            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(rows).child(self.folder_page.list_scrollbar.render(list_scroll))).into_any_element()
+            .child(div().relative().flex_1().min_h_0().flex().flex_col()
+                .on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, _, cx| w.track_card_press(ev, cx)))
+                .child(rows).child(self.folder_page.list_scrollbar.render(&list_scroll.0.borrow().base_handle))).into_any_element()
     }
 
     pub(crate) fn render_page_grid(&self, entries: &Rc<Vec<Entry>>, window: &Window, cx: &mut Context<Self>) -> AnyElement {

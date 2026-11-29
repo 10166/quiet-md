@@ -48,6 +48,14 @@ pub(crate) struct FolderCards {
     papers: RefCell<Papers>,
 }
 
+impl FolderCards {
+    /// The list draws only the rows in view: forget the places of rows scrolled away.
+    pub(crate) fn clear_row_bounds(&self) {
+        self.bounds.borrow_mut().clear();
+        self.slots.borrow_mut().clear();
+    }
+}
+
 /// Each folder's children (indices into the entries, in their order), and
 /// each card's papers and count by (folder, front paper). Looking for a
 /// card's papers walked every entry once per folder under it, each frame.

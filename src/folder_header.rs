@@ -103,7 +103,7 @@ impl Workspace {
                        
                         w.folder_page.view_menu = false;
                         w.folder_page.folder_grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
-                        w.folder_page.folder_list_scroll.set_offset(point(px(0.), px(0.)));
+                        w.folder_page.folder_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
                         cx.notify();
                     })));
             }
