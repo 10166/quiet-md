@@ -356,6 +356,11 @@ pub struct Entry {
 pub struct Store {
     file_changes: Vec<std::sync::Weak<std::sync::Mutex<Vec<FileDelta>>>>,
     loaded: std::cell::RefCell<HashMap<String, String>>,
+    /// Where each `loaded` text came from, when not read as the editor opened: `true` this
+    /// library wrote it (a save), `false` taken in from outside (`refresh_external`). A save
+    /// over any text but its own keeps it as a version whatever the interval, and so does
+    /// leaving the document (`forget_loaded`): the text on disk is never only there (#488).
+    written: std::cell::RefCell<HashMap<String, bool>>,
     /// Library images and attachments copied beside each 本机文件 this
     /// session, so autosaves reuse the copy instead of making another.
     copied: std::cell::RefCell<HashMap<String, HashMap<PathBuf, String>>>,
@@ -1499,7 +1504,7 @@ impl Store {
         let trash = load_json(&base.join("trash").join("index.json"), "回收站索引", &mut warnings);
         let v5 = !flat && Self::format_at(&root) >= 5;
         let v6 = v5 && Self::format_at(&root) >= 6;
-        let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), copied: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
+        let mut store = Store { file_changes: vec![], top_dir: root, index: HashMap::new(), foreign: DiskIndex::new(), trash, flat, warnings, migrated: None, loaded: Default::default(), written: Default::default(), copied: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(),
             v5, me, clock: Default::default(), seen: Default::default(), merged: Default::default(), key: key.to_string(), place_by_hand: true, v6, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         if flat {
             store.index = load_json(&base.join("index.json"), "文档索引", &mut store.warnings);
@@ -2505,6 +2510,8 @@ impl Store {
         derive_tree(&mut self.index);
         // Each folder written into reaches the disk once, before the index.
         let mut synced: Vec<PathBuf> = vec![];
+        // Each page whose links are rewritten keeps what it was as a version (#488).
+        let mut kept = false;
         for (k, text, mut doc, was) in docs {
             let dir = parent_rel(&self.index[&k].rel).to_string();
             let relinked = doc.map_links(&mut |h| layout::rebase_link(&was, &dir, h, &moved));
@@ -2523,6 +2530,8 @@ impl Store {
             if !relinked && !resourced && !mentioned { continue; }
             let out = self.serialize_doc(&k, &doc, markdown.then_some(text.as_str()));
             if out == text { continue; }
+            self.keep_version(&k, &text, true, false);
+            kept = true;
             let path = self.path(&k);
             match write_atomic_then(&path, out.as_bytes(), false) {
                 Ok(()) => {
@@ -2558,6 +2567,7 @@ impl Store {
         for dir in &synced { crate::vfs::File::open(dir).and_then(|f| f.sync_all())?; }
         #[cfg(not(unix))]
         drop(synced);
+        if kept { crate::versions::fit_budget(&self.history_base()); }
         self.keep_emptied(left);
         self.save_index()
     }
@@ -3034,7 +3044,7 @@ impl Store {
     pub fn load_for_edit(&self, id: &str, shared: bool) -> Result<Document> {
         let xml = self.read_doc_text(id)?;
         let doc = self.parse_doc(id, &xml)?;
-        if !shared { self.loaded.borrow_mut().insert(id.to_string(), xml); }
+        if !shared { self.loaded.borrow_mut().insert(id.to_string(), xml); self.written.borrow_mut().remove(id); }
         Ok(doc)
     }
 
@@ -3050,8 +3060,14 @@ impl Store {
         if self.loaded.borrow().get(id).is_none_or(|base| base == &disk) { return Ok(None) }
         // An empty `.excalidraw` reads as an empty board: here it is a writer between truncating and writing.
         anyhow::ensure!(kind != DocKind::Board || !disk.trim().is_empty(), "画板文件是空的，可能正在写入");
+        // So does an empty DocxXML file as an empty page (a save never writes one), which a save would then keep (#488).
+        anyhow::ensure!(self.is_markdown(id) || !disk.trim().is_empty(), "文档文件是空的，可能正在写入");
         let doc = self.parse_doc(id, &disk)?;
-        self.loaded.borrow_mut().insert(id.into(), disk);
+        // What the editor showed goes into 版本历史 first: an older copy a sync service put back, a
+        // file cut short, would otherwise be all there is (#488). Another program saving as it
+        // is typed in (a Markdown editor) adds one every five minutes, as a sitting here does.
+        let taken = self.written.borrow_mut().insert(id.into(), false) == Some(false);
+        if let Some(base) = self.loaded.borrow_mut().insert(id.into(), disk) { self.keep_version(id, &base, !taken, true); }
         Ok(Some(doc))
     }
 
@@ -3060,11 +3076,37 @@ impl Store {
     /// here is that file now, so this library's next save of the same text is no conflict.
     pub fn follow_saved(&self, id: &str) {
         if !self.loaded.borrow().contains_key(id) { return }
-        if let Ok(t) = self.read_doc_text(id) { self.loaded.borrow_mut().insert(id.to_string(), t); }
+        if let Ok(t) = self.read_doc_text(id) { self.loaded.borrow_mut().insert(id.to_string(), t); self.written.borrow_mut().remove(id); }
     }
 
-    /// Release a closed editor's conflict-detection baseline, after its last window saved.
-    pub fn forget_loaded(&self, id: &str) { self.loaded.borrow_mut().remove(id); }
+    /// Release a closed editor's conflict-detection baseline, after its last window saved. What
+    /// this library wrote last is kept as a version: whatever later takes its place on disk (a
+    /// sync service putting an older copy back, another program) leaves it in 版本历史 (#488).
+    pub fn forget_loaded(&self, id: &str) {
+        let base = self.loaded.borrow_mut().remove(id);
+        if self.written.borrow_mut().remove(id) == Some(true) && let Some(t) = base { self.keep_version(id, &t, true, true); }
+    }
+
+    /// `previous`, the text of `id` something other than the user's editing replaces (links
+    /// rewritten for a move, a title from the sidebar, a page back from the 回收站, a file
+    /// changed outside), as a version first: `force`, whatever the interval; the same text as
+    /// the newest adds nothing. Best-effort, as every snapshot. `budget`: the library's history
+    /// is put back under its budget now, else by the caller once after many (`versions::fit_budget`).
+    pub(crate) fn keep_version(&self, id: &str, previous: &str, force: bool, budget: bool) {
+        // As a save keeps them: not a 本机文件's, a 数据表 its own way.
+        if self.index.get(id).is_none_or(Meta::local) || self.kind(id) == DocKind::Table { return }
+        let ext = if self.is_markdown(id) { "md" } else { "xml" };
+        let base = self.history_base();
+        let _ = crate::versions::snapshot_unbudgeted(&base, id, ext, previous.as_bytes(), crate::time::now_ms(), self.settings().history_limit(), force);
+        if budget { crate::versions::fit_budget(&base); }
+    }
+
+    /// 放弃修改 (保存失败): the edits given up are kept as a version, never written to the file.
+    pub fn keep_unsaved(&self, id: &str, doc: &Document) {
+        let disk = crate::vfs::read_to_string(self.path(id)).ok();
+        let text = self.serialize_doc(id, doc, disk.as_deref());
+        if disk.as_deref() != Some(text.as_str()) { self.keep_version(id, &text, true, true); }
+    }
 
     pub fn save(&mut self, id: &str, doc: &Document) -> Result<Meta> {
         let _lock = self.begin_write()?;
@@ -3177,7 +3219,8 @@ impl Store {
             self.save_index()?;
             return Ok(m);
         }
-        let disk = if self.is_markdown(id) || self.loaded.borrow().contains_key(id) { crate::vfs::read_to_string(self.path(id)).ok() } else { None };
+        // Read without an editor's baseline too (a page renamed from the sidebar, the CLI): what it replaces is kept as a version.
+        let disk = crate::vfs::read_to_string(self.path(id)).ok();
         self.write_doc_against(id, doc, disk, false)
     }
 
@@ -3212,7 +3255,10 @@ impl Store {
             {
                 let ext = if self.is_markdown(id) { "md" } else { "xml" };
                 let limit = self.settings().history_limit();
-                if let Err(e) = crate::versions::snapshot(&self.history_base(), id, ext, previous, crate::time::now_ms(), limit, false) {
+                // The interval only spaces this library's own saves of an editing session: a text it
+                // read (opened, written by another device or program) is always kept (#488).
+                let ours = self.written.borrow().get(id) == Some(&true) && self.loaded.borrow().get(id).is_some_and(|l| l == previous);
+                if let Err(e) = crate::versions::snapshot(&self.history_base(), id, ext, previous, crate::time::now_ms(), limit, !ours) {
                     self.warnings.push(format!("保存版本历史失败：{e}"));
                 }
             }
@@ -3238,6 +3284,7 @@ impl Store {
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
         if !same { self.parsed.remove(id); self.note_file(id); }
         self.loaded.borrow_mut().insert(id.to_string(), if same { disk.unwrap_or(xml) } else { xml });
+        if same { self.written.borrow_mut().remove(id); } else { self.written.borrow_mut().insert(id.to_string(), true); }
         Ok(m)
     }
 
@@ -3764,8 +3811,10 @@ impl Store {
         crate::versions::restore_from_trash(&self.history_base(), id);
         if let Some(doc) = doc {
             let out = self.serialize_doc(id, &doc, None);
-            if text.as_deref() != Some(out.as_str()) && let Err(e) = write_atomic(&self.path(id), out.as_bytes()) {
-                self.warnings.push(format!("未能更新恢复文档中的链接：{e}"));
+            if text.as_deref() != Some(out.as_str()) {
+                // Its links rewritten for where it is now: the page as it went to the 回收站 stays a version (#488).
+                if let Some(t) = &text { self.keep_version(id, t, true, true); }
+                if let Err(e) = write_atomic(&self.path(id), out.as_bytes()) { self.warnings.push(format!("未能更新恢复文档中的链接：{e}")); }
             }
         }
         self.save_index()?;
@@ -5147,6 +5196,91 @@ mod tests {
         crate::vfs::write(s.path(&id), &external).unwrap();
         assert!(s.save(&id, &doc("local edit")).is_err());
         assert_eq!(crate::vfs::read_to_string(s.path(&id)).unwrap(), external);
+    }
+
+    /// #488: every text a page had on disk that something other than the user's editing replaced.
+    fn kept(s: &Store, id: &str) -> Vec<String> { s.versions(id).iter().map(|v| s.version_text(id, &v.name).unwrap()).collect() }
+
+    fn coloured(title: &str, body: &str) -> Document {
+        docxml::parse(&format!("<title>{title}</title>\n<p><span text-color=\"red\" background-color=\"yellow\">{body}</span></p>\n")).unwrap()
+    }
+
+    /// #488: a clean editor takes in what changed on disk (an older copy a sync service put
+    /// back): what it showed, the text it replaces, is a version.
+    #[test]
+    fn an_external_revision_keeps_what_it_replaces() {
+        let lib = Lib::new("external-kept");
+        let mut s = lib.open();
+        let id = s.create_from(&doc_with("note", "plain")).unwrap();
+        let older = crate::vfs::read_to_string(s.path(&id)).unwrap();
+        s.load_for_edit(&id, false).unwrap();
+        s.save(&id, &coloured("note", "red words")).unwrap();
+        let ours = crate::vfs::read_to_string(s.path(&id)).unwrap();
+        crate::vfs::write(s.path(&id), &older).unwrap();
+        assert_eq!(s.refresh_external(&id).unwrap().unwrap().plain_text(), doc_with("note", "plain").plain_text());
+        assert!(kept(&s, &id).contains(&ours), "{:?}", kept(&s, &id));
+        // An empty file is a writer between truncating and writing, never taken in.
+        crate::vfs::write(s.path(&id), "").unwrap();
+        assert!(s.refresh_external(&id).is_err());
+        // Another program saving as it is typed in: what it wrote is taken in, a version every five minutes.
+        let n = kept(&s, &id).len();
+        crate::vfs::write(s.path(&id), &ours).unwrap();
+        assert!(s.refresh_external(&id).unwrap().is_some());
+        assert_eq!(kept(&s, &id).len(), n);
+    }
+
+    /// #488: the interval between versions spaces this library's own saves only. Another
+    /// device wrote the page a minute after the last version; opening it here and saving keeps
+    /// what that device wrote, and leaving it keeps what was written here last.
+    #[test]
+    fn a_text_read_is_kept_whatever_the_interval() {
+        let lib = Lib::new("read-kept");
+        let mut s = lib.open();
+        let id = s.create_from(&doc_with("note", "first")).unwrap();
+        s.load_for_edit(&id, false).unwrap();
+        s.save(&id, &doc_with("note", "second")).unwrap();
+        // Saves in one sitting: the interval holds (one version, of the text first read).
+        s.save(&id, &doc_with("note", "third")).unwrap();
+        assert_eq!(kept(&s, &id).len(), 1);
+        let third = crate::vfs::read_to_string(s.path(&id)).unwrap();
+        s.forget_loaded(&id);
+        assert_eq!(kept(&s, &id)[0], third);
+        let theirs = docxml::serialize(&coloured("note", "from the other device"));
+        crate::vfs::write(s.path(&id), &theirs).unwrap();
+        s.load_for_edit(&id, false).unwrap();
+        s.save(&id, &doc_with("note", "fourth")).unwrap();
+        assert_eq!(kept(&s, &id)[0], theirs);
+        // Leaving keeps what was written here last; leaving a page only read adds nothing.
+        let n = kept(&s, &id).len();
+        s.forget_loaded(&id);
+        s.load_for_edit(&id, false).unwrap();
+        s.forget_loaded(&id);
+        assert_eq!(kept(&s, &id).len(), n + 1);
+    }
+
+    /// #488: writes that are not the user's editing of the page keep what they replace: a
+    /// rename from the sidebar of a page that isn't open, the links of a page rewritten for a
+    /// move, the undo of a rename.
+    #[test]
+    fn rewrites_without_an_editor_keep_what_they_replace() {
+        let lib = Lib::new("rewrites-kept");
+        let w = |rel: &str, text: &str| { let p = lib.0.join(rel); crate::vfs::create_dir_all(p.parent().unwrap()).unwrap(); crate::vfs::write(p, text).unwrap(); };
+        let note = "<title>note</title>\n<p><span text-color=\"red\" background-color=\"yellow\">red words</span></p>\n";
+        w("note.xml", note);
+        w("P/B.xml", "<title>B</title>\n<p>b</p>\n");
+        // A page mentioning one in a folder that is renamed: its link is rewritten.
+        let was = "<title>Out</title>\n<p><span text-color=\"red\">red</span> <cite type=\"doc\" href=\"P/B.xml\" file-type=\"docx\">B</cite></p>\n";
+        w("Out.xml", was);
+        let mut s = lib.open();
+        s.list();
+        let by_rel = |rel: &str, s: &Store| s.index.iter().find(|(_, m)| m.rel == rel).map(|(k, _)| k.clone()).unwrap();
+        let id = by_rel("note.xml", &s);
+        s.rename(&id, "renamed").unwrap();
+        assert_eq!(kept(&s, &id), vec![note.to_string()]);
+        let out = by_rel("Out.xml", &s);
+        s.rename(&by_rel("P", &s), "R").unwrap();
+        assert!(crate::vfs::read_to_string(lib.0.join("Out.xml")).unwrap().contains("href=\"R/B.xml\""));
+        assert_eq!(kept(&s, &out), vec![was.to_string()]);
     }
 
     fn dev(id: &str) -> Device { Device { id: id.into(), ..Default::default() } }
@@ -6660,7 +6794,7 @@ mod tests {
         let index = crate::vfs::read(trash.join("index.json")).unwrap();
         crate::vfs::rename(&trash, lib.0.join(".quiet/trash-away")).unwrap();
         crate::vfs::write(&trash, b"").unwrap();
-        let mut s = Store { file_changes: vec![], top_dir: lib.0.clone(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), copied: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
+        let mut s = Store { file_changes: vec![], top_dir: lib.0.clone(), index: HashMap::new(), foreign: DiskIndex::new(), flat: false, migrated: None, trash: serde_json::from_slice(&index).unwrap(), warnings: vec![], loaded: Default::default(), written: Default::default(), copied: Default::default(), parsed: HashMap::new(), checked: HashMap::new(), inodes: Default::default(), inodes_due: Default::default(), writes: Default::default(), batch: Default::default(), view: Default::default(), v5: false, me: device(), clock: Default::default(), seen: Default::default(), merged: Default::default(), key: library_key(&lib.0), place_by_hand: true, v6: false, seen_trash: Default::default(), purging: Default::default(), synced: Default::default(), tables_kept: Default::default(), name_later: Default::default() , here: Default::default() , clean_due: None, v4_stars: Default::default() };
         assert_eq!(s.list_trash().len(), 1);
         assert_eq!(s.trash.len(), 1);
     }
@@ -8626,8 +8760,9 @@ mod tests {
             // JSON escapes its own (`\"`, `\n`, `\u…`); a path's `\` is `\\` there.
             let slash = if p.extension().is_some_and(|e| e != "md" && e != "xml") { text.contains("\\\\") } else { text.contains('\\') };
             assert!(!slash && !drive.is_match(&text) && !text.contains(&*lib.0.to_string_lossy()), "{}:\n{text}", p.display());
-            // A Markdown file's pictures and files are relative to it, as other editors read them.
-            if p.extension().is_some_and(|e| e == "md") {
+            // A Markdown file's pictures and files are relative to it, as other editors read them;
+            // a version is the text as it was where the page then was.
+            if p.extension().is_some_and(|e| e == "md") && !p.starts_with(lib.0.join(".quiet").join("history")) {
                 for src in source.captures_iter(&text).map(|c| c.get(1).or(c.get(2)).unwrap().as_str()).filter(|s| !s.contains("://")) {
                     assert!(crate::paths::resolve(&crate::markdown::percent_decode(src), p.parent().unwrap()).fs_is_file(), "{src} in {}:\n{text}", p.display());
                     mds += 1;

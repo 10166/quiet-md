@@ -103,7 +103,8 @@ impl Workspace {
         let target = id.to_string();
         if !self.save_before(cx, move |w, window, cx| { w.open_folder(&target, window, cx); }) { return false; }
         self.editor = None;
-        self.current = None;
+        // Left as when another page opens: what was written last stays a version (#488).
+        if let Some(previous) = self.current.take() && self.document_peers(&previous, window, cx).is_empty() { self.store.forget_loaded(&previous); }
         if self.folder_current.as_deref() != Some(id) { self.reset_folder_scroll(); }
         // Shown again: what was opened in it sorts by its latest visit; the folder itself holds its place.
         crate::folder_page::release_visits(Some(id));

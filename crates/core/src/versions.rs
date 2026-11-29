@@ -133,6 +133,14 @@ pub fn snapshot(quiet_dir: &Path, id: &str, ext: &str, previous: &str, ms: u64, 
 
 /// `snapshot` for any kept kind (`xml`, `md`, a 数据表's `sqlite`), as bytes.
 pub fn snapshot_bytes(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u64, limit: u32, force: bool) -> Result<()> {
+    snapshot_unbudgeted(quiet_dir, id, ext, previous, ms, limit, force)?;
+    trim_library(quiet_dir);
+    Ok(())
+}
+
+/// `snapshot_bytes` leaving the library's budget to the caller (`fit_budget` once
+/// after many, as a move that rewrites the links in hundreds of pages does).
+pub fn snapshot_unbudgeted(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u64, limit: u32, force: bool) -> Result<()> {
     if previous.is_empty() || !matches!(ext, "xml" | "md" | "sqlite") { return Ok(()) }
     let mut versions = list(quiet_dir, id, false);
     if let Some(last) = versions.first() {
@@ -149,9 +157,11 @@ pub fn snapshot_bytes(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms
     crate::store::write_atomic(&dir.join(&name), previous)?;
     versions.insert(0, Version { name, ms, size: previous.len() as u64, label: None });
     trim(quiet_dir, id, &mut versions, limit);
-    trim_library(quiet_dir);
     Ok(())
 }
+
+/// The library's history back under `LIBRARY_BUDGET`, after `snapshot_unbudgeted`.
+pub fn fit_budget(quiet_dir: &Path) { trim_library(quiet_dir) }
 
 fn trim(quiet_dir: &Path, id: &str, versions: &mut Vec<Version>, limit: u32) {
     let keep = clamp_limit(limit) as usize;
