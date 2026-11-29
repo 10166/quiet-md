@@ -37,7 +37,7 @@ impl RenderOnce for Checkbox {
     }
 }
 
-/// A switch, 32×18.4 (a 1pt clear border round a 16pt thumb) with shadow-xs: `primary` on, `input`
+/// A switch, 32×18.4 (a 1.2pt clear border round a 16pt thumb, in whole device pixels) with shadow-xs: `primary` on, `input`
 /// off (`input/80` in the dark); the thumb `background`, in the dark `foreground` off and
 /// `primary-foreground` on.
 #[derive(IntoElement)]
@@ -79,14 +79,24 @@ impl RenderOnce for Switch {
             None => if on { 1. } else { 0. },
         };
         let travel = g.switch_w - 2. - g.thumb;
+        let h = track_h(g.switch_h, g.thumb, window.scale_factor());
         let mut d = self.base;
         let caller = std::mem::take(d.style());
-        let mut d = d.flex_none().w(px(g.switch_w)).h(px(g.switch_h)).px(px(1.)).rounded_full().flex().items_center()
+        let mut d = d.flex_none().w(px(g.switch_w)).h(px(h)).px(px(1.)).rounded_full().flex().items_center()
             .bg(mix(track_of(false), track_of(true), t)).shadow(shadow::xs()).when(self.disabled, |d| d.opacity(0.5))
             .child(div().ml(px(travel * t)).size(px(g.thumb)).rounded_full().bg(mix(thumb_of(false), thumb_of(true), t)));
         d.style().refine(&caller);
         d
     }
+}
+
+/// A switch's track for a `thumb` thumb at scale `s`: `nominal` (18.4) is the thumb and 1.2 above
+/// and below it. The layout snaps to device pixels, where 1.2 shares out unevenly (2x: a 37 track
+/// round a 32 thumb, 2 above and 3 below), so the clearance is whole device pixels, the same both
+/// sides (2x: 36, 2 and 2; 1x: 18, as before).
+fn track_h(nominal: f32, thumb: f32, s: f32) -> f32 {
+    let clear = ((nominal - thumb) / 2. * s).round().max(1.);
+    ((thumb * s).round() + 2. * clear) / s
 }
 
 /// A segmented control's track (`TabsList`: `muted`, `rounded-lg`, p-[3px], h-9); its segments are
@@ -214,5 +224,19 @@ impl RenderOnce for Slider {
             // the thumb's centre runs from half a thumb in to half a thumb short of the end
             .child(div().absolute().top_0().left(relative(v)).ml(px(-t * v)).size(px(t)).rounded_full().border_1().border_color(color::primary()).bg(color::background())
                 .shadow(std::mem::take(&mut thumb_sh)).when(!off, |d| d.group_hover(group, move |s| s.shadow(hover_sh.clone())))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn switch_thumb_sits_level() {
+        for s in [1., 1.25, 1.5, 1.75, 2., 2.5, 3.] {
+            let (track, thumb) = (super::track_h(18.4, 16., s) * s, (16f32 * s).round());
+            assert!((track - track.round()).abs() < 1e-3, "{s}x: the track is whole device pixels ({track})");
+            assert!((track.round() - thumb) as i32 % 2 == 0 && track > thumb, "{s}x: {track} round {thumb} shares out evenly");
+        }
+        assert_eq!(super::track_h(18.4, 16., 1.), 18.);
+        assert_eq!(super::track_h(18.4, 16., 2.), 18.);
     }
 }
