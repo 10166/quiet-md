@@ -92,6 +92,11 @@ fn sniff(b: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The MIME type of an image by its magic bytes (`sniff`).
+pub fn image_mime(b: &[u8]) -> Option<&'static str> {
+    Some(match sniff(b)? { "png" => "image/png", "jpg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", _ => "image/bmp" })
+}
+
 /// FNV-1a, 64 bit: a short, stable name for the payload. A collision only
 /// costs a wrong picture, so the bar is "never happens by accident".
 fn hash(bytes: &[u8]) -> u64 {

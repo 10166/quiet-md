@@ -3595,7 +3595,8 @@ pub struct ClipboardString {
     pub metadata: Option<String>,
     /// quiet.md: the HTML flavor beside the text, as the platform stores it:
     /// Windows' `HTML Format` (CF_HTML, header and all) or the `text/html`
-    /// target on Linux. Read there and written on Windows; None elsewhere.
+    /// target on Linux; a whole page in macOS's `public.html`. Read on
+    /// Windows and Linux (the app reads macOS's), written everywhere.
     pub html: Option<String>,
 }
 

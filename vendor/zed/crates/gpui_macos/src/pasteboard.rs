@@ -232,6 +232,13 @@ impl Pasteboard {
                 self.inner
                     .setData_forType(Some(&metadata_bytes), &self.metadata_type);
             }
+
+            // quiet.md: the HTML flavor, for apps that paste formatting.
+            if let Some(html) = string.html.as_ref() {
+                let html_bytes = NSData::with_bytes(html.as_bytes());
+                self.inner
+                    .setData_forType(Some(&html_bytes), &NSString::from_str("public.html"));
+            }
         }
     }
 

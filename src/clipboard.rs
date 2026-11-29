@@ -48,14 +48,13 @@ pub fn clipboard_html(item: Option<&gpui::ClipboardItem>) -> Option<String> {
 }
 
 /// Our copy for the clipboard: the text, the blocks as DocxXML for pasting
-/// back here and, on Windows, as CF_HTML for Word and browsers.
-pub fn copied(text: String, xml: String, _blocks: &[fdl_core::model::Block]) -> gpui::ClipboardItem {
-    #[allow(unused_mut)]
-    let mut s = gpui::ClipboardString::new(text).with_json_metadata(xml);
-    #[cfg(target_os = "windows")]
-    {
-        let html = fdl_core::clip_html::blocks_to_html(_blocks, &crate::store::Store::active_dir());
-        s = s.with_html(fdl_core::clip_html::cf_html(&html));
-    }
+/// back here and as HTML for Word, browsers and online documents (Feishu
+/// pastes the HTML): CF_HTML on Windows, a page elsewhere (`public.html`,
+/// `text/html`).
+pub fn copied(text: String, xml: String, blocks: &[fdl_core::model::Block]) -> gpui::ClipboardItem {
+    use fdl_core::clip_html::{blocks_to_html, cf_html, html_page};
+    let html = blocks_to_html(blocks, &crate::store::Store::active_dir());
+    let html = if cfg!(target_os = "windows") { cf_html(&html) } else { html_page(&html) };
+    let s = gpui::ClipboardString::new(text).with_json_metadata(xml).with_html(html);
     gpui::ClipboardItem { entries: vec![gpui::ClipboardEntry::String(s)] }
 }

@@ -2025,16 +2025,7 @@ impl Editor {
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let cells = self.core.cell_sel.is_some();
-        let blocks = if cells { self.core.selected_cells_content() } else { self.core.selected_blocks_content() };
-        let text = if self.core.in_block_mode() || cells {
-            Document { blocks: blocks.clone(), ..Default::default() }.plain_text()
-        } else {
-            if self.core.sel.is_collapsed() {
-                return false;
-            }
-            self.core.selected_text()
-        };
+        let Some((text, blocks)) = self.core.copied(&crate::store::Store::active_dir()) else { return false };
         let doc = Document { blocks, ..Default::default() };
         cx.write_to_clipboard(crate::clipboard::copied(text, docxml::serialize(&doc), &doc.blocks));
         true

@@ -636,6 +636,27 @@ impl Core {
         out
     }
 
+    /// What ⌘C copies: the text for the clipboard and the blocks (for the
+    /// DocxXML and HTML beside it); None with nothing selected. Whole blocks
+    /// go out as Markdown text, as Obsidian and Notion copy them, for apps
+    /// that read only the text; cells stay tab-separated, and a selection
+    /// inside one block (or touching the title) plain.
+    pub fn copied(&self, library_dir: &std::path::Path) -> Option<(String, Vec<Block>)> {
+        let cells = self.cell_sel.is_some();
+        let blocks = if cells { self.selected_cells_content() } else { self.selected_blocks_content() };
+        let (a, h) = (self.sel.anchor.block, self.sel.head.block);
+        let text = if cells {
+            Document { blocks: blocks.clone(), ..Default::default() }.plain_text()
+        } else if self.in_block_mode() || (a != h && a != TITLE && h != TITLE) {
+            crate::markdown::clipboard(None, &blocks, library_dir)
+        } else if self.sel.is_collapsed() {
+            return None;
+        } else {
+            self.selected_text()
+        };
+        Some((text, blocks))
+    }
+
     // ---- undo
 
     /// Record a snapshot before mutating. Consecutive typing in the same block
@@ -4053,6 +4074,25 @@ mod tests {
         assert_ne!(t, b);
         assert_eq!(c.trailing_line(), t);
         assert!(xml(&c).ends_with("</pre>\n<p></p>\n"), "{}", xml(&c));
+    }
+
+    #[test]
+    fn copy_text_is_markdown_for_whole_blocks() {
+        let mut c = doc("<title>T</title><h2>Head</h2><p>a <b>b</b></p><ul><li>one</li></ul>");
+        let us = c.units();
+        let dir = std::path::Path::new("/nonexistent");
+        assert!(c.copied(dir).is_none());
+        // Inside one block: the plain text.
+        c.sel = Selection { anchor: Pos::new(us[2].id, 0), head: Pos::new(us[2].id, 3) };
+        assert_eq!(c.copied(dir).unwrap().0, "a b");
+        // Across blocks, or blocks selected: Markdown.
+        c.sel = Selection { anchor: Pos::new(us[1].id, 0), head: Pos::new(us[3].id, 3) };
+        assert_eq!(c.copied(dir).unwrap().0, "## Head\n\na **b**\n\n- one\n");
+        // From the title: plain, as before.
+        c.sel = Selection { anchor: Pos::new(TITLE, 0), head: Pos::new(us[2].id, 1) };
+        assert_eq!(c.copied(dir).unwrap().0, "T\nHead\na");
+        c.select_block(us[3].id);
+        assert_eq!(c.copied(dir).unwrap().0, "- one\n");
     }
 
     #[test]
