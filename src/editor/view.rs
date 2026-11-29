@@ -8,7 +8,7 @@ use super::menus::{self, SlashKind};
 use super::text::{LayoutCache, hit_test};
 use crate::docxml;
 use crate::theme;
-use crate::input::{TextField, TextFieldEvent};
+use crate::input::{TextField, TextFieldEvent, clamp_range, from16, live_marked, to16};
 use crate::model::*;
 use crate::store::PageWidth;
 use gpui::*;
@@ -347,20 +347,6 @@ impl Focusable for Editor {
     }
 }
 
-fn to16(s: &str, o: usize) -> usize {
-    s[..o.min(s.len())].encode_utf16().count()
-}
-
-fn from16(s: &str, o16: usize) -> usize {
-    let mut n = 0;
-    for (i, ch) in s.char_indices() {
-        if n >= o16 {
-            return i;
-        }
-        n += ch.len_utf16();
-    }
-    s.len()
-}
 
 fn looks_like_url(q: &str) -> bool {
     q.contains("://") || q.starts_with("www.") || (q.contains('@') && q.contains('.'))
@@ -1807,6 +1793,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // a key's edit ends a composition: its range would outlive the text (#505)
+        self.marked = None;
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -1826,6 +1814,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // a key's edit ends a composition: its range would outlive the text (#505)
+        self.marked = None;
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -1844,6 +1834,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // a key's edit ends a composition: its range would outlive the text (#505)
+        self.marked = None;
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -1860,6 +1852,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // a key's edit ends a composition: its range would outlive the text (#505)
+        self.marked = None;
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -1885,6 +1879,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // a key's edit ends a composition: its range would outlive the text (#505)
+        self.marked = None;
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -2098,6 +2094,7 @@ impl Editor {
         if !self.guard(window, cx) || !self.copy_selection(cx) {
             return;
         }
+        self.marked = None;
         if self.core.cell_sel.is_some() {
             self.core.table_clear_cells();
         } else if self.core.in_block_mode() {
@@ -2123,6 +2120,7 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        self.marked = None;
         let fake = crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().clone();
         let item = if fake.is_some() { None } else { cx.read_from_clipboard() };
         let (text, meta, image) = match (&fake, &item) {
@@ -3048,7 +3046,7 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<String> {
         let t = self.head_text()?;
-        let r = from16(&t, range.start)..from16(&t, range.end);
+        let r = clamp_range(&t, from16(&t, range.start)..from16(&t, range.end));
         actual.replace(to16(&t, r.start)..to16(&t, r.end));
         Some(t[r].to_string())
     }
@@ -3071,6 +3069,7 @@ impl EntityInputHandler for Editor {
             return None;
         }
         let t = self.core.text_of(*b)?;
+        let r = live_marked(&t.text, Some(r.clone()))?;
         Some(to16(&t.text, r.start)..to16(&t.text, r.end))
     }
 
@@ -3084,7 +3083,9 @@ impl EntityInputHandler for Editor {
             return;
         }
         let head = self.core.sel.head.block;
-        if let Some((b, r)) = self.marked.take() {
+        if let Some((b, r)) = self.marked.take()
+            && let Some(r) = self.core.text_of(b).and_then(|t| live_marked(&t.text, Some(r)))
+        {
             self.core.sel = Selection { anchor: Pos::new(b, r.start), head: Pos::new(b, r.end) };
         } else if let Some(r16) = range
             && let Some(t) = self.head_text()
@@ -3121,11 +3122,12 @@ impl EntityInputHandler for Editor {
         }
         let head = self.core.sel.head.block;
         let t = self.core.text_of(head).map(|t| t.text.clone()).unwrap_or_default();
-        let r = match (&self.marked, range) {
-            (Some((b, r)), _) if *b == head => r.clone(),
+        let marked = self.marked.as_ref().filter(|(b, _)| *b == head).and_then(|(_, r)| live_marked(&t, Some(r.clone())));
+        let r = clamp_range(&t, match (marked, range) {
+            (Some(r), _) => r,
             (_, Some(r16)) => from16(&t, r16.start)..from16(&t, r16.end),
             _ => self.reported_range(&t).0,
-        };
+        });
         self.core.replace_in_block(head, r.clone(), text);
         self.marked = (!text.is_empty()).then(|| (head, r.start..r.start + text.len()));
         if let Some(ns) = new_sel {
