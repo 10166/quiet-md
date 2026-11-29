@@ -4,7 +4,7 @@ use crate::tree_writes::{PendingMove, TreeWrite};
 use crate::theme::{self, Theme};
 use crate::ui::{icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::{cell::Cell, collections::HashSet, rc::Rc};
 use web_time::Instant;
 
@@ -40,7 +40,7 @@ struct Row { entry: Rc<Entry>, depth: usize }
 /// expanded folders stay as they were: building them
 /// walks every entry, most of a frame in a vault of 15,000 notes.
 #[derive(Default)]
-struct RowCache { key: (u64, u64), order: Option<crate::folder_page::Order>, expanded: HashSet<String>, rows: Vec<Row>, parents: HashSet<String> }
+struct RowCache { key: (u64, u64), order: Option<crate::folder_page::Order>, expanded: HashSet<String>, rows: Rc<Vec<Row>>, by_id: Rc<Vec<usize>>, parents: HashSet<String> }
 
 /// A row whose middle a drop goes into: a plain folder. A document, one with child pages (#357)
 /// too, only opens a slot before or after it (#418): dropping on a page reorders, never nests.
@@ -59,18 +59,25 @@ const DWELL: f32 = 0.45;
 
 /// A damped spring per axis; the layout uses (x, y, width), the drop wash (x, y, width, height).
 #[derive(Clone, Copy)]
-pub(crate) struct Spring<const N: usize = 3> { pub p: [f32; N], pub v: [f32; N], pub target: [f32; N] }
+pub(crate) struct Spring<const N: usize = 3> { pub p: [f32; N], pub v: [f32; N], pub target: [f32; N], remainder: [f32; N] }
 impl<const N: usize> Spring<N> {
-    pub(crate) fn new(p: [f32; N]) -> Self { Self { p, v: [0.; N], target: p } }
+    pub(crate) fn new(p: [f32; N]) -> Self { Self::from_to(p, p) }
+    pub(crate) fn from_to(p: [f32; N], target: [f32; N]) -> Self { Self { p, v: [0.; N], target, remainder: [0.; N] } }
     pub(crate) fn step(&mut self, dt: f32) -> bool {
+        if self.p == self.target && self.v == [0.; N] { self.remainder = [0.; N]; return false; }
         let mut moving = false;
         for i in 0..N {
-            // Substeps keep the same damped spring stable at 60 and 120 Hz.
+            if self.p[i] == self.target[i] && self.v[i] == 0. { self.remainder[i] = 0.; continue; }
+            // Integrate relative to the target. At a deep row's absolute y a substep can be
+            // smaller than one float increment, leaving the spring requesting frames forever.
+            let mut distance = (self.p[i] - self.target[i]) + self.remainder[i];
             for _ in 0..4 {
-                self.v[i] += (420. * (self.target[i] - self.p[i]) - 31. * self.v[i]) * dt / 4.;
-                self.p[i] += self.v[i] * dt / 4.;
+                self.v[i] += (-420. * distance - 31. * self.v[i]) * dt / 4.;
+                distance += self.v[i] * dt / 4.;
             }
-            if (self.p[i] - self.target[i]).abs() < 0.05 && self.v[i].abs() < 0.1 { self.p[i] = self.target[i]; self.v[i] = 0.; }
+            self.p[i] = self.target[i] + distance;
+            self.remainder[i] = distance - (self.p[i] - self.target[i]);
+            if distance.abs() < 0.05 && self.v[i].abs() < 0.1 { self.p[i] = self.target[i]; self.v[i] = 0.; self.remainder[i] = 0.; }
             else { moving = true; }
         }
         moving
@@ -183,10 +190,13 @@ pub(crate) struct Drag {
 pub(crate) struct SidebarDrag {
     pub active: Option<Drag>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    measured_offset: Rc<Cell<Pixels>>,
     springs: FxHashMap<String, Spring>,
     last_frame: Option<Instant>,
     fx: FxHashMap<String, RowFx>,
-    shown: Vec<Row>,
+    shown: Rc<Vec<Row>>,
+    /// Width and hovered row when every row spring reached rest in the ordinary tree layout.
+    settled: Option<(f32, Option<String>)>,
     leaving: FxHashMap<String, Leaving>,
     hovered: Option<String>,
     primed: bool,
@@ -218,7 +228,7 @@ impl SidebarDrag {
     pub(crate) fn has_children(&self, id: &str) -> bool { self.rows.borrow().parents.contains(id) }
     /// How far the rename field on `id` has faded in (0–1).
     pub(crate) fn rename_in(&self, id: &str) -> f32 { self.rename_fx.as_ref().filter(|(r, _)| r == id).map_or(1., |(_, f)| f.unit()) }
-    pub(crate) fn kick(&mut self, id: &str, v: f32) { if let Some(f) = self.fx.get_mut(id) { f.pop.v += v; } }
+    pub(crate) fn kick(&mut self, id: &str, v: f32) { if let Some(f) = self.fx.get_mut(id) { f.pop.v += v; self.settled = None; } }
 }
 
 /// A row's face without its controls: the drag ghost and rows on their way out. Folders keep one glyph, open or not.
@@ -240,18 +250,21 @@ pub(crate) fn faded(shadows: Vec<BoxShadow>, a: f32) -> Vec<BoxShadow> {
 
 
 impl Workspace {
-    fn drag_rows(&self) -> Vec<Row> {
+    fn drag_rows(&self) -> Rc<Vec<Row>> {
         let (key, order) = (self.list_key(), self.folder_page.order());
         let mut c = self.folder_drag.rows.borrow_mut();
         if c.key != key || c.order != Some(order) || c.expanded != self.expanded {
             c.rows = crate::tree::Tree::with_order(&self.entries, Some(order)).rows(|id| self.expanded.contains(id)).into_iter()
-                .map(|(e, depth)| Row { entry: Rc::new(crate::tree::face(e)), depth }).collect();
+                .map(|(e, depth)| Row { entry: Rc::new(crate::tree::face(e)), depth }).collect::<Vec<_>>().into();
             // A folder's 正文 is its own row, not something inside it.
             let notes: HashSet<&str> = self.entries.iter().filter_map(|e| e.note.as_deref()).collect();
             let parents = self.entries.iter().filter(|e| !notes.contains(e.id.as_str())).filter_map(|e| e.meta.parent.clone()).collect();
-            *c = RowCache { key, order: Some(order), expanded: self.expanded.clone(), rows: std::mem::take(&mut c.rows), parents };
+            let mut by_id: Vec<usize> = (0..c.rows.len()).collect();
+            by_id.sort_by(|&a, &b| c.rows[a].entry.id.cmp(&c.rows[b].entry.id));
+            *c = RowCache { by_id: by_id.into(), key, order: Some(order), expanded: self.expanded.clone(), rows: std::mem::take(&mut c.rows), parents };
         }
-        c.rows.iter().filter(|r| self.folder_drag.active.as_ref().is_none_or(|d| !d.started || !d.excluded.contains(&r.entry.id))).cloned().collect()
+        let Some(drag) = self.folder_drag.active.as_ref().filter(|d| d.started) else { return c.rows.clone() };
+        Rc::new(c.rows.iter().filter(|r| !drag.excluded.contains(&r.entry.id)).cloned().collect())
     }
 
     pub(crate) fn arm_folder_drag(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -405,6 +418,7 @@ impl Workspace {
         if let Some(b) = bounds { spring.p[0] -= f32::from(b.left()); spring.p[1] -= f32::from(b.top()); }
         spring.p[0] -= 3. * lift; spring.p[1] -= lift; spring.p[2] += 6. * lift;
         spring.target = [vx(depth), index as f32 * PITCH + group_gaps(&rows).get(index).copied().unwrap_or(0.), spring.p[2]];
+        self.folder_drag.settled = None;
         self.folder_drag.springs.insert(movement.id.clone(), spring);
         let fx = self.folder_drag.fx.entry(movement.id.clone()).or_insert_with(RowFx::new);
         fx.show = SHOW;
@@ -481,7 +495,7 @@ impl Workspace {
         let dragged = active.map(|d| d.id.clone());
         let dwell = active.and_then(|d| d.hover.as_ref()).filter(|(id, _)| !self.expanded.contains(id))
             .map(|(id, t)| (id.clone(), (t.elapsed().as_secs_f32() / DWELL).min(1.)));
-        let receiving = rows.iter().position(|r| self.folder_drop_target(&r.entry.id));
+        let receiving = if active.is_some() || self.sidebar_drop.is_some() { rows.iter().position(|r| self.folder_drop_target(&r.entry.id)) } else { None };
         let receiving_end = receiving.map(|start| rows.iter().enumerate().skip(start + 1)
             .find(|(_, r)| r.depth <= rows[start].depth).map_or(rows.len(), |(i, _)| i));
         let pick = self.sidebar_pick();
@@ -492,14 +506,24 @@ impl Workspace {
         // The visible band in this list's coordinates, from last frame's layout. Both edges are
         // measured against the list itself (sections above it scroll too), and padded so a
         // scroll since that frame doesn't uncover rows that were skipped.
-        let visible = self.folder_drag.bounds.get();
+        let visible = self.folder_drag.bounds.get().map(|mut bounds| {
+            bounds.origin.y += self.list_scroll.offset().y - self.folder_drag.measured_offset.get();
+            bounds
+        });
         let sb = self.list_scroll.bounds();
         let pad = f32::from(sb.size.height).max(200.);
         let vis_bottom = visible.map_or(f32::MAX, |b| f32::from(sb.bottom() - b.top()) + pad);
         let vis_top = visible.map_or(f32::MIN, |b| f32::from(sb.top() - b.top()) - pad);
         // ---- Step every spring; nothing below this block mutates.
         let fd = &mut self.folder_drag;
-        let index: FxHashMap<&str, usize> = rows.iter().enumerate().map(|(i, r)| (r.entry.id.as_str(), i)).collect();
+        // A dragged subtree is filtered out. The ordinary tree uses the cached row positions.
+        let by_id = fd.rows.borrow().by_id.clone();
+        let filtered = dragged.as_ref().map(|_| rows.iter().enumerate().map(|(i, r)| (r.entry.id.as_str(), i)).collect::<FxHashMap<_, _>>());
+        let position = |id: &str| {
+            if let Some(filtered) = &filtered { return filtered.get(id).copied(); }
+            let end = by_id.partition_point(|&i| rows[i].entry.id.as_str() <= id);
+            end.checked_sub(1).map(|j| by_id[j]).filter(|&i| rows[i].entry.id == id)
+        };
         let targets: Vec<[f32; 3]> = rows.iter().enumerate().map(|(i, r)| {
             let y = (i + usize::from(slot.is_some_and(|(index, _)| i >= index))) as f32 * PITCH + g[i + 1];
             let x = vx(r.depth);
@@ -517,7 +541,7 @@ impl Workspace {
         let mut instant: HashSet<String> = HashSet::new();
         if primed {
             for f in open_now.difference(&fd.was_open) {
-                let Some(&i) = index.get(f.as_str()) else { continue };
+                let Some(i) = position(f.as_str()) else { continue };
                 if under(&rows, i).is_empty() { continue; }
                 if !animate_folding() {
                     instant.extend(under(&rows, i).into_iter().map(|r| r.entry.id.clone()));
@@ -530,7 +554,7 @@ impl Workspace {
                 started = true;
             }
             for f in fd.was_open.difference(&open_now) {
-                if !index.contains_key(f.as_str()) { continue; }
+                if position(f.as_str()).is_none() { continue; }
                 let Some(i) = fd.shown.iter().position(|r| &r.entry.id == f) else { continue };
                 let gone = under(&fd.shown, i);
                 if gone.is_empty() { continue; }
@@ -547,9 +571,9 @@ impl Workspace {
         }
         fd.was_open = open_now;
         // Lifting an open folder closes its rows into the place it left ...
-        if let Some(id) = &dragged && let Some(i) = fd.shown.iter().position(|r| &r.entry.id == id) && !index.contains_key(id.as_str()) {
+        if let Some(id) = &dragged && let Some(i) = fd.shown.iter().position(|r| &r.entry.id == id) && position(id.as_str()).is_none() {
             let gone = under(&fd.shown, i);
-            if !gone.is_empty() && !gone.iter().any(|r| index.contains_key(r.entry.id.as_str())) {
+            if !gone.is_empty() && !gone.iter().any(|r| position(r.entry.id.as_str()).is_some()) {
                 for r in &gone { fd.springs.remove(&r.entry.id); fd.fx.remove(&r.entry.id); }
                 // Still opening when it was picked up: close from where it got to.
                 let full = fd.drawers.iter().position(|d| d.folder.as_ref() == Some(id)).map_or(gone.len() as f32 * PITCH, |k| fd.drawers.remove(k).h);
@@ -558,61 +582,69 @@ impl Workspace {
             }
         }
         // ... and dropping it opens them back out under it.
-        if let Some(id) = fd.reopen.take() && let Some(&i) = index.get(id.as_str()) && !under(&rows, i).is_empty() {
+        if let Some(id) = fd.reopen.take() && let Some(i) = position(id.as_str()) && !under(&rows, i).is_empty() {
             // One drawer per folder: the one it closed into (if still running) gives way.
             fd.drawers.retain(|d| d.folder.as_ref() != Some(&id));
             fd.drawers.push(Drawer::new(Some(id), vec![], true, None, 0.));
             started = true;
         }
         // Rows that vanished without their folder closing fade out where they were.
-        let present: FxHashSet<&str> = rows.iter().map(|r| r.entry.id.as_str()).collect();
-        for r in std::mem::take(&mut fd.shown) {
-            if present.contains(r.entry.id.as_str()) || dragged.as_ref() == Some(&r.entry.id) { continue; }
-            let Some(pos) = fd.springs.remove(&r.entry.id) else { continue };
-            let a = fd.fx.remove(&r.entry.id).map_or(1., |f| f.show.unit());
-            fd.leaving.insert(r.entry.id.clone(), Leaving { row: r, pos, alpha: VANISH.from(a, 0.) });
+        if !Rc::ptr_eq(&fd.shown, &rows) {
+            for r in fd.shown.iter() {
+                if position(r.entry.id.as_str()).is_some() || dragged.as_ref() == Some(&r.entry.id) { continue; }
+                let Some(pos) = fd.springs.remove(&r.entry.id) else { continue };
+                let a = fd.fx.remove(&r.entry.id).map_or(1., |f| f.show.unit());
+                fd.leaving.insert(r.entry.id.clone(), Leaving { row: r.clone(), pos, alpha: VANISH.from(a, 0.) });
+            }
         }
         // Opening drawers hold the rows under their folder, refreshed as those change.
         for d in &mut fd.drawers {
             if !d.opening { continue; }
-            d.rows = match &d.folder { None => rows.clone(), Some(f) => index.get(f.as_str()).map_or(vec![], |&i| under(&rows, i)) };
+            d.rows = match &d.folder { None => rows.to_vec(), Some(f) => position(f.as_str()).map_or(vec![], |i| under(&rows, i)) };
         }
         let in_drawer: HashSet<String> = fd.drawers.iter().filter(|d| d.opening).flat_map(|d| d.rows.iter().map(|r| r.entry.id.clone())).collect();
-        for (i, r) in rows.iter().enumerate() {
-            let target = targets[i];
-            let id = &r.entry.id;
-            if !fd.springs.contains_key(id) {
-                let mut s = Spring::new(target);
-                let mut fx = RowFx::new();
-                if let Some(l) = fd.leaving.remove(id) {
-                    // Came back before it finished leaving: carry on from where it is.
-                    s = l.pos; fx.show = SHOW.from(l.alpha.unit(), 1.);
-                } else if primed && !in_drawer.contains(id) && !instant.contains(id) {
-                    // A row that simply appears (a new page) settles in from just above.
-                    s.p[1] = target[1] - 6.;
-                    fx.show = SHOW.from(0., 1.);
+        let ordinary = dragged.is_none() && slot.is_none() && receiving.is_none() && fd.drawers.is_empty();
+        let at_rest = ordinary && Rc::ptr_eq(&fd.shown, &rows) && fd.settled.as_ref().is_some_and(|(w, h)| *w == width && *h == fd.hovered);
+        let mut drawn = if at_rest { targets.clone() } else { Vec::with_capacity(rows.len()) };
+        if !at_rest {
+            let hovered = fd.hovered.as_deref().filter(|id| dragged.is_none() && position(id).is_some());
+            for (i, r) in rows.iter().enumerate() {
+                let target = targets[i];
+                let id = &r.entry.id;
+                if !fd.springs.contains_key(id) {
+                    let mut s = Spring::new(target);
+                    let mut fx = RowFx::new();
+                    if let Some(l) = fd.leaving.remove(id) {
+                        // Came back before it finished leaving: carry on from where it is.
+                        s = l.pos; fx.show = SHOW.from(l.alpha.unit(), 1.);
+                    } else if primed && !in_drawer.contains(id) && !instant.contains(id) {
+                        // A row that simply appears (a new page) settles in from just above.
+                        s.p[1] = target[1] - 6.;
+                        fx.show = SHOW.from(0., 1.);
+                    }
+                    fd.springs.insert(id.clone(), s);
+                    fd.fx.insert(id.clone(), fx);
                 }
-                fd.springs.insert(id.clone(), s);
-                fd.fx.insert(id.clone(), fx);
+                let fx = fd.fx.get_mut(id).expect("created with the row spring");
+                // Hover: one row at a time. Sweeping the pointer down the list must not
+                // leave a trail, so a row the pointer moved on from clears at once (丰富:
+                // in a few frames); only leaving the list lets the last wash linger.
+                let hot = hovered == Some(id.as_str());
+                let elsewhere = hovered.is_some() && !hot;
+                fx.hover.to = if hot { 1. } else { 0. };
+                (fx.hover.k, fx.hover.c) = if hot { HOVER_IN } else if elsewhere { HOVER_SWITCH } else { HOVER_OUT };
+                if !high && fx.hover.p != fx.hover.to { fx.hover.p = fx.hover.to; fx.hover.v = 0.; }
+                let spring = fd.springs.get_mut(id).expect("inserted above");
+                spring.target = target;
+                // A drawer starting moves the rows below it itself: their places
+                // jump to the new layout and the drawer's edge carries them there.
+                if started && fx.lift.p < 0.005 { spring.p[1] = target[1]; spring.v[1] = 0.; }
+                moving |= spring.step(dt);
+                drawn.push(spring.p);
+                moving |= fx.step(dt);
             }
-            let fx = fd.fx.entry(id.clone()).or_insert_with(RowFx::new);
-            // Hover: one row at a time. Sweeping the pointer down the list must not
-            // leave a trail, so a row the pointer moved on from clears at once (丰富:
-            // in a few frames); only leaving the list lets the last wash linger.
-            let hot = dragged.is_none() && fd.hovered.as_ref() == Some(id);
-            let elsewhere = dragged.is_none() && fd.hovered.as_ref().is_some_and(|h| h != id && present.contains(h.as_str()));
-            fx.hover.to = if hot { 1. } else { 0. };
-            (fx.hover.k, fx.hover.c) = if hot { HOVER_IN } else if elsewhere { HOVER_SWITCH } else { HOVER_OUT };
-            if !high && fx.hover.p != fx.hover.to { fx.hover.p = fx.hover.to; fx.hover.v = 0.; }
-            let spring = fd.springs.get_mut(id).expect("inserted above");
-            spring.target = target;
-            // A drawer starting moves the rows below it itself: their places
-            // jump to the new layout and the drawer's edge carries them there.
-            if started && fx.lift.p < 0.005 { spring.p[1] = target[1]; spring.v[1] = 0.; }
-            moving |= spring.step(dt);
-            moving |= fx.step(dt);
+            fd.settled = (ordinary && !moving).then(|| (width, fd.hovered.clone()));
         }
-        fd.shown = rows.clone();
         match (&renaming, &mut fd.rename_fx) {
             (Some(id), Some((r, _))) if r == id => {}
             (Some(id), _) => fd.rename_fx = Some((id.clone(), Fade::new(0., 900., 60.).from(0., 1.))),
@@ -627,7 +659,7 @@ impl Workspace {
             fading && l.alpha.p > 0.01
         });
         // An opening drawer whose folder left the list (lifted, deleted) has nothing to hold.
-        fd.drawers.retain(|d| !(d.opening && d.folder.as_ref().is_some_and(|f| !index.contains_key(f.as_str()))));
+        fd.drawers.retain(|d| !(d.opening && d.folder.as_ref().is_some_and(|f| position(f.as_str()).is_none())));
         // Where every row is drawn this frame: its spring, moved by the drawers
         // above it, and clipped by the drawers it sits in. A drawer hangs from its
         // folder's place in the layout, not from where the row is drawn: a folder
@@ -639,7 +671,7 @@ impl Workspace {
         let mut closing: Vec<(Row, [f32; 3], (f32, f32), f32)> = vec![];
         // Outer drawers first, so an inner one's edge rides on the outer's.
         let mut order: Vec<usize> = (0..fd.drawers.len()).collect();
-        order.sort_by_key(|&k| if fd.drawers[k].anchor.is_some() { 0 } else { fd.drawers[k].folder.as_ref().and_then(|f| index.get(f.as_str())).map_or(0, |&i| rows[i].depth + 1) });
+        order.sort_by_key(|&k| if fd.drawers[k].anchor.is_some() { 0 } else { fd.drawers[k].folder.as_ref().and_then(|f| position(f.as_str())).map_or(0, |i| rows[i].depth + 1) });
         for k in order {
             let d = &mut fd.drawers[k];
             let full = d.rows.len() as f32 * PITCH;
@@ -657,7 +689,7 @@ impl Workspace {
                 for s in shift.iter_mut().skip(at) { *s += d.h; }
                 continue;
             }
-            let fi = match &d.folder { None => None, Some(f) => match index.get(f.as_str()) { Some(&i) => Some(i), None => { d.done = true; continue } } };
+            let fi = match &d.folder { None => None, Some(f) => match position(f.as_str()) { Some(i) => Some(i), None => { d.done = true; continue } } };
             let top = fi.map_or(0., |i| base_y(i) + shift[i] + PITCH);
             d.step(dt, vis_bottom - top, full);
             moving = true;
@@ -685,7 +717,7 @@ impl Workspace {
         }
         let extra: f32 = fd.drawers.iter().map(|d| if d.opening { d.h - d.rows.len() as f32 * PITCH } else { d.h }).sum();
         fd.drawers.retain(|d| !d.done);
-        let drawn: Vec<[f32; 3]> = (0..rows.len()).map(|i| { let p = fd.springs[&rows[i].entry.id].p; [p[0], p[1] + shift[i], p[2]] }).collect();
+        for (p, offset) in drawn.iter_mut().zip(shift) { p[1] += offset; }
         let on_screen = |y: f32| y + crate::sidebar::ROW_H >= vis_top && y <= vis_bottom;
         // The receiving folder's wash springs to its subtree's bounds and fades in and out.
         let zone = receiving.zip(receiving_end).map(|(start, end)| {
@@ -720,7 +752,7 @@ impl Workspace {
             if !m && a.to == 0. { fd.slot = None; }
         }
         // The selection sits on its row's drawn place; hidden or lifted rows have none.
-        let picked = pick.filter(|id| dragged.as_ref() != Some(id)).and_then(|id| index.get(id.as_str()).map(|&i| (id, drawn[i])));
+        let picked = pick.filter(|id| dragged.as_ref() != Some(id)).and_then(|id| position(id.as_str()).map(|i| (id, drawn[i])));
         match (picked, &mut fd.pill) {
             (Some((id, p)), Some(pill)) => {
                 if pill.id != id && high { pill.travel = true; }
@@ -751,7 +783,7 @@ impl Workspace {
             }
         };
         let mut container = div().relative().w_full().h(px(((rows.len() + usize::from(slot.is_some())) as f32 * PITCH + g[rows.len()] + extra).max(0.)))
-            .child({ let b = fd.bounds.clone(); canvas(move |bounds, _, _| b.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0() });
+            .child({ let b = fd.bounds.clone(); let offset = fd.measured_offset.clone(); let list = self.list_scroll.clone(); canvas(move |bounds, _, _| { b.set(Some(bounds)); offset.set(list.offset().y); }, |_, _, _, _| {}).absolute().inset_0() });
         for l in fd.leaving.values() {
             let [x, y, w] = l.pos.p;
             container = container.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).opacity(l.alpha.unit())
@@ -770,7 +802,7 @@ impl Workspace {
             container = container.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).rounded(px(crate::sidebar::ROW_R + 3.))
                 .bg(Theme::sidebar_drop().opacity(a)));
         }
-        if let Some((id, t)) = &dwell && let Some(&i) = index.get(id.as_str()) {
+        if let Some((id, t)) = &dwell && let Some(i) = position(id.as_str()) {
             // Pressure building on a closed folder: a wash sweeps across it until it opens.
             let e = 1. - (1. - t) * (1. - t);
             let [x, y, w] = drawn[i];
@@ -779,7 +811,7 @@ impl Workspace {
         if let Some(pill) = &fd.pill {
             let [x, y, w] = pill.pos.p;
             if on_screen(y) {
-            let i = index.get(pill.id.as_str()).copied();
+            let i = position(pill.id.as_str());
             let show = fd.fx.get(&pill.id).map_or(1., |f| f.show.unit()) * i.map_or(1., |i| reveal[i]);
             let el = div().id("sidebar-pill").h(row_h).rounded(radius).bg(Theme::sidebar_selected().opacity(show));
             container = container.child(clipped(el, x, y, w, i.and_then(|i| clip[i]).filter(|_| !pill.travel)));
@@ -791,7 +823,7 @@ impl Workspace {
         }
         let batch = self.batch.clone();
         // Landing cards last, so a dropped folder sinks over the rows opening under it.
-        let mut order: Vec<usize> = (0..rows.len()).collect();
+        let mut order: Vec<usize> = (0..rows.len()).filter(|&i| on_screen(drawn[i][1])).collect();
         order.sort_by_key(|&i| fd.fx[&rows[i].entry.id].lift.p > 0.005);
         for i in order {
             let r = &rows[i];
@@ -804,7 +836,6 @@ impl Workspace {
             // A landing card is never clipped: it is still above the list.
             let band = clip[i].filter(|_| lift < 0.005);
             if band.is_some_and(|(lo, hi)| hi - lo < 0.5 || y >= hi || y + PITCH <= lo) { continue; }
-            if !on_screen(y) { continue; }
             let a = reveal[i];
             let hid = id.clone();
             let el = div().id(SharedString::from(format!("frow-{id}"))).h(row_h)
@@ -829,6 +860,7 @@ impl Workspace {
                 let mut offset = self.list_scroll.offset(); offset.y += px(delta * dt * 420.); self.list_scroll.set_offset(offset); moving = true;
             }
         }
+        self.folder_drag.shown = rows;
         if moving { window.request_animation_frame(); }
         container.into_any_element()
     }
@@ -905,7 +937,33 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, PITCH, Row, group_gaps, slot_depth, takes_drop, top_slot};
+    use super::{Entry, PITCH, Row, Spring, group_gaps, slot_depth, takes_drop, top_slot};
+
+    /// A row thousands of rows down settles as one at the top does, in the same frames: its last
+    /// substeps used to be smaller than one float step at that y, and it asked for frames forever.
+    #[test]
+    fn a_deep_row_settles_like_a_shallow_one() {
+        let frames = |y: f32| {
+            let mut s = Spring::<1>::from_to([y - 6.], [y]);
+            let mut path = vec![];
+            while s.step(1. / 120.) { path.push(s.p[0] - y); assert!(path.len() < 400, "still moving at y {y}"); }
+            path
+        };
+        let top = frames(0.);
+        for y in [100., 5_000., 50_000., 100_000., 450_000.] {
+            let deep = frames(y);
+            assert!(deep.len().abs_diff(top.len()) <= 1, "y {y}: {} frames, at the top {}", deep.len(), top.len());
+        }
+        // The motion near the origin is the old absolute integration's.
+        let (mut p, mut v, mut old) = (-6f32, 0f32, vec![]);
+        loop {
+            for _ in 0..4 { v += (420. * (0. - p) - 31. * v) / 120. / 4.; p += v / 120. / 4.; }
+            if p.abs() < 0.05 && v.abs() < 0.1 { break }
+            old.push(p);
+        }
+        assert_eq!(old.len(), top.len());
+        for (a, b) in old.iter().zip(&top) { assert!((a - b).abs() < 1e-4, "{a} vs {b}"); }
+    }
 
     fn row(kind: &str, depth: usize) -> Row {
         let meta = crate::store::Meta { folder: (kind != "doc").then(String::new), ..Default::default() };

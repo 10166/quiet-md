@@ -427,7 +427,7 @@ impl Editor {
                 let card = d.at - d.grab;
                 let by = [f32::from(card.x - slot.x), f32::from(card.y - slot.y)];
                 for id in &d.ids {
-                    fx.moves.insert(*id, (Spring { p: by, v: [0.; 2], target: [0.; 2] }, fx.frame, true));
+                    fx.moves.insert(*id, (Spring::from_to(by, [0.; 2]), fx.frame, true));
                 }
             }
             self.drop_flash = Some((d.ids, Instant::now()));
