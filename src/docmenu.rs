@@ -390,8 +390,8 @@ impl Workspace {
     }
 
     /// 为当前窗口选择合适页宽: 默认 / 较宽 / 全宽 cards. The panel takes its width from its
-    /// contents (the caption, or three cards each as wide as its longest label) so no
-    /// language wraps; the cards share it equally.
+    /// contents (the caption, or three equal cards each as wide as the longest label) so no
+    /// language wraps or runs into a card's edge; the cards share it equally.
     fn width_panel(&self, current: PageWidth, cx: &mut Context<Self>) -> Popover {
         use crate::design::{color, geo};
         // A choice card: the focus ring round the picked one, `accent` under the pointer.
@@ -400,7 +400,6 @@ impl Workspace {
             let line_color = if on { color::foreground() } else { color::muted_foreground() };
             div()
                 .id(id)
-                .flex_1()
                 .min_w(px(64.))
                 .h(px(66.))
                 .px(px(8.))
@@ -457,9 +456,12 @@ impl Workspace {
                     .child(crate::settings::text("为当前窗口选择合适页宽")),
             )
             .child(
+                // three equal columns, each at least as wide as the longest label (CSS: an `fr`
+                // track sized without room to fill takes its widest item's max-content)
                 div()
                     .w_full()
-                    .flex()
+                    .grid()
+                    .grid_cols_min_content(3)
                     .gap(px(12.))
                     .child(card("pw-standard", crate::settings::text("默认"), PageWidth::Standard, 20.))
                     .child(card("pw-wide", crate::settings::text("较宽"), PageWidth::Wide, 28.))
