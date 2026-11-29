@@ -292,9 +292,17 @@ impl Writer<'_> {
 
     fn table(&self, t: &Table, out: &mut String) {
         let total: f32 = t.col_widths.iter().sum();
-        let _ = write!(out, "<table style=\"width:{total:.0}px\"><colgroup>");
-        for w in &t.col_widths {
-            let _ = write!(out, "<col style=\"width:{w:.0}px\">");
+        // a table nobody sized fills the page (`Table::fits`), its columns shared equally
+        if t.fits() {
+            let _ = write!(out, "<table style=\"width:100%\"><colgroup>");
+            for _ in &t.col_widths {
+                let _ = write!(out, "<col style=\"width:{:.4}%\">", 100. / t.ncols() as f32);
+            }
+        } else {
+            let _ = write!(out, "<table style=\"width:{total:.0}px\"><colgroup>");
+            for w in &t.col_widths {
+                let _ = write!(out, "<col style=\"width:{w:.0}px\">");
+            }
         }
         out.push_str("</colgroup>");
         for (r, row) in t.rows.iter().enumerate() {

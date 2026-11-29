@@ -379,7 +379,7 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
         }
     }
     c.select_cells(s);
-    let what = match rng.below(7) {
+    let what = match rng.below(8) {
         0 => {
             c.table_merge();
             "merge"
@@ -404,6 +404,11 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
         5 => {
             c.table_align_columns(*rng.pick(&[Align::Left, Align::Center, Align::Right]));
             "align_columns"
+        }
+        6 => {
+            // a column sized in a text column of any width (a table that filled it keeps the rest)
+            c.table_set_width(table, rng.below(nc), (rng.below(400) + 20) as f32, rng.below(1200) as f32);
+            "set_width"
         }
         _ => {
             c.table_clear_cells();
