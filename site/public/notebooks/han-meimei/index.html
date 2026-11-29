@@ -334,8 +334,8 @@ if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
   try {
     const r = await fetch("/api/stars");
     if (!r.ok) return;
-    const n = (await r.json()).stars;
-    if (typeof n !== "number") return;
+    const j = await r.json(), n = j.stars;
+    if (typeof n !== "number") { if (typeof j.text === "string") el.textContent = j.text; return; }
     show(n);
     try { localStorage.setItem("gh-stars", JSON.stringify({ n, t: Date.now() })); } catch {}
   } catch {}
