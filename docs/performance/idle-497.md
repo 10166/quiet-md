@@ -126,3 +126,21 @@ For the external-write burst, ten new notes arrived at one per second. The 12 s 
 3. Repeat on Windows and Linux, on a synced volume and over a longer photo-navigation soak. This run covers local macOS; its percentages do not characterize other platforms or rule out long-session growth.
 
 The repository’s complete local check script passed, including release workspace tests, fixture round trips and both Clippy configurations.
+
+## Sidebar rows that never settled
+
+A second, larger idle cost needs an open folder of a few thousand rows in the sidebar. Each row's place is a spring integrated in absolute y. Past about 50,000 pt (row 1,700 or so) the last substeps of a settling spring are smaller than one `f32` step at that y, so the position stops while the velocity stays above the rest threshold: the spring never settles and the sidebar asks for a frame on every vsync. Any change that moves the rows (a note arriving from outside, a rename) sets it off. The springs now integrate relative to their target, carrying the part lost to rounding; near the origin the motion is the old one to 1e-4 pt (`sidebar_drag::tests::a_deep_row_settles_like_a_shallow_one`). Once every row has settled, a frame reuses the rows and their places instead of stepping 15,000 springs and indexing every id.
+
+Measured 2026-11-29 on the M5 Pro with a temporary library of one folder of 15,000 notes opened in the sidebar (harness-launched, window parked), main `e944886e` against this branch, mean process CPU over 20 s:
+
+| Window(s) | State | main | Branch |
+|---|---|---:|---:|
+| One | Idle | 0.80% | 0.12% |
+| One | After one note added from outside | 28.8% | 0.11% |
+| One | After it was renamed | 29.3% | 0.10% |
+| Two (plus a Markdown window) | Idle | 2.15% | 0.20–0.70% |
+| Two | After one note added from outside | 32.7% | 0.2–0.7% |
+
+Dragging a sidebar row through that folder (`bench 150 dragby 0 ±4`, three alternating runs each): frame mean 5.2–6.4 ms on main, 3.8–5.2 ms on the branch; P95 5.7–9.1 ms against 4.3–6.8 ms. Screenshots of the sidebar at rest, opened, hovered and scrolled, and of `menus.txt`, are identical to main's.
+
+Some two-window runs of both builds still rose to 15–28% for tens of seconds without any change on disk, with no sidebar, card or loading animation asking for frames (checked with logging in each). That trace is the open item in the follow-ups above.
