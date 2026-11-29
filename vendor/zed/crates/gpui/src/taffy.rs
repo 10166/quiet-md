@@ -1,9 +1,9 @@
 use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
-    Style, Window, size,
+    Style, Window, point, size,
     util::{
-        ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
-        round_to_device_pixel,
+        ceil_to_device_pixel, round_extent_to_device_pixel, round_stroke_to_device_pixel,
+        round_to_device_pixel, snap_device_span,
     },
 };
 use collections::{FxHashMap, FxHashSet};
@@ -379,10 +379,10 @@ impl TaffyLayoutEngine {
             .insert(id, absolute_outer_origin);
 
         let absolute_far = absolute_outer_origin + Point::from(Size::from(layout_size));
-        let snapped_bounds = Bounds::from_corners(
-            absolute_outer_origin.map(round_half_toward_zero),
-            absolute_far.map(round_half_toward_zero),
-        );
+        // quiet.md: a box with some size keeps at least one device pixel on each side (#500)
+        let (left, right) = snap_device_span(absolute_outer_origin.x, absolute_far.x);
+        let (top, bottom) = snap_device_span(absolute_outer_origin.y, absolute_far.y);
+        let snapped_bounds = Bounds::from_corners(point(left, top), point(right, bottom));
 
         let bounds = (snapped_bounds / scale_factor).map(Pixels);
         self.absolute_layout_bounds.insert(id, bounds);
@@ -497,9 +497,10 @@ impl ToTaffy<taffy::style::Style> for Style {
             scrollbar_width: self.scrollbar_width.to_taffy(rem_size, scale_factor),
             position: self.position.into(),
             inset: self.inset.to_taffy(rem_size, scale_factor),
-            size: self.size.to_taffy(rem_size, scale_factor),
-            min_size: self.min_size.to_taffy(rem_size, scale_factor),
-            max_size: self.max_size.to_taffy(rem_size, scale_factor),
+            // quiet.md: a positive width or height stays at least one device pixel (#500)
+            size: extent_to_taffy(&self.size, rem_size, scale_factor),
+            min_size: extent_to_taffy(&self.min_size, rem_size, scale_factor),
+            max_size: extent_to_taffy(&self.max_size, rem_size, scale_factor),
             aspect_ratio: self.aspect_ratio,
             margin: self.margin.to_taffy(rem_size, scale_factor),
             padding: self.padding.to_taffy(rem_size, scale_factor),
@@ -534,6 +535,26 @@ impl ToTaffy<taffy::style::Style> for Style {
                 .unwrap_or_default(),
             ..Default::default()
         }
+    }
+}
+
+/// quiet.md: a box's width and height, rounded like other lengths but never from a positive
+/// length to nothing: `h(px(0.5))` at 1x is one device pixel, not zero (#500).
+fn extent_to_taffy<U>(size: &Size<Length>, rem_size: Pixels, scale_factor: f32) -> TaffySize<U>
+where
+    Length: ToTaffy<U>,
+    AbsoluteLength: ToTaffy<U>,
+{
+    let one = |length: &Length| match length {
+        Length::Definite(DefiniteLength::Absolute(length)) => {
+            let snapped = round_extent_to_device_pixel(length.to_pixels(rem_size).0, scale_factor);
+            AbsoluteLength::Pixels(Pixels(snapped / scale_factor)).to_taffy(rem_size, scale_factor)
+        }
+        length => length.to_taffy(rem_size, scale_factor),
+    };
+    TaffySize {
+        width: one(&size.width),
+        height: one(&size.height),
     }
 }
 
