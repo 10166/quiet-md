@@ -59,7 +59,11 @@ impl FolderShape {
             Ok(s) => inputs.push((p.to_owned(), s)),
             Err(_) => valid = false,
         });
-        self.snapshot = (valid && complete).then_some(Snapshot { dir, since, hash, inputs });
+        // As git's racy clean: a stamp from the last couple of seconds can still be shared by the next
+        // edit (Linux stamps by clock tick), so a scan that saw one is not reused, only redone.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let settled = inputs.iter().all(|(_, s)| s.as_ref().is_none_or(|s| now - s.modified.0.max(s.changed.0) >= 2));
+        self.snapshot = (valid && complete && settled).then_some(Snapshot { dir, since, hash, inputs });
         hash
     }
 

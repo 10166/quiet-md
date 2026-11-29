@@ -1270,7 +1270,7 @@ mod tests {
     /// Each document of `nested` where it went, relative to the folder it was imported into.
     fn landed(store: &mut crate::store::Store, into: &std::path::Path) -> Vec<String> {
         let list = store.list();
-        let mut got: Vec<String> = list.iter().filter_map(|e| store.file_path(&e.id)).filter(|p| p.is_file()).filter_map(|p| p.strip_prefix(into).ok().map(|p| p.to_string_lossy().into_owned())).collect();
+        let mut got: Vec<String> = list.iter().filter_map(|e| store.file_path(&e.id)).filter(|p| p.is_file()).filter_map(|p| p.strip_prefix(into).ok().map(|p| p.to_string_lossy().replace('\\', "/"))).collect();
         got.sort();
         got
     }
