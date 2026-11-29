@@ -5260,10 +5260,10 @@ mod tests {
 
     /// A code folder lists its notes only (docs/FORMAT.md, "What a folder shows"):
     /// not what is in dependency and build folders or ignored by git, not another
-    /// program's `.xml` or `.sqlite`, not folders without notes; and none of that
+    /// program's `.xml` or `.sqlite`, not folders holding files but no notes; and none of that
     /// gets an entry written down.
     /// A folder found with pages in it (its id the one its path gives) and emptied here,
-    /// by a move or a deletion, still shows, also once opened again; one never shown does not.
+    /// by a move or a deletion, still shows, also once opened again; one holding only a picture, never shown, does not.
     #[test]
     fn a_folder_emptied_here_stays() {
         let lib = Lib::new("emptied");
@@ -5273,6 +5273,7 @@ mod tests {
         w("指南/乙.md");
         w("旧/丙.md");
         crate::vfs::create_dir_all(lib.0.join("Untitled")).unwrap();
+        crate::vfs::write(lib.0.join("Untitled/photo.png"), "png").unwrap();
         let list = s.list();
         let id = |rel: &str| list.iter().find(|e| e.meta.rel == rel).unwrap().id.clone();
         let (guide, old, a, b, c) = (id("指南"), id("旧"), id("指南/甲.md"), id("指南/乙.md"), id("旧/丙.md"));
@@ -5312,18 +5313,58 @@ mod tests {
         // A folder called build with no project file beside it is a folder of notes.
         w("journal/build/day.md", "# Day\n");
         w("journal/target/goal.md", "# Goal\n");
+        // Nothing at all in it: shown, as the Finder shows it (#493).
         crate::vfs::create_dir_all(lib.0.join("empty/inner")).unwrap();
         let mine = s.create_folder("我的空文件夹", None).unwrap();
         let list = s.list();
         let mut rels: Vec<String> = list.iter().map(|e| if e.meta.folder.is_some() { format!("{}/", e.meta.rel) } else { e.meta.rel.clone() }).collect();
         rels.sort();
-        assert_eq!(rels, ["app/", "app/README.md", "app/docs/", "app/docs/guide.md", "app/notes.xml", "journal/", "journal/build/", "journal/build/day.md", "journal/target/", "journal/target/goal.md", "我的空文件夹/"]);
+        assert_eq!(rels, ["app/", "app/README.md", "app/docs/", "app/docs/guide.md", "app/notes.xml", "empty/", "empty/inner/", "journal/", "journal/build/", "journal/build/day.md", "journal/target/", "journal/target/goal.md", "我的空文件夹/"]);
         assert!(list.iter().any(|e| e.id == mine), "made here: shown though empty");
         let disk = lib.index();
         assert!(disk.keys().all(|k| rels.contains(k)), "nothing else written down: {:?}", disk.keys().filter(|k| !rels.contains(k)).collect::<Vec<_>>());
         // Looked inside once; a file rewritten is looked at again.
         w("app/res/layout/main.xml", "<title>Layout notes</title>\n");
         assert!(s.list().iter().any(|e| e.meta.rel == "app/res/layout/main.xml"));
+    }
+
+    /// #493: what the Finder does in the library shows in the app at the next look (the 2 s
+    /// `shape_at` poll, then `list`): a folder made there, empty; one copied in with notes; a
+    /// note copied into it, renamed, deleted. A folder holding only files that are not notes
+    /// stays out, as in a code checkout.
+    #[test]
+    fn what_the_finder_does_shows_at_the_next_look() {
+        let lib = Lib::new("finder");
+        let mut s = lib.open();
+        let rels = |s: &mut Store| { let mut r: Vec<String> = s.list().iter().map(|e| if e.meta.folder.is_some() { format!("{}/", e.meta.rel) } else { e.meta.rel.clone() }).collect(); r.sort(); r };
+        let before = rels(&mut s);
+        let mut shape = Store::shape_at(&lib.0);
+        let mut changed = |want: bool| { let now = Store::shape_at(&lib.0); assert_eq!(now != shape, want); shape = now; };
+        crate::vfs::create_dir_all(lib.0.join("未命名文件夹")).unwrap();
+        crate::vfs::write(lib.0.join("未命名文件夹/.DS_Store"), "x").unwrap();
+        changed(true);
+        assert_eq!(rels(&mut s), [before.clone(), vec!["未命名文件夹/".into()]].concat());
+        crate::vfs::create_dir_all(lib.0.join("拷进来/子")).unwrap();
+        crate::vfs::write(lib.0.join("拷进来/a.md"), "# A\n").unwrap();
+        crate::vfs::write(lib.0.join("拷进来/子/b.md"), "# B\n").unwrap();
+        changed(true);
+        assert!(rels(&mut s).ends_with(&["拷进来/".into(), "拷进来/a.md".into(), "拷进来/子/".into(), "拷进来/子/b.md".into(), "未命名文件夹/".into()]));
+        crate::vfs::write(lib.0.join("未命名文件夹/c.md"), "# C\n").unwrap();
+        changed(true);
+        assert!(rels(&mut s).contains(&"未命名文件夹/c.md".into()));
+        crate::vfs::rename(lib.0.join("拷进来/a.md"), lib.0.join("拷进来/a2.md")).unwrap();
+        changed(true);
+        let now = rels(&mut s);
+        assert!(now.contains(&"拷进来/a2.md".into()) && !now.contains(&"拷进来/a.md".into()));
+        crate::vfs::remove_file(lib.0.join("拷进来/子/b.md")).unwrap();
+        changed(true);
+        // Emptied outside: still a folder, as the Finder shows it.
+        assert!(rels(&mut s).ends_with(&["拷进来/".into(), "拷进来/a2.md".into(), "拷进来/子/".into(), "未命名文件夹/".into(), "未命名文件夹/c.md".into()]));
+        crate::vfs::write(lib.0.join("拷进来/子/photo.png"), "png").unwrap();
+        changed(true);
+        assert!(!rels(&mut s).contains(&"拷进来/子/".into()), "only files that are not notes: left out");
+        crate::vfs::write(lib.0.join("拷进来/a2.md"), "# A saved\n").unwrap();
+        changed(false);
     }
 
     /// An entry an older build wrote down that the rules now hide (a folder that
