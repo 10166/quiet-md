@@ -452,6 +452,7 @@ pub struct Workspace {
     pub preview: Option<crate::history::Preview>,
     /// 命名版本: the row's name being typed.
     pub version_rename: Option<crate::history::VersionRename>,
+    pub(crate) synced_note_generation: u64,
     pub list_scroll: ScrollHandle,
     pub search_scroll: ScrollHandle,
     /// Lowercased titles and bodies and the last query's hits, see [`crate::search::SearchCache`].
@@ -770,6 +771,7 @@ impl Workspace {
             history: None,
             preview: None,
             version_rename: None,
+            synced_note_generation: 0,
             list_scroll: ScrollHandle::new(),
             search_scroll: ScrollHandle::new(),
             search_cache: Default::default(),
@@ -939,8 +941,16 @@ impl Workspace {
         at.sort_by(|&a, &b| { let (a, b) = (&list[a as usize], &list[b as usize]); b.meta.modified.cmp(&a.meta.modified).then_with(|| a.id.cmp(&b.id)) });
         if at.iter().enumerate().any(|(i, &j)| i as u32 != j) {
             let list = self.entries.edit();
-            let mut old: Vec<Option<crate::store::Entry>> = std::mem::take(list).into_iter().map(Some).collect();
-            *list = at.into_iter().map(|j| old[j as usize].take().expect("each place once")).collect();
+            // at[dest] is the original slot to take. Walk each cycle once, marking settled slots.
+            for start in 0..at.len() {
+                let mut dest = start;
+                loop {
+                    let src = std::mem::replace(&mut at[dest], dest as u32) as usize;
+                    if src == start { break }
+                    list.swap(dest, src);
+                    dest = src;
+                }
+            }
         }
         self.sync_note_rows();
     }

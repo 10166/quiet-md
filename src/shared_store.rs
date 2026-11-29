@@ -314,15 +314,15 @@ impl SharedStore {
     /// that top-level folder is listed here. The window's rows.
     pub fn end_relist(&self, done: Vec<(String, u64, Store, Vec<Entry>)>) -> Vec<Entry> {
         self.0.borrow_mut().relisting = false;
-        let mut out = None;
+        let mut replaced = false;
         for (key, n, w, entries) in done {
             let fresh = {
                 let mut sh = self.0.borrow_mut();
                 match sh.tops.store(&key) { Some(s) if s.writes() == n => { s.adopt(w); Some(entries) } Some(s) => Some(s.list()), None => None }
             };
-            if let Some(e) = fresh { out = Some(self.merge_entries(&key, e)); }
+            if let Some(e) = fresh { self.replace_entries(&key, e); replaced = true; }
         }
-        out.unwrap_or_else(|| { let all: Vec<Entry> = self.0.borrow().entries.iter().flat_map(|(_, v)| v.iter().cloned()).collect(); self.with_top_rows(all) })
+        if replaced { self.ordered_rows() } else { self.listed_rows() }
     }
     /// A writer of top-level folder `key` done writing and listing (an import): its library
     /// takes over what it read and wrote, and every top-level folder's entries with `entries` for `key`.
@@ -361,14 +361,24 @@ impl SharedStore {
     pub fn real_parent<'a>(&self, parent: Option<&'a str>) -> Option<&'a str> { parent.filter(|p| top_of_row(p).is_none()) }
     /// Every top-level folder's entries, top-level folder `key`'s replaced by `fresh` (a background
     /// writer's list of that top-level folder).
-    pub fn merge_entries(&self, key: &str, mut fresh: Vec<Entry>) -> Vec<Entry> {
+    pub fn merge_entries(&self, key: &str, fresh: Vec<Entry>) -> Vec<Entry> {
+        self.replace_entries(key, fresh);
+        self.ordered_rows()
+    }
+
+    fn replace_entries(&self, key: &str, mut fresh: Vec<Entry>) {
         for e in &mut fresh { e.top = key.to_string(); }
         let mut sh = self.0.borrow_mut();
-        let order: Vec<String> = sh.tops.folders.iter().map(|r| r.key.clone()).collect();
         // (the list replaced freed off the main thread: thousands of entries take milliseconds)
         match sh.entries.iter_mut().find(|(k, _)| k == key) { Some((_, v)) => fdl_core::drop_later::drop_later(std::mem::replace(v, fresh)), None => sh.entries.push((key.to_string(), fresh)) }
-        let mut out = vec![];
-        for k in order { if let Some((_, v)) = sh.entries.iter().find(|(x, _)| *x == k) { out.extend(v.iter().cloned()); } }
+    }
+
+    fn ordered_rows(&self) -> Vec<Entry> {
+        let sh = self.0.borrow();
+        let mut out = Vec::with_capacity(sh.entries.iter().map(|(_, rows)| rows.len()).sum::<usize>() + sh.tops.folders.len());
+        for folder in &sh.tops.folders {
+            if let Some((_, rows)) = sh.entries.iter().find(|(key, _)| *key == folder.key) { out.extend(rows.iter().cloned()); }
+        }
         drop(sh);
         self.with_top_rows(out)
     }

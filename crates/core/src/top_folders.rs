@@ -86,7 +86,7 @@ pub enum RenameError {
 pub struct TopFolders {
     pub folders: Vec<TopFolder>,
     /// Which top-level folder each id is in, as of the last `list`.
-    owner: HashMap<String, String>,
+    owner: HashMap<String, std::sync::Arc<str>>,
     /// `QUIET_MD_HOME`: one top-level folder, nothing remembered.
     fixed: bool,
     /// Each library's paths by id and its `Store::writes` when last looked at (`follow_moves`).
@@ -334,7 +334,7 @@ impl TopFolders {
     pub fn remove(&mut self, key: &str) -> Result<()> {
         self.folders.retain(|r| r.key != key);
         self.seen.remove(key);
-        self.owner.retain(|_, k| k != key);
+        self.owner.retain(|_, k| k.as_ref() != key);
         self.save()
     }
 
@@ -427,9 +427,9 @@ impl TopFolders {
 
     /// The key of the top-level folder `id` is in.
     pub fn owner(&mut self, id: &str) -> Option<String> {
-        if let Some(k) = self.owner.get(id) { return Some(k.clone()); }
+        if let Some(k) = self.owner.get(id) { return Some(k.to_string()); }
         let k = self.folders.iter().find(|r| r.store.as_ref().is_some_and(|s| s.has(id)))?.key.clone();
-        self.owner.insert(id.to_string(), k.clone());
+        self.owner.insert(id.to_string(), k.as_str().into());
         Some(k)
     }
 
@@ -494,11 +494,13 @@ impl TopFolders {
         self.owner.clear();
         for r in &mut self.folders {
             let Some(s) = r.store.as_mut() else { continue };
-            for mut e in s.list_with(None, parse) {
-                self.owner.insert(e.id.clone(), r.key.clone());
-                e.top = r.key.clone();
-                out.push(e);
+            let mut rows = s.list_with(None, parse);
+            let owner: std::sync::Arc<str> = r.key.as_str().into();
+            for e in &mut rows {
+                self.owner.insert(e.id.clone(), owner.clone());
+                e.top.clone_from(&r.key);
             }
+            if out.is_empty() { out = rows; } else { out.append(&mut rows); }
         }
         // And what one found moved in the Finder (by inode) reaches the other.
         if !self.follow_moves().is_empty() { return self.list_with(parse); }

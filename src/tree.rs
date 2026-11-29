@@ -196,6 +196,9 @@ impl Workspace {
 
     /// The folder rows show their 正文's title and icon, also while it is typed.
     pub(crate) fn sync_note_rows(&mut self) {
+        let generation = self.entries.generation();
+        if generation == self.synced_note_generation { return; }
+        self.synced_note_generation = generation;
         let notes: HashMap<String, usize> = self.entries.iter().enumerate().filter(|(_, e)| e.note.is_some()).map(|(i, e)| (e.note.clone().unwrap(), i)).collect();
         if notes.is_empty() { return; }
         let picks: Vec<(usize, String, Option<String>)> = self.entries.iter().filter_map(|e| notes.get(&e.id).map(|&f| (f, e.title.clone(), e.icon.clone()))).collect();

@@ -178,7 +178,7 @@ impl Workspace {
         } else {
             // No 我的文档 heading: the first folder's heading is the sidebar's first row, right under
             // the window's header where 我的文档's was. 批量操作's 已选 N 项 takes the top.
-            let first = self.entries.iter().all(|e| !e.meta.pinned);
+            let first = pinned.is_empty();
             let in_batch = self.batch.is_some();
             if in_batch { fixed = fixed.child(div().when(first, |d| d.mt(px(-SECTION_TOP))).child(self.section(1, crate::settings::text("我的文档"), cx))); }
             list = list.child(self.render_folder_rows(window, cx));
