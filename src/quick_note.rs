@@ -68,6 +68,15 @@ impl crate::app::Workspace {
         let open = self.focus_mode.sidebar_before().unwrap_or(self.sidebar_open || self.sidebar_auto_hidden);
         Some(Opener { size: [f32::from(s.width), f32::from(s.height)], sidebar: open.then_some(self.sidebar_width) })
     }
+
+    /// A row menu's 在新窗口中打开 (a page's, a folder's, a top-level folder's): `id` in a window of
+    /// its own, sized and with the sidebar as this one (`opener`); a folder's shows its page.
+    pub(crate) fn open_in_new_window(&mut self, id: String, window: &Window, cx: &mut Context<Self>) {
+        self.row_menu = None;
+        let opener = self.opener(window);
+        cx.defer(move |cx| open_document(Some(id), opener, cx));
+        cx.notify();
+    }
 }
 
 /// A new window's sidebar, open or not and how wide: the opener's; nothing to go by, closed at

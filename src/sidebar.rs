@@ -763,12 +763,7 @@ impl Workspace {
             .child(
                 item("rm-window", "copy", crate::settings::text("在新窗口中打开"))
                     .on_hover(set_sub(false))
-                    .on_click(cx.listener(move |w, _, window, cx| {
-                        w.row_menu = None;
-                        let (id, opener) = (new_window.clone(), w.opener(window));
-                        cx.defer(move |cx| crate::quick_note::open_document(Some(id), opener, cx));
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |w, _, window, cx| w.open_in_new_window(new_window.clone(), window, cx))),
             )
             .child(
                 item("rm-copy", "copy", crate::settings::text("创建副本"))
