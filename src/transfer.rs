@@ -823,7 +823,9 @@ impl Workspace {
         let mut out = vec![
             // Everything here copies in; only the header's 添加文件夹 uses a folder where it is.
             item("import-md", "doc-md", crate::settings::tr("导入 Markdown 文件…", "Import Markdown Files…"), ImportKind::Markdown),
-            item("import-folder", "folder", crate::settings::tr("导入文件夹…", "Import Folder…"), ImportKind::Folder),
+            // 导入 and 添加文件夹 are easily taken for each other: this one says it copies
+            item("import-folder", "folder", crate::settings::tr("导入文件夹…", "Import Folder…"), ImportKind::Folder)
+                .description(crate::settings::tr("复制一份进来，原文件夹保持原样", "Copies it in; the original stays put")),
             {
                 let parent = parent.clone();
                 crate::design::MenuItem::new("import-apps").icon("import").label(crate::settings::tr("从其他应用导入…", "Import from Another App…"))

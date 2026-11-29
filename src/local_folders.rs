@@ -20,7 +20,7 @@ pub(crate) fn show_in_files() -> &'static str {
 /// Folders to open: the system open panel, or a scripted answer.
 fn pick(cx: &mut App) -> impl std::future::Future<Output = Option<Vec<PathBuf>>> + use<> {
     let picked = crate::devtools::take_pick();
-    let prompt = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some(tr("打开", "Open").into()), extensions: None }));
+    let prompt = picked.is_none().then(|| cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: true, prompt: Some(tr("添加到侧栏", "Add to Sidebar").into()), extensions: None }));
     async move {
         match prompt {
             Some(p) => p.await.ok().and_then(Result::ok).flatten(),
