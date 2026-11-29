@@ -117,10 +117,12 @@ pub fn clipboard(title: Option<&str>, blocks: &[Block], library_dir: &Path) -> S
     out
 }
 
-/// One top-level block as written, and the separator before it.
+/// One top-level block as written, and the separator before it. `para`:
+/// a plain paragraph, which a file may set off by one line break (#463).
 struct Piece {
     sep: &'static str,
     text: String,
+    para: bool,
 }
 
 struct Writer<'a> {
@@ -158,7 +160,7 @@ impl Writer<'_> {
                 continue;
             }
             let sep = if out.is_empty() { "" } else if list && prev_list && same { "\n" } else { "\n\n" };
-            out.push(Piece { sep, text: s });
+            out.push(Piece { sep, text: s, para: b.kind == BlockKind::Text && b.children.is_empty() });
             prev_list = list;
         }
         out
@@ -813,7 +815,7 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
     let absolute: Vec<bool> = blocks.iter().map(|b| opts.dir.is_some() && stale(b, opts, true)).collect();
     if let Some((dir, vault)) = opts.wiki { wiki_images(&mut blocks, dir, vault); }
     // The file's blocks as written now, each with the lines it came from.
-    let mut old: Vec<(String, (usize, usize))> = vec![];
+    let mut old: Vec<(String, (usize, usize), bool)> = vec![];
     {
         let mut w = Writer { opts, files: vec![], generated: vec![], missing: 0 };
         let mut prev_list = false;
@@ -831,7 +833,7 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
             // A picture found only from the library (the file moved, or an older build
             // wrote `.assets/…` or an absolute path) is written again, relative to the file: never kept as it was.
             let s = if absolute || (opts.dir.is_some() && stale(b, opts, false)) { format!("{s}\u{0}") } else { s };
-            old.push((s, *span));
+            old.push((s, *span, b.kind == BlockKind::Text && b.children.is_empty()));
             prev_list = list;
         }
     }
@@ -839,6 +841,9 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
     let text_of = |(a, b): (usize, usize)| lines[a..b].join("\n");
     // Lines `[a, b)` as the text between two blocks (each line plus its newline).
     let gap = |a: usize, b: usize| -> String { std::iter::once("\n".to_string()).chain(lines[a..b].iter().map(|l| format!("{l}\n"))).collect() };
+    // Paragraphs `k - 1` and `k` of the file set off by one line break, as
+    // Obsidian writes lines: a paragraph edited or added there is too (#463).
+    let tight_at = |k: usize| k > 0 && k < old.len() && old[k - 1].2 && old[k].2 && gap(old[k - 1].1.1, old[k].1.0) == "\n";
     let matched = match_pieces(&old.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), &pieces.iter().map(|p| p.text.as_str()).collect::<Vec<_>>());
     // Where each piece sits in the file: its block, or for an edited one the
     // block it replaced (the next unmatched one), so the spacing around an
@@ -854,6 +859,11 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
     let mut out = String::new();
     for (j, p) in pieces.iter().enumerate() {
         let m = matched[j];
+        // A changed paragraph after a paragraph, where the file's are tight:
+        // the gap it took over, the one after its neighbour, or at the end
+        // the one before that neighbour.
+        let sep = if !strict && j > 0 && p.para && pieces[j - 1].para && p.sep == "\n\n"
+            && (at[j].is_some_and(tight_at) || at[j - 1].is_some_and(|k| tight_at(k + 1) || (k + 1 == old.len() && tight_at(k)))) { "\n" } else { p.sep };
         match (j, at[j]) {
             (0, Some(0)) => out.push_str(&lines[..old[0].1.0].iter().map(|l| format!("{l}\n")).collect::<String>()),
             (0, _) => {}
@@ -863,12 +873,12 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
                 // line or more) where it is loose. Otherwise `- a` and a new
                 // paragraph `b` would join, or one list read back as two.
                 let g = gap(old[k - 1].1.1, old[k].1.0);
-                let (lines, tight) = (g.matches('\n').count(), p.sep == "\n");
+                let (lines, tight) = (g.matches('\n').count(), sep == "\n");
                 let edited = m.is_none() || matched[j - 1].is_none();
                 let keep = if strict { (lines == 1) == tight } else { !edited || (!tight && lines >= 2) };
-                out.push_str(if keep { &g } else { p.sep });
+                out.push_str(if keep { &g } else { sep });
             }
-            _ => out.push_str(p.sep),
+            _ => out.push_str(sep),
         }
         match m {
             Some(k) => out.push_str(&text_of(old[k].1)),
@@ -877,7 +887,7 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
     }
     // The file's own ending when its last block is still last.
     match (at.last().copied().flatten(), old.last()) {
-        (Some(k), Some((_, (_, end)))) if k + 1 == old.len() => {
+        (Some(k), Some((_, (_, end), _))) if k + 1 == old.len() => {
             let tail = lines[*end..].join("\n");
             out.push('\n');
             out.push_str(&tail);
@@ -1494,6 +1504,16 @@ mod tests {
             d.blocks.insert(0, b);
         });
         assert!(out.starts_with("---\na: 1\n---\nTitle\n\n* apple\n+ pear\n"), "{out}");
+        // Lines one break apart, as Obsidian writes them (#463): an edited or
+        // added line keeps to that, also at the end; blank-line files keep theirs.
+        assert_eq!(preserved("a\nb\nc\n", |d| d.blocks[1].text = RichText::plain("B")), "a\nB\nc\n");
+        assert_eq!(preserved("a\nb\n", |d| d.blocks.insert(1, Block::text("new"))), "a\nnew\nb\n");
+        assert_eq!(preserved("a\nb\n", |d| d.blocks.push(Block::text("new"))), "a\nb\nnew\n");
+        assert_eq!(preserved("a\nb\n", |d| d.blocks.insert(0, Block::text("new"))), "new\n\na\nb\n");
+        assert_eq!(preserved("a\n\nb\n", |d| d.blocks.insert(1, Block::text("new"))), "a\n\nnew\n\nb\n");
+        assert_eq!(preserved("a\n\nb\n", |d| d.blocks[1].text = RichText::plain("B")), "a\n\nB\n");
+        // Not a paragraph: set off as usual.
+        assert_eq!(preserved("a\nb\n", |d| d.blocks.insert(1, Block::new(BlockKind::Heading { level: 2, seq_auto: false }, RichText::plain("h")))), "a\n\n## h\n\nb\n");
         assert!(out.contains("first<br>second\n__bold__ text"));
         // A list item turned into a paragraph gets its blank line.
         let out = preserved("- a\n- b\n", |d| d.blocks[1].kind = BlockKind::Text);
