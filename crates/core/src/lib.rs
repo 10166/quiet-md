@@ -20,6 +20,7 @@ pub mod markdown;
 pub mod merge;
 pub mod merge_file;
 pub mod model;
+pub mod natural;
 pub mod palette;
 pub mod paths;
 pub mod pins;

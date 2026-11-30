@@ -575,7 +575,8 @@ impl Order {
         }
         let asc = |o: std::cmp::Ordering| if self.dir == SortDir::Asc { o } else { o.reverse() };
         let order = match self.field {
-            PageSort::Title => asc(a.title.cmp(&b.title)),
+            // As the Finder lists names: `第2章` before `第10章`, `apple` beside `Apple`.
+            PageSort::Title => asc(fdl_core::natural::cmp(&a.title, &b.title)),
             PageSort::Visited => asc(visited(a).cmp(&visited(b))),
             PageSort::Modified => asc(a.meta.modified.cmp(&b.meta.modified)),
             PageSort::Created => asc(a.meta.created.cmp(&b.meta.created)),
@@ -1256,6 +1257,12 @@ mod sort_tests {
         assert_eq!(ids(&v), ["b", "a", "c"]);
         sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Desc, folders_first: false });
         assert_eq!(ids(&v), ["c", "a", "b"]);
+        // By title as the Finder lists names: numbers by value, any case.
+        let mut v = vec![page("a", "第10章", 1, 1, 1, false), page("b", "第2章", 1, 1, 2, false), page("c", "banana", 1, 1, 3, false), page("d", "Apple", 1, 1, 4, false)];
+        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Asc, folders_first: false });
+        assert_eq!(ids(&v), ["d", "c", "b", "a"]);
+        sort_entries(&mut v, Order { field: PageSort::Title, dir: SortDir::Desc, folders_first: false });
+        assert_eq!(ids(&v), ["a", "b", "c", "d"]);
     }
 
     #[test]
