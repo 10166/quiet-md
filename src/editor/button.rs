@@ -240,6 +240,9 @@ impl Editor {
         if let Some(f) = self.core.file_at(at) {
             return self.open_file(super::file::local_path(&f).as_deref(), cx);
         }
+        if let Some(id) = self.core.footnote_at(at) {
+            return self.jump_to_footnote(&id, cx);
+        }
         if let Some(l) = self.core.doc_link_at(at) {
             if super::text::DOC_TITLES.with(|t| t.borrow().contains_key(&l.id)) {
                 cx.emit(EditorEvent::OpenDoc(l.id));
@@ -262,6 +265,17 @@ impl Editor {
             ButtonAction::DuplicatePage => cx.emit(EditorEvent::Duplicate),
             ButtonAction::FollowPage => self.toast(crate::settings::text("当前位置暂不支持该功能"), cx),
         }
+    }
+
+    /// A footnote reference clicked: to its `[^id]: …` line, unfolding what hides it.
+    fn jump_to_footnote(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(b) = self.core.footnote_def(id) else { return };
+        self.core.unfold_to(b);
+        if self.core.dirty {
+            self.core.dirty = false;
+            cx.emit(EditorEvent::Changed);
+        }
+        self.scroll_to_block(b, cx);
     }
 
     // ---- popover

@@ -167,6 +167,7 @@ fn inline(t: &RichText) -> String {
             Some(obj) => match &obj.kind {
                 InlineKind::Equation(src) => t.text[r].chars().map(|_| src.as_str()).collect::<String>(),
                 InlineKind::File(f) => t.text[r].chars().map(|_| f.name.as_str()).collect(),
+                InlineKind::Footnote(id) => { for _ in t.text[r].chars() { let _ = write!(out, "<sup>{}</sup>", esc(id)); } continue }
                 _ => {
                     let (text, link) = crate::docxml::raw_summary(&obj.xml);
                     match link.filter(|l| matches!(obj.kind, InlineKind::Button(_)) && crate::paste::link_ok(l)) {

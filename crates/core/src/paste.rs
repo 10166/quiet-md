@@ -1449,6 +1449,13 @@ pub fn md_inline(s: &str) -> RichText {
             i += end;
             continue;
         }
+        // `[^id]`: a footnote reference; `[^id]:` opening the block is its definition, text.
+        if c == '[' && prev != Some('!') && let Some((id, n)) = footnote_ref(rest) && !(i == 0 && rest[n..].starts_with(':')) && !rest[n..].starts_with('(') {
+            flush(&mut plain, &mut out);
+            out.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Footnote(id.to_string()))), ..Marks::default() });
+            i += n;
+            continue;
+        }
         if c == '[' && prev != Some('!') && let Some((inside, _)) = rest.strip_prefix("[[").and_then(|s| s.split_once("]]"))
             && !inside.contains(['[', ']', '\n']) {
             let (target, label) = inside.split_once('|').unwrap_or((inside, inside));
@@ -1578,6 +1585,20 @@ pub fn md_inline(s: &str) -> RichText {
     }
     flush(&mut plain, &mut out);
     out
+}
+
+/// `[^id]` at the start of `s`: the id and the bytes used. An id is what
+/// Obsidian and GFM take: no spaces or brackets.
+pub fn footnote_ref(s: &str) -> Option<(&str, usize)> {
+    let body = s.strip_prefix("[^")?;
+    let end = body.find(']')?;
+    let id = &body[..end];
+    (!id.is_empty() && !id.contains(|c: char| c.is_whitespace() || matches!(c, '[' | '^' | '\\'))).then_some((id, end + 3))
+}
+
+/// A footnote's definition line `[^id]: text`: its id.
+pub fn footnote_def(s: &str) -> Option<&str> {
+    footnote_ref(s).filter(|(_, n)| s[*n..].starts_with(':')).map(|(id, _)| id)
 }
 
 /// Offset of the `</u>` closing an opened `<u>`: nested pairs count, escapes

@@ -1149,6 +1149,19 @@ impl Core {
         }
     }
 
+    pub fn footnote_at(&self, p: Pos) -> Option<String> {
+        self.object_at(p)?.footnote().map(str::to_string)
+    }
+
+    /// The line defining footnote `id` (`[^id]: …`), the first in reading order.
+    pub fn footnote_def(&self, id: &str) -> Option<BlockId> {
+        // Folded sections too (`units` skips them): the jump unfolds them.
+        fn find(list: &[Block], id: &str) -> Option<BlockId> {
+            list.iter().find_map(|b| if crate::paste::footnote_def(&b.text.text) == Some(id) { Some(b.id) } else { find(&b.children, id) })
+        }
+        find(&self.doc.blocks, id)
+    }
+
     pub fn doc_link_at(&self, p: Pos) -> Option<InlineDocLink> {
         self.object_at(p)?.doc_link().cloned()
     }

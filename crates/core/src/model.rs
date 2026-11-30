@@ -69,6 +69,9 @@ pub enum InlineKind {
     Button(InlineButton),
     Reminder(InlineReminder),
     DocLink(InlineDocLink),
+    /// `<footnote-ref id="1"/>`: a Markdown footnote reference `[^1]`, drawn
+    /// as a superscript that jumps to its `[^1]: …` line.
+    Footnote(String),
     /// Kept verbatim and shown as its text (`<cite type="user">`, ...).
     Other { tag: String },
 }
@@ -120,6 +123,13 @@ impl Inline {
     pub fn doc_link(&self) -> Option<&InlineDocLink> {
         match &self.kind {
             InlineKind::DocLink(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    pub fn footnote(&self) -> Option<&str> {
+        match &self.kind {
+            InlineKind::Footnote(id) => Some(id),
             _ => None,
         }
     }

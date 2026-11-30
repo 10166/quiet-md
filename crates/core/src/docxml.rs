@@ -553,6 +553,7 @@ pub fn to_inline(kind: InlineKind) -> Inline {
             xml
         }
         InlineKind::DocLink(l) => format!("<cite type=\"doc\" doc-id=\"{}\" file-type=\"docx\">{}</cite>", esc_attr(&l.id), esc(&l.title)),
+        InlineKind::Footnote(id) => format!("<footnote-ref id=\"{}\"/>", esc_attr(id)),
         InlineKind::Other { tag } => format!("<{tag}/>"),
     };
     // Read back, so that both halves are exactly what a reload will give.
@@ -600,6 +601,7 @@ fn inline_of(e: &Element) -> Inline {
         "cite" if e.attr("type") == Some("doc") => {
             e.attr("doc-id").or_else(|| e.attr("href")).map(|id| InlineKind::DocLink(InlineDocLink { id: id.to_string(), title: code_text(&e.children) }))
         }
+        "footnote-ref" => e.attr("id").filter(|id| !id.is_empty()).map(|id| InlineKind::Footnote(id.to_string())),
         _ => None,
     };
     Inline { kind: kind.unwrap_or_else(|| InlineKind::Other { tag: e.name.clone() }), xml: serialize_el(e) }
@@ -1394,6 +1396,7 @@ mod tests {
         assert!(doc.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Code { .. }) && b.folded && b.text.text == "被折叠的代码"));
         let mermaid: Vec<bool> = doc.blocks.iter().filter_map(|b| match &b.kind { BlockKind::Code { lang, show_code, .. } if lang == "Mermaid" => Some(*show_code), _ => None }).collect();
         assert_eq!(mermaid, [false, true], "Mermaid blocks: the diagram by default, `view=\"code\"` for the source");
+        assert!(doc.blocks.iter().any(|b| b.text.spans().any(|(_, m)| m.inline.as_ref().and_then(|i| i.footnote()) == Some("1"))), "a footnote reference");
         let text = doc.plain_text();
         for s in ["被折叠的段落", "尾随空格 \n", "\n \n", "fn main() {\n    println!(\"<hi> & 'q'\");\n\n}", "a = 1\nb = 2", "\\frac{1}{2}", "空项下的段落", "画板 <&>"] {
             assert!(text.contains(s), "{s:?} missing from {text:?}");

@@ -920,6 +920,7 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
             }
             Some(src) => t.text[r].chars().map(|_| format!("${src}$")).collect(),
             None => match &m.inline {
+                Some(Inline { kind: InlineKind::Footnote(id), .. }) => t.text[r].chars().map(|_| format!("[^{id}]")).collect(),
                 Some(Inline { kind: InlineKind::File(f), .. }) => t.text[r].chars().map(|_| f.name.clone()).collect(),
                 Some(obj) => {
                     // An 打开超链接 button exports as a link.
@@ -975,10 +976,12 @@ fn inline(t: &RichText, files: &mut impl FnMut(&InlineKind) -> Option<String>) -
             let tick = if body.contains('`') { "``" } else { "`" };
             format!("{tick}{body}{tick}")
         } else {
-            static EMBED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[\[[^\[\]\r\n]+\]\]|!\[[^\[\]\r\n]*\]\([^()\r\n]+\)").unwrap());
+            // Embeds, and footnotes (`[^1]`, a definition's `[^1]:`), stay as written: escaped they would be text.
+            static EMBED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[\[[^\[\]\r\n]+\]\]|!\[[^\[\]\r\n]*\]\([^()\r\n]+\)|\[\^[^\[\]\^\\\s]+\]").unwrap());
             let mut escaped = String::new();
             let mut end = 0;
-            for span in EMBED.find_iter(body) {
+            // `[^1](x)` would read back as a link: that one is escaped.
+            for span in EMBED.find_iter(body).filter(|m| !(m.as_str().starts_with("[^") && body[m.end()..].starts_with('('))) {
                 escaped.push_str(&escape(&body[end..span.start()]));
                 escaped.push_str(span.as_str());
                 end = span.end();
@@ -1081,6 +1084,37 @@ mod tests {
         assert!(plain.files.is_empty());
         assert!(!plain.text.contains("out.assets"));
         crate::vfs::remove_dir_all(root).unwrap();
+    }
+
+    /// Obsidian's footnotes: `[^id]` reads as a footnote (drawn as a superscript), its
+    /// `[^id]: …` line stays text; both are written back as they were, never `\\[^1\\]`,
+    /// also after the lines around them were edited.
+    #[test]
+    fn footnotes_are_written_back_as_they_are() {
+        let src = "正文有脚注[^1]，还有一个[^note-2]。\n\n[^1]: 第一条说明\n\n[^note-2]: Another *one*\n";
+        let doc = parse_file(src, "t", None);
+        let notes: Vec<&str> = doc.blocks[0].text.spans().filter_map(|(_, m)| m.inline.as_ref()?.footnote()).collect();
+        assert_eq!(notes, ["1", "note-2"]);
+        assert_eq!(crate::paste::footnote_def(&doc.blocks[1].text.text), Some("1"));
+        assert_eq!(doc.blocks[2].text.text, "[^note-2]: Another one");
+        assert_eq!(write_file(&doc, "", None), src);
+        // Every block edited: the canonical form is still the file's.
+        let out = write_file_with(&parse_file(src, "t", None), "", &Options { original: Some(src), ..Default::default() }).text;
+        assert_eq!(out, src);
+        let mut doc = parse_file(src, "t", None);
+        for b in &mut doc.blocks { b.text.push(" x", Marks::default()); }
+        let out = write_file_with(&doc, "", &Options { original: Some(src), ..Default::default() }).text;
+        assert_eq!(out, "正文有脚注[^1]，还有一个[^note-2]。 x\n\n[^1]: 第一条说明 x\n\n[^note-2]: Another *one* x\n");
+        // Not footnotes: a space in the id, a link, brackets as text.
+        for t in ["[^a b]", "[^1](https://x.y)", "a [b] c"] {
+            let d = parse_file(t, "t", None);
+            assert!(d.blocks[0].text.spans().all(|(_, m)| m.inline.is_none()), "{t}");
+        }
+        assert_eq!(write_file(&parse_file("\\[^a b\\] \\[^1\\](x)\n", "t", None), "", None), "\\[^a b\\] \\[^1\\](x)\n");
+        // A Markdown export of a page with one writes it too.
+        let mut t = RichText::plain("a");
+        t.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Footnote("1".into()))), ..Default::default() });
+        assert_eq!(to_markdown(&Document { blocks: vec![Block::new(BlockKind::Text, t)], ..Default::default() }), "a[^1]\n");
     }
 
     #[test]

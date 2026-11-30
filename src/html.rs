@@ -407,6 +407,7 @@ fn inline(t: &RichText) -> String {
         let s = &t.text[r];
         let mut x = match &m.inline {
             Some(Inline { kind: InlineKind::File(f), .. }) => s.chars().map(|_| esc(&f.name)).collect(),
+            Some(Inline { kind: InlineKind::Footnote(id), .. }) => s.chars().map(|_| format!("<sup>{}</sup>", esc(id))).collect(),
             Some(obj) => match obj.equation() {
                 Some(src) => s.chars().map(|_| math(src)).collect(),
                 None => {

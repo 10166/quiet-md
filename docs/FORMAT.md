@@ -75,6 +75,7 @@ The same mapping (a page with children ⇄ a folder with its own document) is me
 ### Links and images
 
 - Document links are relative to the current file. DocxXML uses `<cite type="doc" href="../Work/Weekly report.xml">` and Markdown uses standard links. On read, the app resolves paths to runtime IDs. On write, it converts them back, so copying the whole folder preserves the links. The reader still accepts legacy `doc-id` links.
+- A Markdown footnote reference `[^1]` is the inline object `<footnote-ref id="1"/>` (drawn as a superscript); its definition line `[^1]: …` stays an ordinary paragraph. Both are written back to Markdown unescaped.
 - **Every path a file in the library keeps is relative and uses `/`, on every system**, so a library written on Windows reads the same on a Mac and the other way round. What it is relative to depends on the format:
   - **DocxXML pages** (our own format): relative to the library folder. Image `src`, attachment `<source path>` and `<title cover>` are `.assets/…`. A board's `files[].path` is the same.
   - **Markdown files in the library**: relative to the file's own folder, as Obsidian, Typora and GitHub read them: `.assets/x.png` from the top, `../.assets/x.png` from a folder. Moving the file rewrites them. Reading, a relative source is looked for beside the file first, then in the library (`.assets/…`, as older builds wrote it); a picture found only that way is written again relative to the file.

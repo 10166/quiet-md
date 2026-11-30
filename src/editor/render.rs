@@ -333,6 +333,7 @@ impl R<'_> {
             spec.color = Theme::todo_done();
             spec.strike_all = st.flag("done.strike");
         }
+        footnote_def_style(b, &mut spec, Theme::text_caption());
         spec
     }
 
@@ -1926,8 +1927,17 @@ fn spec_for_feishu(&self, b: &Block, env: Env) -> TextSpec {
             spec.color = Theme::todo_done();
             spec.strike_all = true;
         }
+        footnote_def_style(b, &mut spec, Theme::text_caption());
         spec
     }
+}
+
+/// A Markdown footnote's `[^id]: …` line: as footnotes are set, smaller (.875em) and in the caption colour.
+fn footnote_def_style(b: &Block, spec: &mut TextSpec, caption: Hsla) {
+    if b.kind != BlockKind::Text || fdl_core::paste::footnote_def(&b.text.text).is_none() { return }
+    spec.size *= 0.875;
+    spec.line_height *= 0.875;
+    spec.color = caption;
 }
 
 impl R<'_> {
