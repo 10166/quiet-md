@@ -404,9 +404,9 @@ fn resolve_images(blocks: &mut [Block], base: &Path) {
         if src.starts_with("http://") || src.starts_with("https://") || src.starts_with("data:") {
             continue;
         }
-        let path = match src.strip_prefix("file://") {
-            Some(p) => PathBuf::from(percent_decode(p)),
-            None => base.join(percent_decode(src)),
+        let path = match crate::markdown::file_url(src) {
+            Some(p) => p,
+            None => crate::markdown::found_source(src, |s| base.join(percent_decode(s))),
         };
         *src = path.to_string_lossy().to_string();
     }

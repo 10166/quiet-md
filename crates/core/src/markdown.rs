@@ -191,6 +191,10 @@ impl Writer<'_> {
             }
             BlockKind::Divider => "---".into(),
             // A width Markdown has no room for: an `<img>` line, as GitHub writes one (and as it is read).
+            // In a file that writes Obsidian's `![alt|300](…)`, that.
+            BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place && self.opts.original.is_some_and(pipe_widths) => {
+                format!("![{}|{}]({})", escape(caption.as_deref().unwrap_or_default()), w.round(), link_target(&self.keep(src, true)))
+            }
             BlockKind::Image { src, caption, width: Some(w), .. } if self.opts.in_place => {
                 let attr = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
                 let alt = caption.as_deref().filter(|c| !c.is_empty()).map(|c| format!(" alt=\"{}\"", attr(c))).unwrap_or_default();
@@ -264,7 +268,8 @@ impl Writer<'_> {
             return src.to_string();
         }
         if self.opts.base.is_none() && self.opts.dir.is_none() && !self.opts.absolute { return src.to_string() }
-        let raw = Path::new(src.strip_prefix("file://").unwrap_or(src));
+        let url = file_url(src);
+        let raw = url.as_deref().unwrap_or(Path::new(src));
         let root = self.opts.library_dir.map(Path::to_path_buf).unwrap_or_else(crate::store::Store::active_dir);
         // Relative sources left after `parse_file` are the library's (`.assets/…`).
         let abs = if raw.fs_is_absolute() { raw.to_path_buf() } else { root.join(raw) };
@@ -359,9 +364,15 @@ pub fn resolve_present(blocks: &mut [Block], dir: &Path) {
         }
         let BlockKind::Image { src, .. } = &mut b.kind else { continue };
         if src.contains("://") || src.starts_with("data:") || Path::new(src.as_str()).fs_is_absolute() { continue }
-        let path = crate::paths::lexical(&dir.join(percent_decode(src)));
+        let path = found_source(src, |s| crate::paths::lexical(&dir.join(percent_decode(s))));
         if path.fs_is_file() || crate::vfs::lazy(&path) { *src = path.to_string_lossy().into_owned(); }
     }
+}
+
+/// `text` sizes a picture Obsidian's way somewhere (`![alt|300](…)`).
+fn pipe_widths(text: &str) -> bool {
+    static PIPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"!\[[^\]\n]*\|\d+(?:x\d+)?\]\(").unwrap());
+    PIPE.is_match(text)
 }
 
 fn link_target(s: &str) -> String {
@@ -438,12 +449,33 @@ pub fn resolve_images(blocks: &mut [Block], base: &Path) {
         if src.contains("://") && !src.starts_with("file://") || src.starts_with("data:") {
             continue;
         }
-        let path = match src.strip_prefix("file://") {
-            Some(p) => PathBuf::from(percent_decode(p)),
-            None => base.join(percent_decode(src)),
+        let path = match file_url(src) {
+            Some(p) => p,
+            None => found_source(src, |s| base.join(percent_decode(s))),
         };
         *src = path.to_string_lossy().to_string();
     }
+}
+
+/// `src` read as a path by `path`, or with the `?lastModify=…` / `#…` that Obsidian and
+/// Typora add to a link taken off, when only the name without it is a file.
+pub fn found_source(src: &str, path: impl Fn(&str) -> PathBuf) -> PathBuf {
+    let p = path(src);
+    match src.find(['?', '#']).map(|i| &src[..i]).filter(|s| !s.is_empty()) {
+        Some(s) if !p.fs_exists() && path(s).fs_exists() => path(s),
+        _ => p,
+    }
+}
+
+/// A `file://` source as the file it names: percent-decoded (Windows' `/C:/…` as `C:/…`),
+/// its query off when only that names a file (`found_source`).
+pub fn file_url(src: &str) -> Option<PathBuf> {
+    let rest = src.strip_prefix("file://")?;
+    Some(found_source(rest, |s| {
+        let d = percent_decode(s);
+        let drive = cfg!(windows) && d.starts_with('/') && d.as_bytes().get(2) == Some(&b':');
+        PathBuf::from(if drive { &d[1..] } else { &d[..] })
+    }))
 }
 
 /// The picture formats the editor shows (`src/editor/image.rs`).
@@ -1115,6 +1147,50 @@ mod tests {
         let mut t = RichText::plain("a");
         t.push(crate::editor::core::EQUATION, Marks { inline: Some(crate::docxml::to_inline(InlineKind::Footnote("1".into()))), ..Default::default() });
         assert_eq!(to_markdown(&Document { blocks: vec![Block::new(BlockKind::Text, t)], ..Default::default() }), "a[^1]\n");
+    }
+
+    /// Obsidian / Typora pictures: a `file://` link with `?lastModify=…` (and a relative one with
+    /// a query) reach the file, and `![alt|1260](…)` is a 1260px picture captioned `alt`; untouched
+    /// it is written back byte for byte, resized it keeps the `|width` form.
+    #[test]
+    fn obsidian_picture_queries_and_widths() {
+        let root = crate::vfs::temp_dir().join(format!("fdl-query-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("matplotlib讲义/images");
+        crate::vfs::create_dir_all(&dir).unwrap();
+        crate::vfs::write(dir.join("fig1_charts.png"), b"png").unwrap();
+        let file = dir.join("fig1_charts.png");
+        let url = format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, file.to_string_lossy().replace('\\', "/").replace("讲义", "%E8%AE%B2%E4%B9%89"));
+        let src = format!("![图 1-1 六种常用图表|1260]({url}?lastModify=1795682442)\n\n![b|300x200](matplotlib%E8%AE%B2%E4%B9%89/images/fig1_charts.png?v=2#x)\n\n![a|b](x.png)\n");
+        let pics = |d: &Document| d.blocks.iter().filter_map(|b| match &b.kind { BlockKind::Image { src, width, caption, .. } => Some((src.clone(), *width, caption.clone())), _ => None }).collect::<Vec<_>>();
+        // A library file: the `file://` source stays (the editor reads it), the relative one is found.
+        let mut here = parse_file(&src, "t", None);
+        resolve_present(&mut here.blocks, &root);
+        let p = pics(&here);
+        assert_eq!(file_url(&p[0].0), Some(file.clone()));
+        assert_eq!((p[0].1, p[0].2.as_deref()), (Some(1260.), Some("图 1-1 六种常用图表")));
+        assert_eq!(PathBuf::from(&p[1].0), file);
+        assert_eq!((p[1].1, p[1].2.as_deref()), (Some(300.), Some("b")));
+        assert_eq!((p[2].1, p[2].2.as_deref()), (None, Some("a|b")), "not a size");
+        // An import (`base`): both are the file.
+        let imported = pics(&parse_file(&src, "t", Some(&root)));
+        assert_eq!(PathBuf::from(&imported[0].0), file);
+        assert_eq!(PathBuf::from(&imported[1].0), file);
+        // Saved untouched: the same bytes; resized: `|width` still.
+        let opts = Options { original: Some(&src), dir: Some(&root), library_dir: Some(&root), ..Default::default() };
+        assert_eq!(write_file_with(&here, "", &opts).text, src);
+        let mut d = here.clone();
+        if let BlockKind::Image { width, .. } = &mut d.blocks[1].kind { *width = Some(480.) }
+        let out = write_file_with(&d, "", &opts).text;
+        let first = &src[..src.find("\n\n").unwrap()];
+        assert_eq!(out, format!("{first}\n\n![b|480](matplotlib讲义/images/fig1_charts.png)\n\n![a|b](x.png)\n"));
+        // A file without that syntax keeps writing `<img width>`.
+        let plain = "![b](matplotlib%E8%AE%B2%E4%B9%89/images/fig1_charts.png)\n";
+        let mut d = parse_file(plain, "t", None);
+        resolve_present(&mut d.blocks, &root);
+        if let BlockKind::Image { width, .. } = &mut d.blocks[0].kind { *width = Some(480.) }
+        let out = write_file_with(&d, "", &Options { original: Some(plain), dir: Some(&root), library_dir: Some(&root), ..Default::default() }).text;
+        assert_eq!(out, "<img src=\"matplotlib讲义/images/fig1_charts.png\" alt=\"b\" width=\"480\">\n");
+        let _ = crate::vfs::remove_dir_all(&root);
     }
 
     #[test]

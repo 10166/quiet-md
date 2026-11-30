@@ -1130,7 +1130,7 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
             i += n;
             continue;
         }
-        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| (md_inline(a).text, s.to_string(), None)).or_else(|| html_image_line(body)) {
+        if off.file && let Some((alt, src, width)) = image_line(body).map(|(a, s)| { let (a, w) = alt_width(a); (md_inline(a).text, s.to_string(), w) }).or_else(|| html_image_line(body)) {
             let caption = (off.alt && !alt.is_empty()).then_some(alt);
             let mut b = Block::new(
                 BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption, crop: None },
@@ -1156,6 +1156,15 @@ fn image_line(s: &str) -> Option<(&str, &str)> {
     let src = inner.split_once([' ', '\t']).map_or(inner, |(a, _)| a);
     let src = src.trim_start_matches('<').trim_end_matches('>');
     (!src.is_empty() && !inner.contains(')')).then_some((alt, src))
+}
+
+/// Obsidian's `![alt|300](…)` / `![alt|300x200](…)`: the alt without its size, and the width.
+pub fn alt_width(alt: &str) -> (&str, Option<f32>) {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Some((a, size)) = alt.rsplit_once('|') else { return (alt, None) };
+    let (w, h) = size.split_once('x').map_or((size, None), |(w, h)| (w, Some(h)));
+    if !digits(w) || h.is_some_and(|h| !digits(h)) { return (alt, None) }
+    (a.trim_end(), w.parse::<f32>().ok().filter(|w| *w > 0.))
 }
 
 /// `<img src="…" alt="…" width="…">` filling the whole line, as GitHub

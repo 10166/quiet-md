@@ -848,7 +848,8 @@ fn save_json<T: Serialize>(path: &std::path::Path, v: &T) -> Result<()> {
 pub fn image_path(src: &str) -> Option<PathBuf> { image_path_in(&Store::active_dir(), src) }
 
 pub fn image_path_in(root: &Path, src: &str) -> Option<PathBuf> {
-    let p = PathBuf::from(src.strip_prefix("file://").unwrap_or(src));
+    // `file://` decoded, without the `?lastModify=…` Obsidian adds (`markdown::file_url`).
+    let p = crate::markdown::file_url(src).unwrap_or_else(|| PathBuf::from(src));
     if p.fs_is_absolute() {
         return Some(moved_asset(root, &p).unwrap_or(p));
     }
@@ -888,7 +889,8 @@ pub fn export_path(src: &str) -> Option<PathBuf> {
 
 pub fn export_path_in(root: &std::path::Path, src: &str) -> Option<PathBuf> {
     let root = root.fs_canonicalize().ok()?;
-    let raw = std::path::Path::new(src.strip_prefix("file://").unwrap_or(src));
+    let url = crate::markdown::file_url(src);
+    let raw = url.as_deref().unwrap_or(std::path::Path::new(src));
     let path = if raw.fs_is_absolute() { moved_asset(&root, raw).unwrap_or_else(|| raw.to_path_buf()) } else { root.join(raw) }.fs_canonicalize().ok()?;
     (path.starts_with(root) && path.fs_is_file()).then_some(path)
 }
@@ -4460,6 +4462,21 @@ mod tests {
         let ids: Vec<String> = s.list().into_iter().filter(|e| e.meta.kind == DocKind::Board).map(|e| e.id).collect();
         assert_eq!(ids, vec![id.clone()]);
         assert_eq!(crate::whiteboard::write_file(&s.load(&id).unwrap()), crate::vfs::read_to_string(lib.0.join("流程.excalidraw")).unwrap());
+    }
+
+    /// A picture an Obsidian note links as `file://…?lastModify=…` is drawn from (and exported
+    /// from) the file itself: decoded, the query off.
+    #[test]
+    fn file_urls_with_a_query_reach_the_picture() {
+        let lib = Lib::new("file-query");
+        let s = lib.open();
+        let pic = lib.0.join("讲 义/fig.png");
+        crate::vfs::create_dir_all(pic.parent().unwrap()).unwrap();
+        crate::vfs::write(&pic, b"png").unwrap();
+        let url = format!("file://{}{}?lastModify=1795682442", if cfg!(windows) { "/" } else { "" }, pic.to_string_lossy().replace('\\', "/").replace("讲 义", "%E8%AE%B2%20%E4%B9%89"));
+        assert_eq!(image_path_in(&lib.0, &url), Some(pic.clone()));
+        assert_eq!(export_path_in(&lib.0, &url), pic.fs_canonicalize().ok());
+        drop(s);
     }
 
     #[test]

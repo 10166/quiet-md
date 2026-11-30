@@ -2380,12 +2380,10 @@ pub(crate) fn local_image_path(line: &str) -> Option<PathBuf> {
 /// path: `/…`, Windows' `C:\…`, `C:/…` or `\\server\…`, or a `file://` URL
 /// (`file:///C:/…` on Windows). None for a URL, `data:` or a relative path.
 pub(crate) fn local_file(src: &str) -> Option<PathBuf> {
-    let decoded = src.strip_prefix("file://").map(crate::markdown::percent_decode);
-    let s = decoded.as_deref().unwrap_or(src);
-    #[cfg(windows)]
-    let s = if decoded.is_some() && s.starts_with('/') && s.as_bytes().get(2) == Some(&b':') { &s[1..] } else { s };
-    let p = Path::new(s);
-    (p.fs_is_absolute() && (decoded.is_some() || !src.contains("://"))).then(|| p.to_path_buf())
+    // `file://…?lastModify=…` (Obsidian, Typora): the file without the query.
+    if let Some(p) = crate::markdown::file_url(src) { return p.fs_is_absolute().then_some(p) }
+    let p = Path::new(src);
+    (p.fs_is_absolute() && !src.contains("://")).then(|| p.to_path_buf())
 }
 
 pub(super) fn is_local_image_file(p: &Path) -> bool {
@@ -2588,6 +2586,15 @@ mod tests {
         for no in ["https://e.com/a.png", "data:image/png;base64,AAAA", "pics/a.png", "./a.png", "..\\a.png"] { assert_eq!(local_file(no), None, "{no}"); }
         #[cfg(unix)]
         assert_eq!(local_file("file:///tmp/a%20b.png"), Some(std::path::PathBuf::from("/tmp/a b.png")));
+        // Obsidian's `?lastModify=…`: off when only the name without it is a file.
+        let dir = std::env::temp_dir().join(format!("quiet-query-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pic = dir.join("fig 1.png");
+        std::fs::write(&pic, b"png").unwrap();
+        let url = format!("file://{}{}", if cfg!(windows) { "/" } else { "" }, pic.to_string_lossy().replace('\\', "/").replace(' ', "%20"));
+        assert_eq!(local_file(&format!("{url}?lastModify=1795682442")).map(|p| p.to_string_lossy().replace('\\', "/")), Some(pic.to_string_lossy().replace('\\', "/")));
+        assert_eq!(local_file(&format!("{url}#x")).map(|p| p.to_string_lossy().replace('\\', "/")), Some(pic.to_string_lossy().replace('\\', "/")));
+        std::fs::remove_dir_all(dir).unwrap();
         #[cfg(windows)]
         for (src, want) in [(r"C:\Users\a\pic.png", r"C:\Users\a\pic.png"), ("C:/Users/a/pic.png", "C:/Users/a/pic.png"), (r"\\server\share\pic.png", r"\\server\share\pic.png"), ("file:///C:/Users/a%20b/pic.png", "C:/Users/a b/pic.png")] {
             assert_eq!(local_file(src), Some(std::path::PathBuf::from(want)), "{src}");
