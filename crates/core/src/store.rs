@@ -81,6 +81,11 @@ pub struct Meta {
     /// while empty, as one made here is, and as the Finder shows it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kept: bool,
+    /// A Markdown file's table column widths, which its pipe tables cannot hold: one list per
+    /// table in reading order, empty for one at the widths the file gives it
+    /// (`markdown::table_widths`); a table whose columns changed since gets its own back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub table_widths: Vec<Vec<f32>>,
     /// A Markdown file, edited as Markdown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub markdown: bool,
@@ -159,7 +164,7 @@ impl Default for Meta {
             folder: None, top_order: None, created: 0, modified: 0, pinned: false, pin_order: None, pinned_at: 0, opened: 0,
             width: PageWidth::default(), catalogue_closed: true,
             parent: None, order: 0, starred: 0, reading: false,
-            info: InfoRow::default(), refs_hidden: false, kept: false,
+            info: InfoRow::default(), refs_hidden: false, kept: false, table_widths: vec![],
             markdown: false, path: None, name: None, rel: String::new(), kind: DocKind::Doc,
         }
     }
@@ -628,6 +633,8 @@ struct Attached {
     refs_hidden: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     kept: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    table_widths: Vec<Vec<f32>>,
 }
 
 type DiskIndex = BTreeMap<String, Attached>;
@@ -635,13 +642,13 @@ type DiskIndex = BTreeMap<String, Attached>;
 impl Attached {
     fn of(id: &str, m: &Meta) -> Self {
         Attached { id: id.to_string(), created: m.created, modified: m.modified, pinned: m.pinned, starred: 0, pin_order: m.pin_order.clone(), pinned_at: m.pinned_at, order: m.order, top_order: m.top_order,
-            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept }
+            width: m.width, catalogue_closed: m.catalogue_closed, reading: m.reading, info: m.info, refs_hidden: m.refs_hidden, kept: m.kept, table_widths: m.table_widths.clone() }
     }
     /// `starred` is read (`take_star`), and `of` writes it no more: saving drops it from the disk.
     fn meta(&self) -> Meta {
         Meta { created: self.created, modified: self.modified, pinned: self.pinned || self.starred > 0, pin_order: self.pin_order.clone(),
             pinned_at: if self.pinned_at > 0 || self.pinned { self.pinned_at } else { self.starred }, order: self.order, top_order: self.top_order,
-            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, ..Default::default() }
+            width: self.width, catalogue_closed: self.catalogue_closed, reading: self.reading, info: self.info, refs_hidden: self.refs_hidden, kept: self.kept, table_widths: self.table_widths.clone(), ..Default::default() }
     }
 }
 
@@ -2063,6 +2070,8 @@ impl Store {
             return Ok(doc);
         }
         let mut doc = crate::markdown::parse_file(text, &self.markdown_title(id), self.base(id).as_deref());
+        // Column widths set here, which the file cannot hold.
+        if let Some(w) = self.index.get(id).map(|m| &m.table_widths).filter(|w| !w.is_empty()) { crate::markdown::apply_table_widths(&mut doc.blocks, w); }
         // A library file's `![](pics/a.png)` is beside it, as anywhere else.
         if self.base(id).is_none() && let Some(dir) = self.path(id).parent() { crate::markdown::resolve_present(&mut doc.blocks, dir); }
         // Obsidian's `![[picture.png]]` shows as the picture; the file keeps saying `![[…]]`.
@@ -3219,8 +3228,11 @@ impl Store {
             else if let Err(e) = self.follow_title(id, &title, renamed) { self.warnings.push(format!("未能按标题重命名文件：{e}")); }
         }
         let t = now();
+        let widths = self.is_markdown(id).then(|| crate::markdown::table_widths(&doc.blocks));
         let m = self.index.get_mut(id).ok_or_else(|| anyhow::anyhow!("文档不存在"))?;
         m.modified = t;
+        // A column resized in a Markdown file leaves its text as it was: the widths go here.
+        if let Some(w) = widths { m.table_widths = w; }
         let m = m.clone();
         self.save_index()?;
         // What `list` read of it is stale (a link added, for `relocate`); it reads it again anyway.
@@ -4462,6 +4474,57 @@ mod tests {
         let ids: Vec<String> = s.list().into_iter().filter(|e| e.meta.kind == DocKind::Board).map(|e| e.id).collect();
         assert_eq!(ids, vec![id.clone()]);
         assert_eq!(crate::whiteboard::write_file(&s.load(&id).unwrap()), crate::vfs::read_to_string(lib.0.join("流程.excalidraw")).unwrap());
+    }
+
+    /// A column resized in a library Markdown file is there after reopening (the store
+    /// opened again, as on the next launch), while the file keeps its bytes; a table whose
+    /// columns changed in another editor starts from its text again.
+    #[test]
+    fn markdown_table_widths_survive_reopening() {
+        let lib = Lib::new("md-widths");
+        let text = "# 表\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n> | x | y | z |\n> | - | - | - |\n> | 1 | 2 | 3 |\n";
+        let s = lib.open();
+        crate::vfs::write(lib.0.join("Tables.md"), text).unwrap();
+        drop(s);
+        let mut s = lib.open();
+        let id = s.list().into_iter().find(|e| e.title == "Tables").unwrap().id;
+        let widths = |d: &Document| { let mut out = vec![]; fn walk(b: &[crate::model::Block], out: &mut Vec<Vec<f32>>) { for b in b { if let crate::model::BlockKind::Table(t) = &b.kind { out.push(t.col_widths.clone()); } walk(&b.children, out); } } walk(&d.blocks, &mut out); out };
+        let mut d = s.load_for_edit(&id, false).unwrap();
+        let own = widths(&d);
+        // Untouched: nothing kept.
+        s.save(&id, &d).unwrap();
+        assert!(s.list().into_iter().find(|e| e.id == id).unwrap().meta.table_widths.is_empty());
+        let crate::model::BlockKind::Table(t) = &mut d.blocks.iter_mut().find(|b| matches!(b.kind, crate::model::BlockKind::Quote)).unwrap().children[0].kind else { panic!() };
+        t.col_widths = vec![300., 90., 140.];
+        s.save(&id, &d).unwrap();
+        assert_eq!(crate::vfs::read_to_string(lib.0.join("Tables.md")).unwrap(), text, "the file is as it was");
+        drop(s);
+        let s = lib.open();
+        let d = s.load_for_edit(&id, false).unwrap();
+        assert_eq!(widths(&d), vec![own[0].clone(), vec![300., 90., 140.]]);
+        // Another editor adds a column: that table's widths are its text's again.
+        drop(s);
+        crate::vfs::write(lib.0.join("Tables.md"), text.replace("| x | y | z |\n> | - | - | - |\n> | 1 | 2 | 3 |", "| x | y | z | w |\n> | - | - | - | - |\n> | 1 | 2 | 3 | 4 |")).unwrap();
+        let s = lib.open();
+        let d = s.load_for_edit(&id, false).unwrap();
+        assert_eq!(widths(&d)[1].len(), 4);
+        assert_ne!(widths(&d)[1][0], 300.);
+    }
+
+    /// The same in a DocxXML page (job md-compat 4: not a second bug): its `<colgroup>` holds them.
+    #[test]
+    fn docxml_table_widths_survive_reopening() {
+        let lib = Lib::new("xml-widths");
+        let mut s = lib.open();
+        let mut d = docxml::parse("<title>T</title>\n<table><colgroup><col width=\"100\"/><col width=\"100\"/></colgroup><tbody><tr><td><p>a</p></td><td><p>b</p></td></tr></tbody></table>\n").unwrap();
+        let id = s.create_from(&d).unwrap();
+        let crate::model::BlockKind::Table(t) = &mut d.blocks[0].kind else { panic!() };
+        t.col_widths = vec![260., 80.];
+        s.save(&id, &d).unwrap();
+        drop(s);
+        let s = lib.open();
+        let crate::model::BlockKind::Table(t) = &s.load_for_edit(&id, false).unwrap().blocks[0].kind else { panic!() };
+        assert_eq!(t.col_widths, vec![260., 80.]);
     }
 
     /// A picture an Obsidian note links as `file://…?lastModify=…` is drawn from (and exported

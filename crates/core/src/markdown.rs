@@ -361,6 +361,42 @@ impl Writer<'_> {
     }
 }
 
+/// The column widths of the tables in `blocks` (reading order, nested ones too) for a
+/// Markdown file's Meta: an empty list for a table at the widths its text gives it
+/// (`paste::pipe_table_widths`), none at all when every table is.
+pub fn table_widths(blocks: &[Block]) -> Vec<Vec<f32>> {
+    fn walk(blocks: &[Block], out: &mut Vec<Vec<f32>>) {
+        for b in blocks {
+            if let BlockKind::Table(t) = &b.kind {
+                let own = crate::paste::pipe_table_widths(&t.rows, t.col_widths.len());
+                out.push(if t.col_widths == own { vec![] } else { t.col_widths.clone() });
+            }
+            walk(&b.children, out);
+        }
+    }
+    let mut out = vec![];
+    walk(blocks, &mut out);
+    if out.iter().all(Vec::is_empty) { out.clear(); }
+    out
+}
+
+/// `table_widths` given back to the tables of `blocks`, in the same order: each only to a table
+/// with as many columns (one added or removed in another editor starts from its text again).
+pub fn apply_table_widths(blocks: &mut [Block], widths: &[Vec<f32>]) {
+    fn walk(blocks: &mut [Block], widths: &[Vec<f32>], n: &mut usize) {
+        for b in blocks {
+            if let BlockKind::Table(t) = &mut b.kind {
+                if let Some(w) = widths.get(*n).filter(|w| !w.is_empty() && w.len() == t.col_widths.len() && w.iter().all(|x| x.is_finite() && *x > 0.)) {
+                    t.col_widths = w.iter().map(|x| x.max(Table::MIN_WIDTH)).collect();
+                }
+                *n += 1;
+            }
+            walk(&mut b.children, widths, n);
+        }
+    }
+    walk(blocks, widths, &mut 0);
+}
+
 /// A link target that survives the parser: spaces and parentheses escaped.
 /// `b` (or a block in it) is a picture whose relative source is not beside the
 /// file (`resolve_present` left it) but is the library's own.
