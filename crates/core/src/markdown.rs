@@ -185,6 +185,24 @@ impl Writer<'_> {
                 format!("{fence}{lang}\n{}\n{fence}", b.text.text)
             }
             BlockKind::Quote => indent(&self.blocks(&b.children), "> "),
+            // Read from `> [!tip]+ 标题`: written so again, a bold first paragraph its title.
+            BlockKind::Callout { md: Some(ty), .. } => {
+                let (title, body) = match b.children.split_first() {
+                    Some((t, rest)) if callout_title(t) => {
+                        let mut t = t.text.clone();
+                        let n = t.len();
+                        t.update_marks(0..n, |m| m.bold = false);
+                        (format!(" {}", inline(&t, &mut |k| self.object_link(k))), rest)
+                    }
+                    _ => (String::new(), &b.children[..]),
+                };
+                // A body of one empty paragraph is no body (`> [!tip]` alone).
+                let body = if matches!(body, [only] if only.kind == BlockKind::Text && only.text.is_empty() && only.children.is_empty()) { String::new() } else { self.blocks(body) };
+                // `md` is the type and its folding sign: `[!tip]+`.
+                let (ty, fold) = match ty.strip_suffix(['+', '-']) { Some(t) => (t, &ty[t.len()..]), None => (ty.as_str(), "") };
+                let head = format!("[!{ty}]{fold}{title}");
+                indent(&if body.is_empty() { head } else { format!("{head}\n{body}") }, "> ")
+            }
             BlockKind::Callout { emoji, .. } => {
                 let body = self.blocks(&b.children);
                 indent(&format!("{emoji} {body}"), "> ")
@@ -367,6 +385,11 @@ pub fn resolve_present(blocks: &mut [Block], dir: &Path) {
         let path = found_source(src, |s| crate::paths::lexical(&dir.join(percent_decode(s))));
         if path.fs_is_file() || crate::vfs::lazy(&path) { *src = path.to_string_lossy().into_owned(); }
     }
+}
+
+/// A callout's first paragraph that is its `[!type] title`: a line all in bold.
+fn callout_title(b: &Block) -> bool {
+    b.kind == BlockKind::Text && b.children.is_empty() && !b.text.text.trim().is_empty() && !b.text.text.contains('\n') && b.text.spans().all(|(_, m)| m.bold && m.inline.is_none())
 }
 
 /// `text` sizes a picture Obsidian's way somewhere (`![alt|300](…)`).
@@ -1191,6 +1214,33 @@ mod tests {
         let out = write_file_with(&d, "", &Options { original: Some(plain), dir: Some(&root), library_dir: Some(&root), ..Default::default() }).text;
         assert_eq!(out, "<img src=\"matplotlib讲义/images/fig1_charts.png\" alt=\"b\" width=\"480\">\n");
         let _ = crate::vfs::remove_dir_all(&root);
+    }
+
+    /// Obsidian / GitHub callouts in a library file are 高亮块 with their colour and icon,
+    /// and are written back as written: type (an unknown one too), title, `+` / `-`.
+    #[test]
+    fn callouts_in_a_markdown_file_round_trip() {
+        let src = "> [!tip] 小技巧 *斜*\n> 正文第一行\n> - 列表\n\n> [!NOTE]- 折叠的\n> 内容\n\n> [!custom-type]\n> 未知类型\n\n> [!warning]+\n\n> 普通引用\n";
+        let doc = parse_file(src, "t", None);
+        let kinds: Vec<(Option<&str>, &str, Option<&str>)> = doc.blocks.iter().map(|b| match &b.kind {
+            BlockKind::Callout { md, emoji, border, .. } => (md.as_deref(), emoji.as_str(), border.as_ref().map(|c| c.0.as_str())),
+            _ => (None, "quote", None),
+        }).collect();
+        assert_eq!(kinds, [(Some("tip"), "💡", Some("green")), (Some("NOTE-"), "ℹ️", Some("blue")), (Some("custom-type"), "💡", Some("orange")), (Some("warning+"), "⚠️", Some("yellow")), (None, "quote", None)]);
+        let tip = &doc.blocks[0].children;
+        assert_eq!(tip[0].text.text, "小技巧 斜");
+        assert!(tip[0].text.spans().all(|(_, m)| m.bold));
+        assert_eq!((tip[1].text.text.as_str(), &tip[2].kind), ("正文第一行", &BlockKind::Bullet));
+        // Untouched: byte for byte.
+        assert_eq!(preserved(src, |_| {}), src);
+        // Edited: that callout is written again with its type and title, the rest as it was.
+        let out = preserved(src, |d| d.blocks[0].children[1].text = RichText::plain("改过"));
+        assert_eq!(out, src.replace("> 正文第一行\n> - 列表", "> 改过\n>\n> - 列表"));
+        let out = preserved(src, |d| { d.blocks[1].children[1].text = RichText::plain("新"); d.blocks[2].children.push(Block::text("加")); d.blocks[3].children[0].text = RichText::plain("x"); });
+        assert_eq!(out, "> [!tip] 小技巧 *斜*\n> 正文第一行\n> - 列表\n\n> [!NOTE]- 折叠的\n> 新\n\n> [!custom-type]\n> 未知类型\n>\n> 加\n\n> [!warning]+\n> x\n\n> 普通引用\n");
+        // The same through DocxXML (a copy, a conversion).
+        let back = crate::docxml::parse(&crate::docxml::serialize(&doc)).unwrap();
+        assert_eq!(write_file(&back, "", None), write_file(&doc, "", None));
     }
 
     #[test]

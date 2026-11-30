@@ -747,6 +747,9 @@ pub enum BlockKind {
         bg: Option<ColorName>,
         border: Option<ColorName>,
         text_color: Option<ColorName>,
+        /// Read from Markdown's `> [!tip]+ 标题`: the type as written and its folding sign
+        /// (`tip+`), written back so; DocxXML `md-type`. The title is the first paragraph, bold.
+        md: Option<String>,
     },
     Divider,
     Image {

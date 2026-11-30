@@ -184,7 +184,7 @@ impl Writer<'_> {
                 self.blocks(&b.children, depth, out);
                 out.push_str("</div>");
             }
-            BlockKind::Callout { emoji, bg, border, text_color } => {
+            BlockKind::Callout { emoji, bg, border, text_color, .. } => {
                 let fill = bg.as_ref().and_then(|c| theme::callout_bg(&c.0)).unwrap_or(theme::c(theme::craft::O50));
                 let line = border.as_ref().and_then(|c| theme::callout_border(&c.0)).unwrap_or(theme::c(theme::craft::O200));
                 let color = text_color.as_ref().and_then(|c| theme::text_color(&c.0)).map(|c| format!("color:{};", css(c))).unwrap_or_default();

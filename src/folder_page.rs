@@ -293,7 +293,7 @@ fn thumb_block_in(b: &crate::model::Block, depth: usize, inherited: Hsla, quote:
         BlockKind::Column { .. } => node = node.flex_1(),
         BlockKind::Quote => node = node.relative().py(px(bs::QUOTE_PAD * s)).pl(px(bs::QUOTE_INSET * s))
             .child(div().absolute().left_0().top_0().bottom_0().w(px(bs::QUOTE_BAR * s)).rounded_full().bg(color)),
-        BlockKind::Callout { emoji, bg, border, text_color } => {
+        BlockKind::Callout { emoji, bg, border, text_color, .. } => {
             let tc = text_color.as_ref().and_then(|c| theme::text_color(&c.0)).map(bs::display_ink).unwrap_or(color);
             let mut body = div().flex_1().min_w_0().flex().flex_col();
             if depth < 8 { for (i, child) in b.children.iter().enumerate() {

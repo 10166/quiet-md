@@ -289,6 +289,7 @@ fn parse_block(e: &Element, out: &mut Vec<Block>) {
                 bg: e.attr("background-color").map(|s| ColorName(s.into())),
                 border: e.attr("border-color").map(|s| ColorName(s.into())),
                 text_color: e.attr("text-color").map(|s| ColorName(s.into())),
+                md: e.attr("md-type").filter(|t| !t.is_empty()).map(str::to_string),
             },
             RichText::default(),
         )
@@ -883,7 +884,7 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             indent(s, depth);
             s.push_str("</blockquote>\n");
         }
-        BlockKind::Callout { emoji, bg, border, text_color } => {
+        BlockKind::Callout { emoji, bg, border, text_color, md } => {
             s.push_str(&format!("<callout emoji=\"{}\"", esc_attr(emoji)));
             if let Some(c) = bg {
                 s.push_str(&format!(" background-color=\"{}\"", esc_attr(&c.0)));
@@ -893,6 +894,9 @@ fn write_block(b: &Block, s: &mut String, depth: usize) {
             }
             if let Some(c) = text_color {
                 s.push_str(&format!(" text-color=\"{}\"", esc_attr(&c.0)));
+            }
+            if let Some(t) = md {
+                s.push_str(&format!(" md-type=\"{}\"", esc_attr(t)));
             }
             s.push_str(">\n");
             write_blocks(&b.children, s, depth + 1);

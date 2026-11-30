@@ -673,7 +673,7 @@ impl Conv<'_> {
             body.insert(0, Block::new(BlockKind::Text, t));
         }
         if body.is_empty() { body.push(Block::text("")); }
-        let kind = BlockKind::Callout { emoji: icon, bg: Some(ColorName(format!("light-{hue}"))), border: Some(ColorName(hue.into())), text_color: None };
+        let kind = BlockKind::Callout { emoji: icon, bg: Some(ColorName(format!("light-{hue}"))), border: Some(ColorName(hue.into())), text_color: None, md: None };
         out.push(Block::new(kind, RichText::default()).with_children(body));
     }
 

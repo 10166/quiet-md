@@ -69,6 +69,10 @@
   <p>提示</p>
   <checkbox done="false">里的待办</checkbox>
 </callout>
+<callout emoji="💡" background-color="light-green" border-color="green" md-type="tip+">
+  <p><b>Markdown 高亮块的标题</b></p>
+  <p>来自 &gt; [!tip]+</p>
+</callout>
 <grid>
   <column width-ratio="0.3">
     <p>左</p>

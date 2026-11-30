@@ -330,6 +330,7 @@ pub fn callout(emoji: Option<&str>) -> BlockKind {
         bg: Some(crate::model::ColorName("light-orange".into())),
         border: Some(crate::model::ColorName("orange".into())),
         text_color: None,
+        md: None,
     }
 }
 

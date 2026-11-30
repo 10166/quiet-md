@@ -1328,7 +1328,7 @@ impl Editor {
     ) {
         self.core.checkpoint(core::EditKind::Other);
         if let Some(b) = self.core.block_mut(block)
-            && let BlockKind::Callout { emoji, bg, border, text_color } = &mut b.kind
+            && let BlockKind::Callout { emoji, bg, border, text_color, .. } = &mut b.kind
         {
             let old = emoji.clone();
             f(bg, border, text_color, emoji);
