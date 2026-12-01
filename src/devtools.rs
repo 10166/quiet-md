@@ -67,6 +67,11 @@ static DRAG_AT: Mutex<(f32, f32)> = Mutex::new((0., 0.));
 static ORIGIN: Mutex<(f32, f32)> = Mutex::new((0., 0.));
 /// Modifier keys held for the mouse steps that follow (`mods shift cmd` / `mods none`), as NSEvent flags.
 static MODS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// `mods` as GPUI's modifiers, for the steps dispatched as GPUI events (`wheel`, `pinch`).
+fn held() -> Modifiers {
+    let m = MODS.load(std::sync::atomic::Ordering::Relaxed);
+    Modifiers { shift: m & 1 << 17 != 0, control: m & 1 << 18 != 0, alt: m & 1 << 19 != 0, platform: m & 1 << 20 != 0, function: false }
+}
 
 /// The scripted answer to the next open / save dialog, if any.
 /// Files a script is dragging over the window (`filedrag`), as the Finder would.
@@ -1156,6 +1161,7 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
                     // An optional fourth number is a sideways component, as a
                     // trackpad swipe carries; positive reveals content on the right.
                     delta: ScrollDelta::Pixels(point(px(-n.get(3).copied().unwrap_or(0.)), px(-n[2]))),
+                    modifiers: held(),
                     ..Default::default()
                 };
                 window.dispatch_event(PlatformInput::Scroll(event), cx);
@@ -1164,7 +1170,7 @@ fn run(cmd: &str, rest: &str, window: &mut Window, cx: &mut App) {
         "pinch" => {
             let n = nums(rest);
             if n.len() >= 3 {
-                let event = PinchEvent { position: point(px(n[0]), px(n[1])), delta: n[2], ..Default::default() };
+                let event = PinchEvent { position: point(px(n[0]), px(n[1])), delta: n[2], modifiers: held(), ..Default::default() };
                 window.dispatch_event(PlatformInput::Pinch(event), cx);
             }
         }
