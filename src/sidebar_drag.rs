@@ -512,7 +512,11 @@ impl Workspace {
         });
         let sb = self.list_scroll.bounds();
         let pad = f32::from(sb.size.height).max(200.);
-        let vis_bottom = visible.map_or(f32::MAX, |b| f32::from(sb.bottom() - b.top()) + pad);
+        // No frame laid out yet (a new window, or one opened on a folder of 15,000 pages): the list
+        // starts at or below the window's top, so nothing past the window's height, plus what is
+        // scrolled away, can show. Building every row instead left GPUI's element arena hundreds of MB large.
+        let unmeasured = f32::from(window.viewport_size().height - self.list_scroll.offset().y) + pad;
+        let vis_bottom = visible.map_or(unmeasured, |b| f32::from(sb.bottom() - b.top()) + pad);
         let vis_top = visible.map_or(f32::MIN, |b| f32::from(sb.top() - b.top()) - pad);
         // ---- Step every spring; nothing below this block mutates.
         let fd = &mut self.folder_drag;
