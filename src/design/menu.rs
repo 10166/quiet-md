@@ -250,7 +250,8 @@ impl Element for MenuScope {
 // submenu, the point it left by (5 back towards the row) and the submenu's four corners make a
 // polygon. While the pointer moves inside it, heading towards the submenu's side, the rows it
 // crosses neither light nor take over: the submenu stays. Leaving the polygon, turning back, or
-// `GRACE_MS` after it left the row, the row it is on has its way. A click or a key ends it at once,
+// `GRACE_MS` after it last moved towards the submenu, the row it is on has its way (Radix counts
+// from leaving the row, which a slower hand on its way to a big submenu, the 表格 grid, outlasts). A click or a key ends it at once,
 // so the keyboard never waits. The rows' handlers that open or shut a submenu go through
 // `sub_hover` / `sub_move`; the submenu marks where it is with `Popover::submenu` (or
 // `submenu_area`); `MenuItem`'s `submenu` and `open` mark its row.
@@ -328,20 +329,16 @@ fn watch_grace(row: Bounds<Pixels>, window: &mut Window) {
         let heading = |right: bool| DIR_RIGHT.with(|d| d.get()) == Some(right);
         let held = GRACE.with(|g| g.borrow().as_ref().map(|g| in_polygon(p, &g.area) && heading(g.right)));
         match held {
-            Some(true) => {}
+            // still on its way: the clock starts again while it moves towards the submenu
+            Some(true) => if last.is_some_and(|l| l.x != p.x) { GRACE.with(|g| if let Some(g) = g.borrow_mut().as_mut() { g.turn = grace_clock(window, cx) }) },
             Some(false) => end_grace(true, window, cx),
             // just off the row: a grace while it heads for the submenu
             None if last.is_some_and(|l| row.contains(&l)) => {
                 let right = sub.center().x > row.center().x;
                 let area = grace_area(p, sub, right);
                 if !(in_polygon(p, &area) && heading(right)) { return }
-                let turn = GEN.with(|g| { g.set(g.get() + 1); g.get() });
+                let turn = grace_clock(window, cx);
                 GRACE.with(|g| *g.borrow_mut() = Some(Grace { area, right, turn, pending: None }));
-                let w = window.window_handle();
-                cx.spawn(async move |cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(GRACE_MS)).await;
-                    let _ = w.update(cx, |_, window, cx| if GRACE.with(|g| g.borrow().as_ref().is_some_and(|g| g.turn == turn)) { end_grace(true, window, cx) });
-                }).detach();
             }
             None => {}
         }
@@ -349,6 +346,18 @@ fn watch_grace(row: Bounds<Pixels>, window: &mut Window) {
     // a click or a key: no waiting
     window.on_mouse_event(|_: &MouseDownEvent, phase, _, _| if phase == DispatchPhase::Capture { GRACE.with(|g| g.borrow_mut().take()); });
     window.on_key_event(|_: &KeyDownEvent, phase, _, _| if phase == DispatchPhase::Capture { GRACE.with(|g| g.borrow_mut().take()); });
+}
+
+/// A new turn of the grace's clock: unless the pointer moves on towards the submenu (a newer turn),
+/// the grace ends `GRACE_MS` from now.
+fn grace_clock(window: &mut Window, cx: &mut App) -> u64 {
+    let turn = GEN.with(|g| { g.set(g.get() + 1); g.get() });
+    let w = window.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(GRACE_MS)).await;
+        let _ = w.update(cx, |_, window, cx| if GRACE.with(|g| g.borrow().as_ref().is_some_and(|g| g.turn == turn)) { end_grace(true, window, cx) });
+    }).detach();
+    turn
 }
 
 /// Keeps `f` for when the grace ends if the pointer is on its way to a submenu; false if it isn't.
