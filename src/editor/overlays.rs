@@ -465,9 +465,10 @@ impl Editor {
         };
         // In the "+" panel 表格 and 分栏 open a size picker instead of inserting.
         let add_panel = self.slash.is_none();
-        // 按钮 opens its type menu in both.
+        // In the "/" menu → asks for it (`Slash::pick`); 按钮 opens its type menu in both.
+        let picking = add_panel || self.slash.as_ref().is_some_and(|s| s.pick);
         let has_picker = |k: menus::SlashKind| {
-            k == menus::SlashKind::Button || add_panel && matches!(k, menus::SlashKind::Table | menus::SlashKind::Grid)
+            k == menus::SlashKind::Button || picking && matches!(k, menus::SlashKind::Table | menus::SlashKind::Grid)
         };
         let mut picker_at: Option<(menus::SlashKind, f32)> = None;
         let run = |kind: menus::SlashKind| {

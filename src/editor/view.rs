@@ -69,6 +69,9 @@ pub struct Slash {
     pub trigger: usize,
     pub start: usize,
     pub selected: usize,
+    /// → on 表格 or 分栏 opened its size picker (the "+" panel shows it on hover; here Enter
+    /// inserts the default and → asks for a size).
+    pub pick: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -871,7 +874,7 @@ impl Editor {
         let text = &self.core.text_of(h.block).unwrap().text;
         let before = &text[..trigger];
         if before.is_empty() || before.ends_with(char::is_whitespace) {
-            self.slash = Some(Slash { block: h.block, trigger, start: h.offset, selected: 0 });
+            self.slash = Some(Slash { block: h.block, trigger, start: h.offset, selected: 0, pick: false });
             self.slash_scroll.set_offset(Point::default());
         }
     }
@@ -893,6 +896,11 @@ impl Editor {
         if self.slash.is_none() && !add {
             return false;
         }
+        // While the input method composes, its keys are its own (Enter commits the letters); the
+        // menu keeps the match for the Enter after.
+        if self.marked.is_some() && self.slash.is_some() {
+            return false;
+        }
         let grid = self.slash_grid();
         let results = self.slash_results();
         let n = results.len();
@@ -904,6 +912,7 @@ impl Editor {
         let set = |e: &mut Editor, v: usize| {
             if let Some(s) = &mut e.slash {
                 s.selected = v;
+                s.pick = false;
             } else if let Some(Menu::Add { selected, .. }) = &mut e.menu {
                 *selected = v;
             }
@@ -933,6 +942,15 @@ impl Editor {
         // items in order, ↑ / ↓ move a whole row inside the grid (issue #4).
         let cells = if grid { results.iter().take_while(|i| menus::SLASH_ITEMS[**i].group == 0).count() } else { 0 };
         let (prev, next) = (if cur >= n { n.saturating_sub(1) } else { (cur + n - 1) % n.max(1) }, if cur >= n { 0 } else { (cur + 1) % n.max(1) });
+        // In the filtered list → on 表格 or 分栏 opens its size picker, ← shuts it.
+        let sized = results.get(cur).is_some_and(|i| matches!(menus::SLASH_ITEMS[*i].kind, menus::SlashKind::Table | menus::SlashKind::Grid));
+        if let Some(s) = self.slash.as_mut().filter(|_| !grid && !add) {
+            match key {
+                ListKey::Right if sized => { s.pick = true; cx.notify(); return true }
+                ListKey::Left if s.pick => { s.pick = false; cx.notify(); return true }
+                _ => {}
+            }
+        }
         let key = match key {
             ListKey::Left | ListKey::Right if !grid => ListKey::Close,
             k => k,
@@ -954,6 +972,12 @@ impl Editor {
                     let kind = menus::SLASH_ITEMS[*i].kind;
                     self.run_slash(kind, window, cx);
                     return true;
+                }
+                // Nothing matches: Enter is the page's again (a new line), the menu gone.
+                None if !add => {
+                    self.slash = None;
+                    cx.notify();
+                    return false;
                 }
                 None => {
                     self.slash = None;
@@ -3198,7 +3222,9 @@ impl EntityInputHandler for Editor {
             let b = from16(&t2, base + ns.end);
             self.core.sel = Selection { anchor: Pos::new(head, a), head: Pos::new(head, b) };
         }
-        self.slash = None;
+        // The "/" menu filters by what is being composed too (`table`, `biao` before the input
+        // method commits it), as by typed text; it closes only on what would close it then.
+        self.sync_slash();
         self.toolbar_hidden = true;
         self.changed(window, cx);
     }
