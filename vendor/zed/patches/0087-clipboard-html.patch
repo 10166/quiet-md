@@ -110,7 +110,7 @@ index 1dab4516b009d122a8d0490a8fdddd2548e4fc4c..fb154ef9334a83e713d9eaa17c2069cc
              data_device.set_selection(Some(&data_source), serial.as_raw());
          }
 diff --git a/crates/gpui_linux/src/linux/wayland/clipboard.rs b/crates/gpui_linux/src/linux/wayland/clipboard.rs
-index 86dc7da97b97834acc32206b4b31b143b77b4967..71e86b68d7459cac78a26c1a98ea04cb22af8a93 100644
+index 86dc7da97b97834acc32206b4b31b143b77b4967..15a6ffca730e7f20b66b366b926fd4fc08886b6b 100644
 --- a/crates/gpui_linux/src/linux/wayland/clipboard.rs
 +++ b/crates/gpui_linux/src/linux/wayland/clipboard.rs
 @@ -11,11 +11,13 @@ use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
@@ -149,7 +149,7 @@ index 86dc7da97b97834acc32206b4b31b143b77b4967..71e86b68d7459cac78a26c1a98ea04cb
 +    /// quiet.md: the HTML flavor of our copy, if it has one.
 +    fn html(&self) -> Option<String> {
 +        match self.contents.as_ref()?.entries() {
-+            [ClipboardEntry::String(s)] => s.html.clone(),
++            [ClipboardEntry::String(s), ..] => s.html.clone(),
 +            _ => None,
 +        }
 +    }
@@ -169,17 +169,17 @@ index 86dc7da97b97834acc32206b4b31b143b77b4967..71e86b68d7459cac78a26c1a98ea04cb
              self.send_bytes(fd, text.as_bytes().to_owned());
          }
 diff --git a/crates/gpui_linux/src/linux/x11/client.rs b/crates/gpui_linux/src/linux/x11/client.rs
-index b8492bf199853ff2f233ff668c5c83d17b8c0d10..427f88da88b8386b3c2598cf8281648b837e9960 100644
+index b8492bf199853ff2f233ff668c5c83d17b8c0d10..93523622162d4e4f737c416350a24081bea99ff1 100644
 --- a/crates/gpui_linux/src/linux/x11/client.rs
 +++ b/crates/gpui_linux/src/linux/x11/client.rs
 @@ -1842,11 +1842,19 @@ impl X11Client {
      }
  
      pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
-+        // quiet.md: the HTML flavor of a single string, if it has one.
++        // quiet.md: the HTML flavor of the leading string (a picture may follow it), if it has one.
 +        fn item_html(item: &gpui::ClipboardItem) -> Option<String> {
 +            match item.entries() {
-+                [gpui::ClipboardEntry::String(s)] => s.html.clone(),
++                [gpui::ClipboardEntry::String(s), ..] => s.html.clone(),
 +                _ => None,
 +            }
 +        }
@@ -246,7 +246,7 @@ index ef6976e8e553ade4e72cca219e374221446e3cc7..ff8445a84e2e126a9e10698efc248a90
  
      pub fn is_owner(&self, selection: ClipboardKind) -> bool {
 diff --git a/crates/gpui_macos/src/pasteboard.rs b/crates/gpui_macos/src/pasteboard.rs
-index 499f60b78716fbf61015cba43e167daec643c126..6b825d7594ec0d327571e107548bf60aba2af68a 100644
+index 499f60b78716fbf61015cba43e167daec643c126..03eea7cdd2d65df993614bd9e09f42da38bc217f 100644
 --- a/crates/gpui_macos/src/pasteboard.rs
 +++ b/crates/gpui_macos/src/pasteboard.rs
 @@ -163,7 +163,7 @@ impl Pasteboard {
@@ -258,7 +258,21 @@ index 499f60b78716fbf61015cba43e167daec643c126..6b825d7594ec0d327571e107548bf60a
      }
  
      fn data_for_type(&self, kind: &NSString) -> Option<Vec<u8>> {
-@@ -194,6 +194,7 @@ impl Pasteboard {
+@@ -182,6 +182,13 @@ impl Pasteboard {
+             [ClipboardEntry::Image(image)] => {
+                 self.write_image(image);
+             }
++            // quiet.md: a copy that is a picture: the text flavors, and the picture itself for the
++            // apps that paste only images (chat inputs, Finder).
++            [ClipboardEntry::String(string), ClipboardEntry::Image(image)] => {
++                self.write_plaintext(string);
++                let bytes = NSData::with_bytes(&image.bytes);
++                self.inner.setData_forType(Some(&bytes), UTType::from(image.format).inner());
++            }
+             [ClipboardEntry::ExternalPaths(_)] => {}
+             _ => {
+                 // Agus NB: We're currently only writing string entries to the clipboard when we have more than one.
+@@ -194,6 +201,7 @@ impl Pasteboard {
                  let mut combined = ClipboardString {
                      text: String::new(),
                      metadata: None,
@@ -266,7 +280,7 @@ index 499f60b78716fbf61015cba43e167daec643c126..6b825d7594ec0d327571e107548bf60a
                  };
  
                  for entry in item.entries {
-@@ -231,6 +232,13 @@ impl Pasteboard {
+@@ -231,6 +239,13 @@ impl Pasteboard {
                  self.inner
                      .setData_forType(Some(&metadata_bytes), &self.metadata_type);
              }

@@ -182,6 +182,13 @@ impl Pasteboard {
             [ClipboardEntry::Image(image)] => {
                 self.write_image(image);
             }
+            // quiet.md: a copy that is a picture: the text flavors, and the picture itself for the
+            // apps that paste only images (chat inputs, Finder).
+            [ClipboardEntry::String(string), ClipboardEntry::Image(image)] => {
+                self.write_plaintext(string);
+                let bytes = NSData::with_bytes(&image.bytes);
+                self.inner.setData_forType(Some(&bytes), UTType::from(image.format).inner());
+            }
             [ClipboardEntry::ExternalPaths(_)] => {}
             _ => {
                 // Agus NB: We're currently only writing string entries to the clipboard when we have more than one.

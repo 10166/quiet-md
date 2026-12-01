@@ -1842,10 +1842,10 @@ impl X11Client {
     }
 
     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
-        // quiet.md: the HTML flavor of a single string, if it has one.
+        // quiet.md: the HTML flavor of the leading string (a picture may follow it), if it has one.
         fn item_html(item: &gpui::ClipboardItem) -> Option<String> {
             match item.entries() {
-                [gpui::ClipboardEntry::String(s)] => s.html.clone(),
+                [gpui::ClipboardEntry::String(s), ..] => s.html.clone(),
                 _ => None,
             }
         }

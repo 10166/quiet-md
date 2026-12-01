@@ -56,5 +56,12 @@ pub fn copied(text: String, xml: String, blocks: &[fdl_core::model::Block]) -> g
     let html = blocks_to_html(blocks, &crate::store::Store::active_dir());
     let html = if cfg!(target_os = "windows") { cf_html(&html) } else { html_page(&html) };
     let s = gpui::ClipboardString::new(text).with_json_metadata(xml).with_html(html);
-    gpui::ClipboardItem { entries: vec![gpui::ClipboardEntry::String(s)] }
+    let mut entries = vec![gpui::ClipboardEntry::String(s)];
+    // A copy of pictures alone is also the picture itself: chat inputs (豆包, WorkBuddy) paste
+    // images, not HTML. Not with text: WeChat would send the picture and drop the text.
+    if let Some((bytes, mime)) = fdl_core::clip_html::picture_only(blocks, &crate::store::Store::active_dir()) {
+        let format = match mime { "image/png" => gpui::ImageFormat::Png, "image/jpeg" => gpui::ImageFormat::Jpeg, "image/gif" => gpui::ImageFormat::Gif, "image/webp" => gpui::ImageFormat::Webp, _ => gpui::ImageFormat::Bmp };
+        entries.push(gpui::ClipboardEntry::Image(gpui::Image::from_bytes(format, bytes)));
+    }
+    gpui::ClipboardItem { entries }
 }

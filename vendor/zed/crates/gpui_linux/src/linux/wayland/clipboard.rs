@@ -183,7 +183,7 @@ impl Clipboard {
     /// quiet.md: the HTML flavor of our copy, if it has one.
     fn html(&self) -> Option<String> {
         match self.contents.as_ref()?.entries() {
-            [ClipboardEntry::String(s)] => s.html.clone(),
+            [ClipboardEntry::String(s), ..] => s.html.clone(),
             _ => None,
         }
     }

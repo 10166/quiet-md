@@ -171,6 +171,24 @@ fn image_url(src: &str, dir: &Path) -> Option<String> {
     Some(if enc.starts_with('/') { format!("file://{enc}") } else { format!("file:///{enc}") })
 }
 
+/// A copy that is only pictures (empty lines aside): the first library picture's bytes and MIME
+/// type, for the apps that paste an image but not HTML (chat inputs: 豆包, WorkBuddy). A copy
+/// with text gives none: WeChat would take the picture alone and drop the text.
+pub fn picture_only(blocks: &[Block], dir: &Path) -> Option<(Vec<u8>, &'static str)> {
+    let mut first = None;
+    for b in blocks {
+        match &b.kind {
+            BlockKind::Image { src, .. } if b.children.is_empty() => { first.get_or_insert(src.as_str()); }
+            BlockKind::Text if b.text.text.trim().is_empty() && b.children.is_empty() => {}
+            _ => return None,
+        }
+    }
+    let path = crate::store::export_path_in(dir, first?)?;
+    let bytes = crate::store::read_bounded(&path, INLINE_IMAGE).ok()?;
+    let mime = crate::data_images::image_mime(&bytes)?;
+    Some((bytes, mime))
+}
+
 fn inline(t: &RichText) -> String {
     let mut out = String::new();
     for (r, m) in t.spans() {
@@ -296,6 +314,21 @@ mod tests {
         let back = xml(html_to_blocks(&html));
         assert!(back.contains("colspan=\"2\""), "{html}\n{back}");
         assert!(back.contains("text-color=\"red\""), "{html}\n{back}");
+    }
+
+    #[test]
+    /// 豆包 / WorkBuddy: a copy of pictures alone also hands the first picture over; with text, none.
+    fn picture_only_copies_hand_the_picture_over() {
+        let dir = std::env::temp_dir().join(format!("clip-pic-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".assets")).unwrap();
+        std::fs::write(dir.join(".assets/a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let img = |src: &str| Block::new(BlockKind::Image { src_kind: "src".into(), src: src.into(), width: None, height: None, caption: None, crop: None }, Default::default());
+        let (bytes, mime) = picture_only(&[img(".assets/a.png"), Block::text(""), img(".assets/a.png")], &dir).unwrap();
+        assert_eq!((bytes.len(), mime), (12, "image/png"));
+        assert!(picture_only(&[img(".assets/a.png"), Block::text("words")], &dir).is_none());
+        assert!(picture_only(&[img(".assets/missing.png")], &dir).is_none());
+        assert!(picture_only(&[], &dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
