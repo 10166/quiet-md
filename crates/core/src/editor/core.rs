@@ -637,18 +637,15 @@ impl Core {
     }
 
     /// What ⌘C copies: the text for the clipboard and the blocks (for the
-    /// DocxXML and HTML beside it); None with nothing selected. Whole blocks
-    /// go out as Markdown text, as Obsidian and Notion copy them, for apps
-    /// that read only the text; cells stay tab-separated, and a selection
-    /// inside one block (or touching the title) plain.
-    pub fn copied(&self, library_dir: &std::path::Path) -> Option<(String, Vec<Block>)> {
+    /// DocxXML and HTML beside it); None with nothing selected. The text is
+    /// the user's text as written, no Markdown marks (「复制为 Markdown」 is
+    /// its own command): whole blocks and cells as the document's plain text,
+    /// a selection inside the text as it reads.
+    pub fn copied(&self) -> Option<(String, Vec<Block>)> {
         let cells = self.cell_sel.is_some();
         let blocks = if cells { self.selected_cells_content() } else { self.selected_blocks_content() };
-        let (a, h) = (self.sel.anchor.block, self.sel.head.block);
-        let text = if cells {
+        let text = if self.in_block_mode() || cells {
             Document { blocks: blocks.clone(), ..Default::default() }.plain_text()
-        } else if self.in_block_mode() || (a != h && a != TITLE && h != TITLE) {
-            crate::markdown::clipboard(None, &blocks, library_dir)
         } else if self.sel.is_collapsed() {
             return None;
         } else {
@@ -4119,22 +4116,26 @@ mod tests {
     }
 
     #[test]
-    fn copy_text_is_markdown_for_whole_blocks() {
+    fn copy_text_has_no_markdown_marks() {
         let mut c = doc("<title>T</title><h2>Head</h2><p>a <b>b</b></p><ul><li>one</li></ul>");
         let us = c.units();
-        let dir = std::path::Path::new("/nonexistent");
-        assert!(c.copied(dir).is_none());
-        // Inside one block: the plain text.
+        assert!(c.copied().is_none());
+        let marks = |t: &str| ["#", "- ", "**", "*", "`"].iter().any(|m| t.contains(m));
+        // Inside one block: the text as it reads.
         c.sel = Selection { anchor: Pos::new(us[2].id, 0), head: Pos::new(us[2].id, 3) };
-        assert_eq!(c.copied(dir).unwrap().0, "a b");
-        // Across blocks, or blocks selected: Markdown.
+        assert_eq!(c.copied().unwrap().0, "a b");
+        // Across blocks, from the title, or blocks selected: still the plain text.
         c.sel = Selection { anchor: Pos::new(us[1].id, 0), head: Pos::new(us[3].id, 3) };
-        assert_eq!(c.copied(dir).unwrap().0, "## Head\n\na **b**\n\n- one\n");
-        // From the title: plain, as before.
+        let t = c.copied().unwrap().0;
+        assert!(!marks(&t) && t.contains("Head") && t.contains("a b") && t.contains("one"), "{t:?}");
         c.sel = Selection { anchor: Pos::new(TITLE, 0), head: Pos::new(us[2].id, 1) };
-        assert_eq!(c.copied(dir).unwrap().0, "T\nHead\na");
-        c.select_block(us[3].id);
-        assert_eq!(c.copied(dir).unwrap().0, "- one\n");
+        assert_eq!(c.copied().unwrap().0, "T\nHead\na");
+        c.select_block(us[1].id);
+        c.block_sel_move(true, true);
+        c.block_sel_move(true, true);
+        let (t, blocks) = c.copied().unwrap();
+        assert!(!marks(&t) && t.contains("Head") && t.contains("a b") && t.contains("one"), "{t:?}");
+        assert_eq!(blocks.len(), 3);
     }
 
     #[test]

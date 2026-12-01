@@ -2025,7 +2025,7 @@ impl Editor {
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((text, blocks)) = self.core.copied(&crate::store::Store::active_dir()) else { return false };
+        let Some((text, blocks)) = self.core.copied() else { return false };
         let doc = Document { blocks, ..Default::default() };
         cx.write_to_clipboard(crate::clipboard::copied(text, docxml::serialize(&doc), &doc.blocks));
         true
