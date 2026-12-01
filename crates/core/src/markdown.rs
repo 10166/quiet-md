@@ -401,13 +401,15 @@ pub fn apply_table_widths(blocks: &mut [Block], widths: &[Vec<f32>]) {
 
 /// A link target that survives the parser: spaces and parentheses escaped.
 /// `b` (or a block in it) is a picture whose relative source is not beside the
-/// file (`resolve_present` left it) but is the library's own; `absolute`: or one
-/// an older build wrote as this computer's absolute path to a file in the library (#464).
+/// file (`resolve_present` left it) but is the library's own; `absolute`: instead one an older
+/// build wrote as this computer's absolute path to a file in the library (#464), asked before
+/// the sources are resolved (they are absolute then).
 fn stale(b: &Block, opts: &Options, absolute: bool) -> bool {
     let root = opts.library_dir.map(Path::to_path_buf).unwrap_or_else(crate::store::Store::active_dir);
     let here = |src: &str| !src.contains("://") && !src.starts_with("data:") && {
         let p = Path::new(src);
-        if p.fs_is_absolute() { absolute && crate::paths::portable_in(&PathBuf::from(percent_decode(src)), &root).is_some() } else { crate::paths::resolve(&percent_decode(src), &root).fs_is_file() }
+        if p.fs_is_absolute() != absolute { false }
+        else if absolute { crate::paths::portable_in(&PathBuf::from(percent_decode(src)), &root).is_some() } else { crate::paths::resolve(&percent_decode(src), &root).fs_is_file() }
     };
     matches!(&b.kind, BlockKind::Image { src, .. } if here(src)) || b.children.iter().any(|c| stale(c, opts, absolute))
         || matches!(&b.kind, BlockKind::Table(t) if t.rows.iter().flatten().any(|c| c.blocks.iter().any(|c| stale(c, opts, absolute))))
@@ -809,10 +811,11 @@ fn preserve(original: &str, pieces: &[Piece], opts: &Options, strict: bool) -> S
     let norm = body.replace("\r\n", "\n");
     let (mut blocks, spans) = crate::paste::markdown_to_blocks_with_lines(&norm, crate::paste::Off { file: true, alt: true, ..Default::default() });
     if blocks.len() != spans.len() { return joined(pieces); }
+    // As written, before the sources resolve and `![[…]]` embeds are found (as absolute paths):
+    // those stay written as they are.
+    let absolute: Vec<bool> = blocks.iter().map(|b| opts.dir.is_some() && stale(b, opts, true)).collect();
     if let Some(dir) = opts.base { resolve_images(&mut blocks, dir); }
     if let Some(dir) = opts.dir { resolve_present(&mut blocks, dir); }
-    // Before `![[…]]` embeds are found (as absolute paths): those stay written as they are.
-    let absolute: Vec<bool> = blocks.iter().map(|b| opts.dir.is_some() && stale(b, opts, true)).collect();
     if let Some((dir, vault)) = opts.wiki { wiki_images(&mut blocks, dir, vault); }
     // The file's blocks as written now, each with the lines it came from.
     let mut old: Vec<(String, (usize, usize), bool)> = vec![];
