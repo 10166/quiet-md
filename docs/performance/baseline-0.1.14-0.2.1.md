@@ -1,0 +1,145 @@
+# Performance baseline: 0.1.14 and 0.2.1
+
+The standing performance lane's first measurement: the same harness, the same machine and the same synthetic libraries for v0.1.14 and v0.2.1, so later changes can be measured against both. The harness and how to run it: [tools/perf/launch/README.md](../../tools/perf/launch/README.md).
+
+## Setup
+
+| Item | Value |
+|---|---|
+| Date | 2026-12-01 |
+| Machine | Apple M5 Pro (Mac17,9; 15 cores), 48 GiB, macOS 27.2.1, APFS |
+| Display | The built-in display, 1800 × 1169 pt at 2× (120 Hz). Four displays were attached; test windows sat at the outer (left) edge of the leftmost one. |
+| Window | 1280 × 800 pt, light theme, English interface, the app not activated |
+| v0.2.1 | The shipped arm64 binary from `quiet-md-0.2.1-macos-arm64.zip` (tag `v0.2.1` = `a3a866c4`) |
+| v0.1.14 | Built from tag `v0.1.14` (`6c262388`) with the shipped profile, `MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --profile dist --locked`, as `scripts/release.sh` does (no 0.1.14 package was on this machine). A v0.2.1 built the same way launched within 1% of the shipped binary: median first frame 469 ms against 473 ms, six warm runs each. |
+| Bundles | Both binaries in copies of the shipped 0.2.1 bundle, each with its own bundle id and an ad-hoc signature (`mkbundle.sh`) |
+| Runs | 5 per scenario (3 for the 100 MB file). Warm scenarios add one launch before them that is not counted. All of 0.1.14's runs first, then all of 0.2.1's. |
+| Load | The machine was in normal use (load average 2–8: other sessions, the user's apps). Medians are reported with the range of the runs. Repeated batches of the same scenario moved by up to about 10% (0.2.1 on 1,000 notes: medians 437–544 ms across three batches). |
+
+Every run starts the app with its own copy of a library under `$TMPDIR` (`QUIET_MD_HOME`), lets it run for the scenario's seconds, then sends SIGTERM. Times are in ms from the process's exec, as the kernel records it, to:
+
+A launch is counted from exec, not from a click in the Finder, which adds the system's own launch work.
+
+- **Window**: the window server first lists an on-screen window for the process.
+- **First frame**: the first frame reaches the display.
+- **Content**: the first frame from which nothing visible changes any more. The clock stops here, not at the window.
+
+Frame and input times are read from inside the app by an injected library, the same for both builds (README, "What the numbers mean").
+
+During every measurement the harness also:
+- pins the window's frame to the outer screen edge, floating over the windows there;
+- runs a guard process that reads the window server every 2 ms to check the window stays there.
+
+That overhead is part of the setup, the same for both builds.
+
+The baseline ran with the whole window against the edge. Later runs park it past the edge with 24 pt showing, as devtools does. Seven interleaved runs of each placement on 0.2.1 gave the same launch-to-content within noise: +3, −8 and 0 ms on the guides, 1,000 notes and a note. Typing and scrolling also matched. The OS file cache is warm throughout: a cold launch (after `sudo purge`) was not measured.
+
+Raw results, one JSON line per run: [data/2026-12-01/](data/2026-12-01/) (`baseline.jsonl`; `scroll.jsonl` for the repeated scroll runs, whose discarded first versions are in `baseline.jsonl`; `park-*.jsonl` for the placement comparison). Tables: `python3 tools/perf/launch/summarize.py <file>`.
+
+## Results
+
+### Launch and opening
+
+Median (range) of the runs.
+
+| Scenario | Build | Window (ms) | First frame (ms) | Content (ms) | Footprint at end (MiB) | Idle CPU, last 3 s |
+|---|---|---:|---:|---:|---:|---:|
+| First launch, empty library (guides written) | 0.1.14 | 274 (238–530) | 415 (376–670) | 415 (376–670) | 76 | 0.19% |
+| | 0.2.1 | 255 (234–258) | 404 (385–411) | 404 (385–411) | 77 | 0.09% |
+| Launch, the guides (small library) | 0.1.14 | 266 (243–276) | 413 (394–425) | 413 (394–425) | 76 | 0.19% |
+| | 0.2.1 | 254 (231–260) | 390 (367–401) | 390 (367–401) | 77 | 0.19% |
+| Launch, 1,000 notes | 0.1.14 | 335 (327–362) | 488 (478–534) | 488 (478–534) | 105 | 0.93% |
+| | 0.2.1 | 380 (287–403) | 544 (419–557) | 544 (419–557) | **267** | 0.92% |
+| Open 10,000 notes, first time | 0.1.14 | 1513 (1455–1657) | 1674 (1656–1845) | **1674** (1656–1845) | 206 | 0.67% |
+| | 0.2.1 | 386 (371–508) | 531 (516–650) | **2169** (2152–2592) | 239 | 0.14% |
+| Open 10,000 notes again | 0.1.14 | 579 (558–586) | 762 (753–772) | 762 (753–772) | 202 | 0.85% |
+| | 0.2.1 | 434 (426–468) | 566 (522–638) | 566 (522–638) | **335** | 1.73% |
+| Launch, one folder of 10,000 notes | 0.1.14 | 732 (714–744) | 900 (878–914) | 900 (878–914) | 581 | 6.31% |
+| | 0.2.1 | 399 (379–483) | 546 (515–672) | 546 (515–672) | 327 | 0.81% |
+| Open a 3,000-word note | 0.1.14 | 299 (273–364) | 467 (435–524) | 467 (435–524) | 204 | 1.17% |
+| | 0.2.1 | 289 (282–305) | 439 (426–449) | 439 (426–449) | 208 | 1.67% |
+| Open a 100 MB Markdown file | 0.1.14 | 1689 (1684–1718) | 1879 (1867–1918) | **1879** (1867–1918) | **1518** | 1.24% |
+| | 0.2.1 | 2354 (2288–2425) | 2558 (2489–2665) | **2558** (2489–2665) | **1526** | 2.33% |
+
+What the screens showed (the harness keeps the first, the content and the last frame of each first run):
+
+- **First launch on an empty library.** Both builds write the guides and show them in the first frame. The first such launch after the bundle was signed took 1,063 ms (0.1.14) in a separate check: the system's first look at a new binary. Every later one took about 400 ms.
+- **Launch on 1,000 notes.** Not the same view: 0.1.14 starts on the Inbox folder page (cards), 0.2.1 on the note opened last. The footprint difference is not explained by that alone: on the guides, both builds use 76–77 MiB.
+- **First open of 10,000 notes.** 0.2.1 shows a window with "Loading the library" at 531 ms and the library's home page (folder cards) at 2.17 s. 0.1.14 shows no window until 1.5 s and the Inbox page at 1.67 s. 0.2.1's window comes 1.1 s sooner, its content 0.5 s later.
+- **A folder of 10,000 notes.** Both open the note last opened, with the folder's 10,000 rows in the sidebar. 0.2.1 is faster (546 against 900 ms) and smaller (327 against 581 MiB): only the rows on screen are built now.
+- **The 100 MB file.** Both show the start of the text in the first frame, after the main thread has read and parsed the whole file before the window shows. 0.2.1 takes 0.68 s longer. Both hold about 1.5 GiB, 15 times the file.
+
+### Typing
+
+40 keystrokes per run, 120 ms apart, in the 3,000-word note; key queued on the main thread to the first changed frame on the display.
+
+| Build | Keys | p50 | p95 | Max | Main-thread wait p95 |
+|---|---:|---:|---:|---:|---:|
+| 0.1.14 | 200 | 46.9 ms | 57.0 ms | 73.6 ms | 0.05 ms |
+| 0.2.1 | 200 | 46.8 ms | 57.6 ms | 75.1 ms | 0.06 ms |
+
+The same in both builds. The main thread takes the key at once. Most of the 47 ms is the display pipeline:
+- the frame goes to a display-link drawable that is due two refreshes ahead;
+- Metal reports it on the display about a refresh after that.
+
+The in-app frame work, measured with `bench` in [PERFORMANCE.md](../PERFORMANCE.md), is about 5 ms.
+
+### Scrolling
+
+Four seconds of wheel events at 250 Hz, 6 pt each, sent to the view under the point. Counts are of the display's refreshes over those 4 s (120 Hz), five runs each, medians (range):
+- *frames shown*: frames with a Metal `presentedTime`;
+- *missed*: refreshes in which no new frame appeared;
+- *never shown*: frames the app drew that Metal never put on the display.
+
+| Scenario | Build | Refreshes | Frames shown | Missed | Never shown | Longest gap |
+|---|---|---:|---:|---:|---:|---:|
+| The 3,000-word note | 0.1.14 | 475 | 454 (448–463) | 19 (11–25) | 10 (8–16) | 29.2 ms |
+| | 0.2.1 | 475 | 467 (444–473) | 8 (1–31) | 3 (0–16) | 25.0 ms |
+| The sidebar, 10,000 rows | 0.1.14 | 475 | 236 (218–238) | **238** (232–254) | 1 (0–2) | 33.3 ms |
+| | 0.2.1 | 475 | 469 (465–472) | 3 (0–10) | 1 (0–6) | 33.3 ms |
+
+0.1.14 drew the 10,000-row sidebar at half the display's rate. 0.2.1 keeps up there, and misses fewer refreshes in a note.
+
+**The 100 MB file, from launch.** A scroll was sent every 250 ms from 0.5 s after exec, three runs each:
+
+| Build | Text shown (open-100mb) | First scroll on the display within 100 ms | Longest main-thread wait for a scroll |
+|---|---:|---:|---:|
+| 0.1.14 | 1879 ms | 1751 ms (queued) | 1108 ms |
+| 0.2.1 | 2558 ms | 2502 ms (queued) | 1841 ms |
+
+Scrolling responds as soon as the text shows: the first scroll that reaches the display within 100 ms is the one queued just before the first frame. The long waits all fall before the window shows, while the main thread reads and parses the file. Nothing blocks once the text is visible.
+
+These scroll runs were repeated after the main batch, with the same builds and placement. The first batch's scroll events never reached the page: an event built from a `CGEvent` reports its screen point as its `locationInWindow`, which here was outside the window. Its scroll and 100 MB response numbers were discarded.
+
+### Memory
+
+Footprint at the end of each run is in the tables above. The large-library breakdown is in [MEMORY.md](../MEMORY.md#large-libraries-大库内存).
+
+## Targets
+
+Ordered by what a user meets first and by how far 0.2.1 is behind 0.1.14.
+
+1. **Opening a large Markdown file: 0.68 s slower than 0.1.14, and 1.5 GiB for 100 MB.**
+   - The 100 MB file's text shows at 2.56 s against 1.88 s (+36%).
+   - The window itself appears only at 2.35 s: the file is read and parsed on the main thread before the window opens.
+   - Both builds then hold 15 times the file in memory.
+   - Goals: back under 0.1.14's time; then a window at once, with text before the whole file is parsed; then less memory per byte of Markdown.
+2. **Memory after launch on ordinary libraries: two to two and a half times 0.1.14's.**
+   - 1,000 notes: 267 against 105 MiB. 10,000 notes opened again: 335 against 202 MiB, and idle CPU twice 0.1.14's (1.7% against 0.85%).
+   - On the guides both use 77 MiB, so the extra grows with the library.
+   - Not all of it is like for like (the 1,000-note launch opens a note in 0.2.1 and a folder page in 0.1.14). The first step is a breakdown by owner, as in [MEMORY.md](../MEMORY.md#large-libraries-大库内存).
+3. **The first open of a large library: the content comes 0.5 s later than in 0.1.14.**
+   - 10,000 notes seen for the first time: the home page shows at 2.17 s against 1.67 s, peak footprint 430 against 353 MiB.
+   - 0.2.1 already shows a window ("Loading the library") at 0.53 s, 1.1 s before 0.1.14's.
+   - What remains is the indexing behind it.
+
+Not targets now:
+- **Launch on small libraries** is already slightly faster in 0.2.1: 390–415 ms to content, against 413 ms.
+- **The 10,000-row sidebar** improved: 546 against 900 ms to content, scrolling at full rate.
+- **Typing** is unchanged and dominated by the display pipeline.
+
+## Not measured yet
+
+- **Cold launch** (empty file cache): needs `sudo purge` before each run.
+- **The folder page's list with 10,000 items**: reaching it needs a click that the two builds place differently. It goes with the devtools-driven scenarios.
+- **Switching documents, search, opening a folder**: also devtools scripts, `bench` frame times, both tags built with `--features devtools` (`builds/<tag>/devtools`).
