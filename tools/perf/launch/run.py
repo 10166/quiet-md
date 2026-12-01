@@ -210,6 +210,8 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
     if park != 'edge':
         env['QPERF_PARK'] = park
     env.update({k: str(v) for k, v in sc.get('probe', {}).items()})
+    if args.allocs:
+        env['QPERF_ALLOCS'] = '1'
     argv = [str(exe), '-ApplePersistenceIgnoreState', 'YES'] + ([str(lib / sc['open'])] if sc.get('open') else [])
     with (work / 'app.out').open('w') as out:
         p = subprocess.Popen(argv, env=env, stdout=out, stderr=out)
@@ -235,6 +237,10 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
         if u: samples.append(u)
         time.sleep(0.25)
     final = usage.read(p.pid)
+    if args.footprint and p.poll() is None:
+        # The memory by category (macOS `footprint`) just before the app quits.
+        with (work / 'footprint.txt').open('w') as f:
+            subprocess.run(['footprint', '-p', str(p.pid)], stdout=f, stderr=subprocess.DEVNULL)
     p.send_signal(signal.SIGTERM)
     try: p.wait(timeout=10)
     except subprocess.TimeoutExpired: p.kill(); p.wait()
@@ -252,8 +258,11 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
         res['window'] = round((seen['window_epoch'] - start) * 1e3, 2)
         res['bounds'] = seen['bounds']
     if final:
-        res['footprint_mib'] = round(final['footprint'], 1)
-        res['peak_mib'] = round(final['peak'], 1)
+        # Read-back buffers stay in the app's graphics footprint (Metal keeps what was freed), and more
+        # of them in a build that draws more frames: memory counts only from runs without them.
+        suffix = '' if capture == 0 else '_with_readback'
+        res['footprint_mib' + suffix] = round(final['footprint'], 1)
+        res['peak_mib' + suffix] = round(final['peak'], 1)
         idle = [s for s in samples if s['at'] >= final['at'] - args.idle_seconds]
         if idle and final['at'] > idle[0]['at']:
             res['idle_cpu_pct'] = round(100 * (final['cpu'] - idle[0]['cpu']) / (final['at'] - idle[0]['at']), 2)
@@ -274,6 +283,8 @@ def main():
     ap.add_argument('--pause', type=float, default=1.5, help='seconds between runs')
     ap.add_argument('--park', choices=['edge', 'sliver'], default='sliver', help='sliver (default): past the outer edge, 24 pt showing; edge: the whole window against it')
     ap.add_argument('--sample', type=int, default=0, help='seconds of `sample` profile from launch, to <run>/sample.txt')
+    ap.add_argument('--footprint', action='store_true', help='save `footprint -p` at the end of each run to <run>/footprint.txt')
+    ap.add_argument('--allocs', action='store_true', help='log Metal textures and buffers of 1 MB or more with their stacks (qperf alloc lines)')
     ap.add_argument('--check', action='store_true', help='launch the first build once on an empty library and print where its window is')
     ap.add_argument('scenarios', nargs='*', choices=sorted(SCENARIOS))
     args = ap.parse_args()

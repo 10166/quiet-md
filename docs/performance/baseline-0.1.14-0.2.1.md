@@ -34,39 +34,39 @@ That overhead is part of the setup, the same for both builds.
 
 The baseline ran with the whole window against the edge. Later runs park it past the edge with 24 pt showing, as devtools does. Seven interleaved runs of each placement on 0.2.1 gave the same launch-to-content within noise: +3, −8 and 0 ms on the guides, 1,000 notes and a note. Typing and scrolling also matched. The OS file cache is warm throughout: a cold launch (after `sudo purge`) was not measured.
 
-Raw results, one JSON line per run: [data/2026-12-01/](data/2026-12-01/) (`baseline.jsonl`; `scroll.jsonl` for the repeated scroll runs, whose discarded first versions are in `baseline.jsonl`; `park-*.jsonl` for the placement comparison; `fix-*.jsonl` for the changes since). Tables: `python3 tools/perf/launch/summarize.py <file>`.
+Raw results, one JSON line per run: [data/2026-12-01/](data/2026-12-01/) (`baseline.jsonl`; `scroll.jsonl` for the repeated scroll runs, whose discarded first versions are in `baseline.jsonl`; `park-*.jsonl` for the placement comparison; `memory.jsonl` for memory without read-back; `fix-*.jsonl` for the changes since). Tables: `python3 tools/perf/launch/summarize.py <file>`.
 
 ## Results
 
 ### Launch and opening
 
-Median (range) of the runs.
+Median (range) of the runs. Memory is in its own table below: it was measured without frame read-back.
 
-| Scenario | Build | Window (ms) | First frame (ms) | Content (ms) | Footprint at end (MiB) | Idle CPU, last 3 s |
-|---|---|---:|---:|---:|---:|---:|
-| First launch, empty library (guides written) | 0.1.14 | 274 (238–530) | 415 (376–670) | 415 (376–670) | 76 | 0.19% |
-| | 0.2.1 | 255 (234–258) | 404 (385–411) | 404 (385–411) | 77 | 0.09% |
-| Launch, the guides (small library) | 0.1.14 | 266 (243–276) | 413 (394–425) | 413 (394–425) | 76 | 0.19% |
-| | 0.2.1 | 254 (231–260) | 390 (367–401) | 390 (367–401) | 77 | 0.19% |
-| Launch, 1,000 notes | 0.1.14 | 335 (327–362) | 488 (478–534) | 488 (478–534) | 105 | 0.93% |
-| | 0.2.1 | 380 (287–403) | 544 (419–557) | 544 (419–557) | **267** | 0.92% |
-| Open 10,000 notes, first time | 0.1.14 | 1513 (1455–1657) | 1674 (1656–1845) | **1674** (1656–1845) | 206 | 0.67% |
-| | 0.2.1 | 386 (371–508) | 531 (516–650) | **2169** (2152–2592) | 239 | 0.14% |
-| Open 10,000 notes again | 0.1.14 | 579 (558–586) | 762 (753–772) | 762 (753–772) | 202 | 0.85% |
-| | 0.2.1 | 434 (426–468) | 566 (522–638) | 566 (522–638) | **335** | 1.73% |
-| Launch, one folder of 10,000 notes | 0.1.14 | 732 (714–744) | 900 (878–914) | 900 (878–914) | 581 | 6.31% |
-| | 0.2.1 | 399 (379–483) | 546 (515–672) | 546 (515–672) | 327 | 0.81% |
-| Open a 3,000-word note | 0.1.14 | 299 (273–364) | 467 (435–524) | 467 (435–524) | 204 | 1.17% |
-| | 0.2.1 | 289 (282–305) | 439 (426–449) | 439 (426–449) | 208 | 1.67% |
-| Open a 100 MB Markdown file | 0.1.14 | 1689 (1684–1718) | 1879 (1867–1918) | **1879** (1867–1918) | **1518** | 1.24% |
-| | 0.2.1 | 2354 (2288–2425) | 2558 (2489–2665) | **2558** (2489–2665) | **1526** | 2.33% |
+| Scenario | Build | Window (ms) | First frame (ms) | Content (ms) | Idle CPU, last 3 s |
+|---|---|---:|---:|---:|---:|
+| First launch, empty library (guides written) | 0.1.14 | 274 (238–530) | 415 (376–670) | 415 (376–670) | 0.19% |
+| | 0.2.1 | 255 (234–258) | 404 (385–411) | 404 (385–411) | 0.09% |
+| Launch, the guides (small library) | 0.1.14 | 266 (243–276) | 413 (394–425) | 413 (394–425) | 0.19% |
+| | 0.2.1 | 254 (231–260) | 390 (367–401) | 390 (367–401) | 0.19% |
+| Launch, 1,000 notes | 0.1.14 | 335 (327–362) | 488 (478–534) | 488 (478–534) | 0.93% |
+| | 0.2.1 | 380 (287–403) | 544 (419–557) | 544 (419–557) | 0.92% |
+| Open 10,000 notes, first time | 0.1.14 | 1513 (1455–1657) | 1674 (1656–1845) | **1674** (1656–1845) | 0.67% |
+| | 0.2.1 | 386 (371–508) | 531 (516–650) | **2169** (2152–2592) | 0.14% |
+| Open 10,000 notes again | 0.1.14 | 579 (558–586) | 762 (753–772) | 762 (753–772) | 0.85% |
+| | 0.2.1 | 434 (426–468) | 566 (522–638) | 566 (522–638) | 1.73% |
+| Launch, one folder of 10,000 notes | 0.1.14 | 732 (714–744) | 900 (878–914) | 900 (878–914) | 6.31% |
+| | 0.2.1 | 399 (379–483) | 546 (515–672) | 546 (515–672) | 0.81% |
+| Open a 3,000-word note | 0.1.14 | 299 (273–364) | 467 (435–524) | 467 (435–524) | 1.17% |
+| | 0.2.1 | 289 (282–305) | 439 (426–449) | 439 (426–449) | 1.67% |
+| Open a 100 MB Markdown file | 0.1.14 | 1689 (1684–1718) | 1879 (1867–1918) | **1879** (1867–1918) | 1.24% |
+| | 0.2.1 | 2354 (2288–2425) | 2558 (2489–2665) | **2558** (2489–2665) | 2.33% |
 
 What the screens showed (the harness keeps the first, the content and the last frame of each first run):
 
 - **First launch on an empty library.** Both builds write the guides and show them in the first frame. The first such launch after the bundle was signed took 1,063 ms (0.1.14) in a separate check: the system's first look at a new binary. Every later one took about 400 ms.
-- **Launch on 1,000 notes.** Not the same view: 0.1.14 starts on the Inbox folder page (cards), 0.2.1 on the note opened last. The footprint difference is not explained by that alone: on the guides, both builds use 76–77 MiB.
+- **Launch on 1,000 notes.** Not the same view: 0.1.14 starts on the Inbox folder page (cards), 0.2.1 on the note opened last. Most of the memory difference comes from that (Memory, below).
 - **First open of 10,000 notes.** 0.2.1 shows a window with "Loading the library" at 531 ms and the library's home page (folder cards) at 2.17 s. 0.1.14 shows no window until 1.5 s and the Inbox page at 1.67 s. 0.2.1's window comes 1.1 s sooner, its content 0.5 s later.
-- **A folder of 10,000 notes.** Both open the note last opened, with the folder's 10,000 rows in the sidebar. 0.2.1 is faster (546 against 900 ms) and smaller (327 against 581 MiB): only the rows on screen are built now.
+- **A folder of 10,000 notes.** Both open the note last opened, with the folder's 10,000 rows in the sidebar. 0.2.1 is faster (546 against 900 ms) and smaller (276 against 530 MiB): only the rows on screen are built now.
 - **The 100 MB file.** Both show the start of the text in the first frame, after the main thread has read and parsed the whole file before the window shows. 0.2.1 takes 0.68 s longer. Both hold about 1.5 GiB, 15 times the file.
 
 ### Typing
@@ -113,7 +113,21 @@ These scroll runs were repeated after the main batch, with the same builds and p
 
 ### Memory
 
-Footprint at the end of each run is in the tables above. The large-library breakdown is in [MEMORY.md](../MEMORY.md#large-libraries-大库内存).
+Physical footprint at the end of the run and its lifetime peak (`proc_pid_rusage`), measured separately with frame read-back off (`--capture 0`), three interleaved runs each. The three runs of each scenario agreed within 3 MiB. By category from macOS `footprint`, the end state of the first run:
+
+| Scenario | 0.1.14 footprint / peak | 0.2.1 footprint / peak | Where 0.2.1's difference is |
+|---|---:|---:|---|
+| Launch, the guides | 76 / 150 | 76 / 151 | — |
+| Launch, 1,000 notes | 106 / 180 | **199** / 199 | +75 MB graphics, a note open (0.1.14: a folder page); malloc 52 against 37 MB |
+| 10,000 notes, first open | 208 / 291 | 237 / 334 | — |
+| 10,000 notes again | 202 / 281 | **281** / 298 | malloc 128 against 60 MB (0.1.14: 89 MB untagged); +75 MB graphics |
+| One folder of 10,000 notes | 530 / 538 | 276 / 339 | 0.2.1 builds only the sidebar rows on screen |
+| A 3,000-word note | 151 / 151 | 153 / 155 | — |
+| 100 MB file | 1465 / 1565 | 1472 / 1672 | — |
+
+- **75 MB of graphics memory comes with an open document, in both builds.** The guides and folder pages have only 2.7 MB of it; a note, the 100 MB file and the 10,000-row sidebar with a note have 75 MB. Quiet's own Metal allocations account for none of it: logged with `run.py --allocs`, they are a 1 MB glyph atlas, a 2 MB instance buffer and the layer's three 15.6 MB drawables (counted under IOSurface). It is something set up for the open document outside the renderer; not yet identified.
+- The first baseline batch's footprints came from runs with frame read-back. Metal kept the read-back buffers' memory in 0.2.1's graphics footprint: 1,000 notes read 267 MiB with read-back against 199 without. Those columns were dropped. Read-back runs now record memory under separate fields.
+- The large-library breakdown by owner is in [MEMORY.md](../MEMORY.md#large-libraries-大库内存).
 
 ## Targets
 
@@ -124,12 +138,12 @@ Ordered by what a user meets first and by how far 0.2.1 is behind 0.1.14.
    - The window itself appears only at 2.35 s: the file is read and parsed on the main thread before the window opens.
    - Both builds then hold 15 times the file in memory.
    - Goals: back under 0.1.14's time; then a window at once, with text before the whole file is parsed; then less memory per byte of Markdown.
-2. **Memory after launch on ordinary libraries: two to two and a half times 0.1.14's.**
-   - 1,000 notes: 267 against 105 MiB. 10,000 notes opened again: 335 against 202 MiB, and idle CPU twice 0.1.14's (1.7% against 0.85%).
-   - On the guides both use 77 MiB, so the extra grows with the library.
-   - Not all of it is like for like (the 1,000-note launch opens a note in 0.2.1 and a folder page in 0.1.14). The first step is a breakdown by owner, as in [MEMORY.md](../MEMORY.md#large-libraries-大库内存).
+2. **Memory on large libraries: 0.2.1's store takes about twice 0.1.14's malloc.**
+   - 10,000 notes opened again: 281 against 202 MiB. Malloc's small blocks are 128 against 60 MB, and idle CPU is a third higher (1.15% against 0.84%).
+   - The 1,000-note launch (199 against 106 MiB) is mostly not that: 75 MB of it is the graphics memory any open document brings in both builds (0.2.1 starts on a note there, 0.1.14 on a folder page).
+   - Two things to work on: the store's per-note data, by owner as in [MEMORY.md](../MEMORY.md#large-libraries-大库内存); and what the 75 MB per open document is.
 3. **The first open of a large library: the content comes 0.5 s later than in 0.1.14.**
-   - 10,000 notes seen for the first time: the home page shows at 2.17 s against 1.67 s, peak footprint 430 against 353 MiB.
+   - 10,000 notes seen for the first time: the home page shows at 2.17 s against 1.67 s, peak footprint 334 against 291 MiB.
    - 0.2.1 already shows a window ("Loading the library") at 0.53 s, 1.1 s before 0.1.14's.
    - What remains is the indexing behind it.
 
@@ -154,7 +168,7 @@ Each change was measured with the same harness, the shipped 0.2.1 binary interle
 | 100 MB file, content | 2415 (2390–2442) ms | **1758** (1732–1777) ms |
 | 3,000-word note, content | 448 (404–449) ms | 418 (404–437) ms |
 
-Four runs each for the 100 MB file, five for the note. The 100 MB file now opens 0.66 s sooner, ahead of 0.1.14's 1879 ms. The note is unchanged within noise. Memory is unchanged (1526 MiB).
+Four runs each for the 100 MB file, five for the note. The 100 MB file now opens 0.66 s sooner, ahead of 0.1.14's 1879 ms. The note is unchanged within noise. Memory did not change.
 
 What is left of target 1:
 - The file is still parsed on the main thread before the window opens.

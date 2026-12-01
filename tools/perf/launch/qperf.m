@@ -129,6 +129,54 @@ static void hook_command_buffer(Class cls) {
     class_replaceMethod(cls, sel, imp, method_getTypeEncoding(m));
 }
 
+/// QPERF_ALLOCS: logs every texture and buffer of 1 MB or more the app makes on its Metal device,
+/// with the caller's stack (`alloc`), to see what the graphics footprint is made of.
+static void log_alloc(NSString *what, double mb) {
+    if (mb < 1) return;
+    NSArray *stack = [NSThread callStackSymbols];
+    NSMutableArray *frames = [NSMutableArray array];
+    for (NSUInteger i = 2; i < MIN(stack.count, 14); i++) {
+        NSString *f = stack[i];
+        NSRange r = [f rangeOfString:@"0x"]; NSString *sym = r.location == NSNotFound ? f : [f substringFromIndex:r.location];
+        NSRange sp = [sym rangeOfString:@" "]; if (sp.location != NSNotFound) sym = [sym substringFromIndex:sp.location + 1];
+        [frames addObject:sym];
+    }
+    emit([NSString stringWithFormat:@"qperf alloc t=%.2f mb=%.1f %@ stack=%@", now_rel(), mb, what, [frames componentsJoinedByString:@" | "]]);
+}
+static void hook_device(id<MTLDevice> dev) {
+    static BOOL done; if (done || !getenv("QPERF_ALLOCS")) return; done = YES;
+    Class cls = [(NSObject *)dev class];
+    { SEL sel = @selector(newTextureWithDescriptor:); Method m = class_getInstanceMethod(cls, sel);
+      typedef id (*Fn)(id, SEL, MTLTextureDescriptor *); Fn orig = (Fn)method_getImplementation(m);
+      method_setImplementation(m, imp_implementationWithBlock(^id(id self, MTLTextureDescriptor *d) {
+          id t = orig(self, sel, d);
+          if (d.storageMode != MTLStorageModeMemoryless)
+              log_alloc([NSString stringWithFormat:@"texture %lux%lu fmt=%lu samples=%lu storage=%lu", (unsigned long)d.width, (unsigned long)d.height,
+                         (unsigned long)d.pixelFormat, (unsigned long)d.sampleCount, (unsigned long)d.storageMode], [t allocatedSize] / 1048576.0);
+          return t; })); }
+    { SEL sel = @selector(newBufferWithLength:options:); Method m = class_getInstanceMethod(cls, sel);
+      typedef id (*Fn)(id, SEL, NSUInteger, MTLResourceOptions); Fn orig = (Fn)method_getImplementation(m);
+      method_setImplementation(m, imp_implementationWithBlock(^id(id self, NSUInteger len, MTLResourceOptions o) {
+          id b = orig(self, sel, len, o);
+          log_alloc([NSString stringWithFormat:@"buffer options=%lu", (unsigned long)o], len / 1048576.0);
+          return b; })); }
+    { SEL sel = @selector(newBufferWithBytes:length:options:); Method m = class_getInstanceMethod(cls, sel);
+      typedef id (*Fn)(id, SEL, const void *, NSUInteger, MTLResourceOptions); Fn orig = (Fn)method_getImplementation(m);
+      if (m) method_setImplementation(m, imp_implementationWithBlock(^id(id self, const void *p, NSUInteger len, MTLResourceOptions o) {
+          log_alloc(@"buffer with bytes", len / 1048576.0);
+          return orig(self, sel, p, len, o); })); }
+    { SEL sel = @selector(newTextureWithDescriptor:iosurface:plane:); Method m = class_getInstanceMethod(cls, sel);
+      typedef id (*Fn)(id, SEL, MTLTextureDescriptor *, IOSurfaceRef, NSUInteger); Fn orig = (Fn)method_getImplementation(m);
+      if (m) method_setImplementation(m, imp_implementationWithBlock(^id(id self, MTLTextureDescriptor *d, IOSurfaceRef io, NSUInteger pl) {
+          log_alloc([NSString stringWithFormat:@"iosurface texture %lux%lu", (unsigned long)d.width, (unsigned long)d.height], d.width * d.height * 4 / 1048576.0);
+          return orig(self, sel, d, io, pl); })); }
+    { SEL sel = @selector(newHeapWithDescriptor:); Method m = class_getInstanceMethod(cls, sel);
+      typedef id (*Fn)(id, SEL, MTLHeapDescriptor *); Fn orig = (Fn)method_getImplementation(m);
+      if (m) method_setImplementation(m, imp_implementationWithBlock(^id(id self, MTLHeapDescriptor *d) {
+          log_alloc(@"heap", d.size / 1048576.0);
+          return orig(self, sel, d); })); }
+}
+
 /// GPUI sets a layer's pixel format when it makes it: the moment to make its frames readable
 /// and to hook the command buffer classes this device hands out.
 static void hook_layer(void) {
@@ -140,6 +188,7 @@ static void hook_layer(void) {
         orig(self, sel, f);
         if (capture_max > 0) self.framebufferOnly = NO;
         id<MTLDevice> dev = self.device ?: MTLCreateSystemDefaultDevice();
+        hook_device(dev);
         id<MTLCommandQueue> q = [dev newCommandQueue];
         hook_command_buffer([[q commandBuffer] class]);
         hook_command_buffer([[q commandBufferWithUnretainedReferences] class]);
