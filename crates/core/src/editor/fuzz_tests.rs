@@ -182,6 +182,13 @@ fn step(c: &mut Core, rng: &mut Rng) -> String {
         }
         13 => {
             let id = any(rng);
+            // a marquee's range (select_blocks) or one block (select_block)
+            if rng.chance(50) {
+                let head = any(rng);
+                c.select_blocks(id, head);
+                c.delete_selected_blocks();
+                return format!("select_blocks({id:?}, {head:?})+delete_selected_blocks");
+            }
             c.select_block(id);
             c.delete_selected_blocks();
             format!("delete_selected_blocks({id:?})")

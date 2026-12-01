@@ -2546,6 +2546,15 @@ impl Core {
         self.cell_sel = None;
     }
 
+    /// Block selection from `anchor` to `head` in the visible order (a marquee dragged from the
+    /// page's margin, Feishu's 框选); either one missing or the title leaves things as they are.
+    pub fn select_blocks(&mut self, anchor: BlockId, head: BlockId) {
+        if [anchor, head].iter().any(|&id| id == TITLE || self.block(id).is_none()) {
+            return;
+        }
+        self.select_range(anchor, head);
+    }
+
     fn select_range(&mut self, anchor: BlockId, head: BlockId) {
         self.block_sel = Some(BlockSel { anchor, head });
         self.cell_sel = None;
@@ -4770,6 +4779,20 @@ mod tests {
         c.delete_selected_blocks();
         assert_eq!(xml(&c), "<title>T</title>\n<p>d</p>\n");
         assert_eq!(c.sel.head, Pos::new(d, 0));
+    }
+
+    /// 框选: a marquee's range either way round; the title or a block gone leaves things as they are.
+    #[test]
+    fn select_blocks_takes_a_range() {
+        let mut c = doc("<title>T</title><p>a</p><p>b</p><p>c</p><p>d</p>");
+        let (a, b, cc, d) = (id(&c, 1), id(&c, 2), id(&c, 3), id(&c, 4));
+        c.select_blocks(cc, a);
+        assert_eq!(c.block_sel_ids(), vec![a, b, cc]);
+        c.select_blocks(TITLE, d);
+        assert_eq!(c.block_sel_ids(), vec![a, b, cc]);
+        c.select_blocks(b, d);
+        c.delete_selected_blocks();
+        assert_eq!(xml(&c), "<title>T</title>\n<p>a</p>\n");
     }
 
     #[test]

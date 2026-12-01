@@ -1559,6 +1559,11 @@ impl Editor {
         let probes = std::mem::take(&mut *self.probes.borrow_mut());
         let origin0 = self.content_origin.get();
         let zoom_badge = self.zoom_badge_el(window);
+        // 框选's box: the blocks' selected fill, edged.
+        let marquee = self.marquee_box().map(|b| {
+            let o = self.rel(b.origin);
+            div().absolute().left(o.x).top(o.y).w(b.size.width).h(b.size.height).rounded(px(2.)).bg(Theme::block_selected().opacity(0.5)).border_1().border_color(Theme::block_selected())
+        });
         let find_box = self.find_box(window, cx);
         if std::mem::take(&mut self.autoscroll) && self.reveal.is_none() {
             self.reveal = Some((Reveal::Caret, 0));
@@ -1882,6 +1887,7 @@ impl Editor {
             .children(block_overlay)
             .children(image_layer)
             .children(zoom_badge)
+            .children(marquee)
             .children(find_box)
             .children(lightbox)
             .children(board)
