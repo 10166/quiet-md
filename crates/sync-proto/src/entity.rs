@@ -15,7 +15,7 @@ pub fn is_safe_entity_id(id: &str) -> bool {
 }
 
 pub fn is_safe_doc_ext(ext: &str) -> bool {
-    matches!(ext, "xml" | "md" | "excalidraw")
+    matches!(ext, "xml" | "md" | "excalidraw" | "sqlite")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -74,6 +74,8 @@ pub struct SyncMeta {
     pub created: u64,
     pub modified: u64,
     pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_order: Option<String>,
     pub order: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root_order: Option<u64>,
@@ -91,6 +93,7 @@ impl Default for SyncMeta {
             created: 0,
             modified: 0,
             pinned: false,
+            pin_order: None,
             order: 0,
             root_order: None,
             starred: 0,

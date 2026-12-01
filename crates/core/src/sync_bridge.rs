@@ -83,12 +83,12 @@ impl Store {
     /// Directory outside the library where sync state DB & credentials live.
     pub fn sync_local_dir(&self) -> PathBuf {
         let tmp = crate::vfs::temp_dir();
-        let base = if cfg!(test) || self.root.starts_with(&tmp) || tmp.fs_canonicalize().is_ok_and(|t| self.root.starts_with(t)) {
+        let base = if cfg!(test) || self.top_dir.starts_with(&tmp) || tmp.fs_canonicalize().is_ok_and(|t| self.top_dir.starts_with(t)) {
             tmp.join("quiet-md-local")
         } else {
             dirs::data_local_dir().unwrap_or_else(crate::vfs::temp_dir).join("quiet-md")
         };
-        base.join("sync").join(library_key(&self.root))
+        base.join("sync").join(library_key(&self.top_dir))
     }
 
     pub fn is_flat(&self) -> bool {
@@ -123,7 +123,7 @@ impl Store {
                     file_name: base_name(&m.rel).to_string(),
                     parent_id: m.parent.clone(),
                     rel: m.rel.clone(),
-                    ext: ext_of(m).to_string(),
+                    ext: m.kind.ext(m.markdown).to_string(),
                     meta: m.clone(),
                 });
             }
@@ -133,7 +133,7 @@ impl Store {
         inv.docs.sort_by(|a, b| a.rel.cmp(&b.rel));
 
         for (id, t) in &self.trash {
-            let ext = if t.meta.folder.is_some() { String::new() } else { ext_of(&t.meta).to_string() };
+            let ext = if t.meta.folder.is_some() { String::new() } else { t.meta.kind.ext(t.meta.markdown).to_string() };
             inv.trash.push(InventoryTrash { id: id.clone(), trashed: t.clone(), ext });
         }
         inv.trash.sort_by(|a, b| a.id.cmp(&b.id));
@@ -156,7 +156,7 @@ impl Store {
             }
         }
 
-        let assets_root = Self::assets_in(&self.root);
+        let assets_root = Self::assets_in(&self.top_dir);
         let assets_prefix = if self.flat { "assets" } else { ASSETS };
         collect_assets_rel(&assets_root, &assets_root, assets_prefix, &mut inv.assets);
         inv.assets.sort();
@@ -201,7 +201,7 @@ impl Store {
             file_name: base_name(&m.rel).to_string(),
             parent_id: m.parent.clone(),
             rel: m.rel.clone(),
-            ext: ext_of(m).to_string(),
+            ext: m.kind.ext(m.markdown).to_string(),
             meta: m.clone(),
             bytes,
         }))
@@ -212,7 +212,7 @@ impl Store {
         if t.meta.folder.is_some() {
             return Ok(Some((t, String::new(), None)));
         }
-        let ext = ext_of(&t.meta).to_string();
+        let ext = t.meta.kind.ext(t.meta.markdown).to_string();
         let bytes = crate::vfs::read(self.trash_path(id)).ok();
         Ok(Some((t, ext, bytes)))
     }
@@ -221,7 +221,7 @@ impl Store {
         if !crate::versions::safe_id(doc_id) || !crate::versions::safe_name(name) {
             return Ok(None);
         }
-        let text = match crate::versions::read(&self.history_base(), doc_id, name, trashed) {
+        let bytes = match crate::versions::read_bytes(&self.history_base(), doc_id, name, trashed) {
             Ok(t) => t,
             Err(_) => return Ok(None),
         };
@@ -229,7 +229,7 @@ impl Store {
             .into_iter()
             .find(|v| v.name == name)
             .and_then(|v| v.label);
-        Ok(Some((text.into_bytes(), label)))
+        Ok(Some((bytes, label)))
     }
 
     /// Extract `.assets/...` paths referenced by a `.xml`, `.md`, or `.excalidraw` file.
@@ -412,7 +412,10 @@ impl Store {
         let eff_parent = parent_id.filter(|p| is_safe_entity_id(p) && self.index.get(*p).is_some_and(|m| m.folder.is_some()));
         let dir_rel = self.folder_rel(eff_parent);
         let stem = sanitized_stem(file_name, ext);
-        let want_ext = if is_safe_doc_ext(ext) { ext } else { "xml" };
+        let want_ext = file_name.rsplit_once('.').and_then(|(_, suffix)| {
+            let (kind, md) = DocKind::of_name(file_name)?;
+            (kind.ext(md) == ext).then_some(suffix)
+        }).unwrap_or_else(|| if is_safe_doc_ext(ext) { ext } else { "xml" });
 
         if let Some(existing) = self.index.get(id).cloned() {
             let cur_parent = existing.parent.as_deref();
@@ -453,7 +456,7 @@ impl Store {
         let renamed = prev_rel.as_deref() != Some(rel.as_str());
         let meta_changed = prev_meta.as_ref().is_none_or(|pm| !synced_meta_eq(pm, &self.index[id]));
         let file_title = self.named_by_file(id).then(|| self.markdown_title(id));
-        if self.loaded.borrow().contains_key(id) {
+        if ext != "sqlite" && self.loaded.borrow().contains_key(id) {
             self.loaded.borrow_mut().insert(id.to_string(), String::from_utf8_lossy(raw_bytes).into_owned());
         }
         self.parsed.remove(id);
@@ -670,9 +673,10 @@ impl Store {
 
 fn synced_meta_eq(a: &Meta, b: &Meta) -> bool {
     a.pinned == b.pinned
+        && a.pin_order == b.pin_order
         && a.starred == b.starred
         && a.order == b.order
-        && a.root_order == b.root_order
+        && a.top_order == b.top_order
         && a.width == b.width
         && a.catalogue_closed == b.catalogue_closed
         && a.reading == b.reading
@@ -684,9 +688,10 @@ fn copy_synced_meta_fields(dst: &mut Meta, src: &Meta) {
     dst.created = if src.created > 0 { src.created } else { dst.created };
     dst.modified = src.modified.max(dst.created);
     dst.pinned = src.pinned;
+    dst.pin_order.clone_from(&src.pin_order);
     dst.starred = src.starred;
     dst.order = src.order;
-    dst.root_order = src.root_order;
+    dst.top_order = src.top_order;
     dst.width = src.width;
     dst.catalogue_closed = src.catalogue_closed;
     dst.reading = src.reading;

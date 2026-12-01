@@ -31,7 +31,7 @@ impl<H: Http> GitHub<H> {
         let mut headers = vec![
             ("Accept".to_string(), "application/vnd.github+json".to_string()),
             ("X-GitHub-Api-Version".to_string(), "2022-11-28".to_string()),
-            ("User-Agent".to_string(), "Quiet.md".to_string()),
+            ("User-Agent".to_string(), "Quiet".to_string()),
             ("Authorization".to_string(), format!("Bearer {}", self.token)),
         ];
         if body.is_some() { headers.push(("Content-Type".to_string(), "application/json".to_string())) }

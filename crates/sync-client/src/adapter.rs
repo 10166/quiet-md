@@ -67,8 +67,9 @@ pub fn sync_meta_from_store(m: &Meta) -> SyncMeta {
         created: m.created,
         modified: m.modified,
         pinned: m.pinned,
+        pin_order: m.pin_order.clone(),
         order: m.order,
-        root_order: m.root_order,
+        root_order: m.top_order,
         starred: m.starred,
         width: match m.width {
             PageWidth::Standard => "standard".into(),
@@ -87,8 +88,9 @@ pub fn store_meta_from_sync(m: &SyncMeta) -> Meta {
         created: m.created,
         modified: m.modified,
         pinned: m.pinned,
+        pin_order: m.pin_order.clone(),
         order: m.order,
-        root_order: m.root_order,
+        top_order: m.root_order,
         starred: m.starred,
         width: match m.width.as_str() {
             "wide" => PageWidth::Wide,
@@ -273,7 +275,7 @@ pub fn read_local_entity_sync(store: &mut Store, kind: EntityKind, entity_id: &s
             }))
         }
         EntityKind::Asset => {
-            let Some(bytes) = read_asset_sync(store.root(), entity_id)? else { return Ok(None) };
+            let Some(bytes) = read_asset_sync(store.top_dir(), entity_id)? else { return Ok(None) };
             Ok(Some(LocalEntity::Asset {
                 rel_path: entity_id.to_string(),
                 bytes,
@@ -318,7 +320,7 @@ pub fn read_local_entity_sync(store: &mut Store, kind: EntityKind, entity_id: &s
         }
         EntityKind::Config => {
             let Some(key) = parse_config_entity_id(entity_id) else { return Ok(None) };
-            let Some(bytes) = read_config_sync(store.root(), store.is_flat(), key)? else { return Ok(None) };
+            let Some(bytes) = read_config_sync(store.top_dir(), store.is_flat(), key)? else { return Ok(None) };
             Ok(Some(LocalEntity::Config { key: key.to_string(), bytes }))
         }
     }
@@ -394,7 +396,7 @@ pub fn apply_remote_sync(store: &mut Store, ops: &[IncomingApply]) -> Result<App
                 if store.is_asset_referenced(rel_path) {
                     report.requeue_assets.push(rel_path.clone());
                 } else {
-                    delete_asset_sync(store.root(), rel_path)?;
+                    delete_asset_sync(store.top_dir(), rel_path)?;
                 }
             }
             IncomingApply::TrashItem { id, orig_rel, folder, ext, deleted, root, meta, bytes, purged } => {
@@ -434,7 +436,7 @@ pub fn apply_remote_sync(store: &mut Store, ops: &[IncomingApply]) -> Result<App
                     report.skipped_raced_ids.push((EntityKind::Config, eid));
                     continue;
                 }
-                write_config_sync(store.root(), store.is_flat(), key, bytes.as_deref())?;
+                write_config_sync(store.top_dir(), store.is_flat(), key, bytes.as_deref())?;
                 if !report.config_keys.contains(key) {
                     report.config_keys.push(key.clone());
                 }
@@ -659,7 +661,7 @@ impl LocalLibraryAdapter for FsLibraryAdapter {
     fn read_asset(&self, rel_path: &str) -> BoxFuture<'_, Result<Option<Vec<u8>>>> {
         let rel_path = rel_path.to_string();
         Box::pin(async move {
-            let root = self.store.lock().unwrap().root().to_path_buf();
+            let root = self.store.lock().unwrap().top_dir().to_path_buf();
             tokio::task::spawn_blocking(move || read_asset_sync(&root, &rel_path)).await?
         })
     }
@@ -668,7 +670,7 @@ impl LocalLibraryAdapter for FsLibraryAdapter {
         let rel_path = rel_path.to_string();
         let bytes = bytes.to_vec();
         Box::pin(async move {
-            let root = self.store.lock().unwrap().root().to_path_buf();
+            let root = self.store.lock().unwrap().top_dir().to_path_buf();
             tokio::task::spawn_blocking(move || write_asset_sync(&root, &rel_path, &bytes)).await?
         })
     }

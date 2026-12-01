@@ -3,17 +3,10 @@ use fdl_core::vfs::PathExt as _;
 use std::path::Path;
 use fdl_core::vfs as fs;
 
-include!(concat!(env!("OUT_DIR"), "/guides.rs"));
-/// The Simplified Chinese guides (`build.py --lang zh`): documents and index
-/// only, the images are the English library's.
-mod zh { include!(concat!(env!("OUT_DIR"), "/guides_zh.rs")); }
-
-/// The guides for the interface language: Simplified Chinese gets the
-/// Chinese ones, every other language the English ones.
-fn files(chinese: bool) -> Vec<(&'static str, &'static [u8])> {
-    if !chinese { return FILES.to_vec(); }
-    zh::FILES.iter().chain(FILES.iter().filter(|(n, _)| n.starts_with(".assets/"))).copied().collect()
-}
+// The bundle is core's (`quiet guide import` brings it too).
+use fdl_core::guides::files;
+#[cfg(test)]
+use fdl_core::guides::{FILES, zh};
 
 /// Any entry but the lock file means an existing library, even if all
 /// documents were deleted (`.quiet/` keeps its index); a pending directory is
@@ -25,8 +18,15 @@ pub(crate) fn seeded(root: &Path) -> std::io::Result<bool> {
     Ok(internal || fs::read_dir(root)?.any(|e| e.map_or(true, |e| { let n = e.file_name().to_string_lossy().into_owned(); !n.starts_with('.') || n == crate::store::ASSETS })))
 }
 
+/// The device folder build.py writes the guides' metadata under (its
+/// `DEVICE`); seeding makes it this computer's.
+const BUNDLED_DEVICE: &str = "guides";
+
 /// A guide document (not an asset or the index).
 fn is_doc(name: &str) -> bool { !name.starts_with('.') && name.ends_with(".xml") }
+/// A page of the guides: a document, the Markdown example, the 画板 or the 数据库.
+#[cfg(test)]
+fn is_page(name: &str) -> bool { !name.starts_with('.') && fdl_core::store::DocKind::of_name(name).is_some() }
 
 /// Mac-only passages of the guides and what Windows reads instead; key
 /// combinations go through `shortcuts::windows_keys` afterwards.
@@ -35,17 +35,19 @@ const WINDOWS_TEXT: &[(&str, &str)] = &[
     ("Back up the whole folder with Time Machine or copy it to another Mac.", "Back up the whole folder with your backup tool or copy it to another computer."),
     ("On macOS, <code>⌘ ⌃ ⇧ 4</code> captures a selection to the clipboard.", "<code>Win+Shift+S</code> captures a selection to the clipboard."),
     ("Drag an image from Finder into the document.", "Drag an image from File Explorer into the document."),
-    ("In the Finder, use Open With › Quiet.md.", "In File Explorer, use Open with › Quiet.md."),
+    ("In the Finder, use Open With › Quiet.", "In File Explorer, use Open with › Quiet."),
     ("show the file in the Finder,", "show the file in File Explorer,"),
     ("what you see in the Finder is what the sidebar shows.", "what you see in File Explorer is what the sidebar shows."),
     ("you put into the folder in the Finder show up", "you put into the folder in File Explorer show up"),
     ("a project banner from your Mac.", "a project banner from your computer."),
-    ("<h2>Move to another Mac</h2><ol><li>Quit Quiet.md on the old Mac with", "<h2>Move to another computer</h2><ol><li>Quit Quiet.md on the old computer with"),
-    ("Copy the complete Quiet.md folder into Documents on the new Mac.", "Copy the complete Quiet.md folder into Documents on the new computer."),
+    ("<h2>Move to another Mac</h2><ol><li>Quit Quiet on the old Mac with", "<h2>Move to another computer</h2><ol><li>Quit Quiet on the old computer with"),
+    ("Copy the complete documents folder into Documents on the new Mac.", "Copy the complete documents folder into Documents on the new computer."),
     ("Press a new combination containing Command, Control or Option.", "Press a new combination containing Ctrl or Alt."),
     ("Hold <code>⌥</code> to do the same for every folder inside.", "Hold <code>Alt</code> to do the same for every folder inside."),
+    // ⌃⌘D is Ctrl+Shift+D there (Ctrl+Alt reads as AltGr, #290); this entry serves the Chinese guides too
+    ("<code>⌃ ⌘ D</code>", "<code>Ctrl+Shift+D</code>"),
     // The system-wide quick-note shortcut exists on macOS only.
-    ("<p>A global shortcut can open a small note window while you are using another app. Write the thought down, then close the window; it is saved with your documents.</p><ul><li>Enable the global quick-note shortcut in Settings › Shortcuts.</li><li>The default is <code>⌥ Space</code>. If another app already uses it, choose another combination, such as <code>⌥ ⇧ Space</code>. Registration failures are shown in settings.</li>",
+    ("<p>A global shortcut can open a small note window while you are using another app. Write the thought down, then close the window; it is saved with your documents.</p><ul><li>The global shortcut is on from the start: <code>⌥ Space</code>. If another app already uses it, choose another combination in Settings › Shortcuts, such as <code>⌥ ⇧ Space</code>, or clear it there to turn it off. Registration failures are shown in settings.</li>",
      "<p>A note window is a small window of its own for writing a thought down. Close it when you are done; the note is saved with your documents.</p><ul>"),
 ];
 
@@ -55,18 +57,18 @@ const WINDOWS_TEXT_ZH: &[(&str, &str)] = &[
     ("用时间机器备份整个文件夹，或者把它拷到另一台 Mac 上即可。", "用你的备份工具备份整个文件夹，或者把它拷到另一台电脑上即可。"),
     ("在 macOS 上，按 <code>⌘ ⌃ ⇧ 4</code> 可以把框选的区域截图到剪贴板。", "按 <code>Win+Shift+S</code> 可以把框选的区域截图到剪贴板。"),
     ("从访达把图片拖进文档。", "从文件资源管理器把图片拖进文档。"),
-    ("在访达中，也可以用“打开方式 › Quiet.md”打开。", "在文件资源管理器中，也可以用“打开方式 › Quiet.md”打开。"),
+    ("在访达中，也可以用“打开方式 › Quiet”打开。", "在文件资源管理器中，也可以用“打开方式 › Quiet”打开。"),
     ("在访达中显示该文件，", "在文件资源管理器中显示该文件，"),
     ("你在访达里看到的，就是侧栏里显示的。", "你在文件资源管理器里看到的，就是侧栏里显示的。"),
     ("在访达中放进这个文件夹", "在文件资源管理器中放进这个文件夹"),
     ("可以使用 Mac 里的照片、插画或项目横幅。", "可以使用电脑里的照片、插画或项目横幅。"),
     ("<h2>迁移到另一台 Mac</h2><ol><li>在旧 Mac 上按", "<h2>迁移到另一台电脑</h2><ol><li>在旧电脑上按"),
-    ("把完整的 Quiet.md 文件夹拷贝到新 Mac 的“文稿”文件夹中。", "把完整的 Quiet.md 文件夹复制到新电脑的“文档”文件夹中。"),
+    ("把完整的文档文件夹拷贝到新 Mac 的“文稿”文件夹中。", "把完整的文档文件夹复制到新电脑的“文档”文件夹中。"),
     ("只要“文稿”文件夹在时间机器的备份范围内，它也会一并受到保护。", "只要“文档”文件夹在你的备份范围内，它也会一并受到保护。"),
     ("按下新的组合键，需包含 Command、Control 或 Option。", "按下新的组合键，需包含 Ctrl 或 Alt。"),
     ("按住 <code>⌥</code> 点击，可以一并展开或收起里面的所有文件夹。", "按住 <code>Alt</code> 点击，可以一并展开或收起里面的所有文件夹。"),
     // The system-wide quick-note shortcut exists on macOS only.
-    ("<p>使用全局快捷键，即使正在用别的应用，也能随时打开一个小笔记窗口。记下想法后关闭窗口即可，笔记会和你的文档保存在一起。</p><ul><li>在 设置 › 快捷键 中开启“全局快速新建笔记窗口”。</li><li>默认快捷键是 <code>⌥ Space</code>。如果已被其他应用占用，可以换一个组合，比如 <code>⌥ ⇧ Space</code>。注册失败时，设置中会显示提示。</li>", "<p>笔记窗口是一个独立的小窗口，用来随手记下想法。写完关闭即可，笔记会和你的文档保存在一起。</p><ul>"),
+    ("<p>使用全局快捷键，即使正在用别的应用，也能随时打开一个小笔记窗口。记下想法后关闭窗口即可，笔记会和你的文档保存在一起。</p><ul><li>全局快捷键默认就开着：<code>⌥ Space</code>。如果已被其他应用占用，可以在 设置 › 快捷键 中换一个组合，比如 <code>⌥ ⇧ Space</code>；不需要时也可以在那里清除。注册失败时，设置中会显示提示。</li>", "<p>笔记窗口是一个独立的小窗口，用来随手记下想法。写完关闭即可，笔记会和你的文档保存在一起。</p><ul>"),
 ];
 
 /// A guide document as the Windows build seeds it: Ctrl / Alt keys, no Mac-only steps.
@@ -75,9 +77,17 @@ pub fn for_windows(xml: &str) -> String {
     crate::shortcuts::windows_keys(&text)
 }
 
-pub fn initialize(root: &Path) -> anyhow::Result<()> {
-    seed(root, crate::settings::prefs().lang() == crate::settings::Lang::Zh)
+/// The guides for 导入最新的开始指南 (`Store::import_guides`), in Chinese or else
+/// English: the documents as `seed` writes them on this system.
+pub fn import_files(chinese: bool) -> Vec<(&'static str, std::borrow::Cow<'static, [u8]>)> {
+    files(chinese).into_iter().map(|(n, b)| match std::str::from_utf8(b) {
+        Ok(xml) if cfg!(target_os = "windows") && is_doc(n) => (n, std::borrow::Cow::Owned(for_windows(xml).into_bytes())),
+        _ => (n, std::borrow::Cow::Borrowed(b)),
+    }).collect()
 }
+
+/// The guides into a new library at `root`, in Chinese or else English.
+pub fn initialize(root: &Path, chinese: bool) -> anyhow::Result<()> { seed(root, chinese) }
 
 fn seed(root: &Path, chinese: bool) -> anyhow::Result<()> {
     fs::create_dir_all(root)?;
@@ -102,16 +112,30 @@ fn seed(root: &Path, chinese: bool) -> anyhow::Result<()> {
             _ => fs::write(path, bytes)?,
         }
     }
-    // Published top level first, `.quiet/` (the index and format) last: an
-    // interrupted launch is still pending, never a library missing its notes.
+    // The bundle is in the current format (build.py), its metadata one
+    // device's: this computer's now, as opening an older one would have made
+    // it, so the first opening has nothing to upgrade. The library gets its own id.
+    let meta = pending.join(crate::store::INTERNAL).join("meta");
+    let me = crate::store::device();
+    // A first launch resumed: staged again, under the bundle's name.
+    if meta.join(&me.id).fs_exists() { fs::remove_dir_all(meta.join(&me.id))?; }
+    fs::rename(meta.join(BUNDLED_DEVICE), meta.join(&me.id))?;
+    fs::write(meta.join(&me.id).join("device.json"), serde_json::to_vec_pretty(&me)?)?;
+    let format = pending.join(crate::store::INTERNAL).join("format.json");
+    let mut marker: serde_json::Value = serde_json::from_slice(&fs::read(&format)?)?;
+    marker["id"] = uuid::Uuid::new_v4().to_string().into();
+    fs::write(&format, serde_json::to_vec_pretty(&marker)?)?;
+    // Published top level first, `.quiet/` (the metadata, then the format)
+    // last: an interrupted launch is still pending, never a library missing its notes.
     let mut names: Vec<_> = fs::read_dir(&pending)?.collect::<Result<Vec<_>, _>>()?.into_iter().map(|e| e.file_name()).collect();
     names.sort_by_key(|n| *n == *crate::store::INTERNAL);
     for name in names {
         if name == *crate::store::INTERNAL {
-            for e in fs::read_dir(pending.join(&name))? {
-                let e = e?;
-                let dest = quiet.join(e.file_name());
-                if !dest.fs_exists() { fs::rename(e.path(), dest)?; }
+            let mut inner: Vec<_> = fs::read_dir(pending.join(&name))?.collect::<Result<Vec<_>, _>>()?.into_iter().map(|e| e.file_name()).collect();
+            inner.sort_by_key(|n| n == "format.json");
+            for n in inner {
+                let dest = quiet.join(&n);
+                if !dest.fs_exists() { fs::rename(pending.join(&name).join(&n), dest)?; }
             }
             continue;
         }
@@ -142,11 +166,11 @@ mod tests {
     #[test]
     fn existing_library_is_never_reseeded() {
         let root = fdl_core::vfs::temp_dir().join(format!("qmd-guides-{}", uuid::Uuid::new_v4()));
-        super::initialize(&root).unwrap();
+        super::initialize(&root, false).unwrap();
         let all = docs(&root);
         let first = all[0].clone();
         fdl_core::vfs::write(&first, "<title>mine</title>").unwrap();
-        super::initialize(&root).unwrap();
+        super::initialize(&root, false).unwrap();
         assert_eq!(fdl_core::vfs::read_to_string(&first).unwrap(), "<title>mine</title>");
         // Every note and folder deleted: `.quiet/` still says it is a library.
         for e in fdl_core::vfs::read_dir(&root).unwrap() {
@@ -154,14 +178,29 @@ mod tests {
             if p.file_name().unwrap().to_string_lossy().starts_with('.') { continue; }
             if p.fs_is_dir() { fdl_core::vfs::remove_dir_all(p).unwrap(); } else { fdl_core::vfs::remove_file(p).unwrap(); }
         }
-        super::initialize(&root).unwrap();
+        super::initialize(&root, false).unwrap();
         assert_eq!(docs(&root).len(), 0);
         fdl_core::vfs::remove_dir_all(&root).unwrap();
     }
 
-    /// The seeded library opens as it is (FORMAT 4, no migration): every
-    /// guide listed in its folder, links resolved to the documents, names
-    /// following the store's rules.
+    /// build.py packs the guides in the format the store writes, their
+    /// metadata as one device's shards: a new library has nothing to upgrade.
+    #[test]
+    fn guides_are_in_the_current_format() {
+        for files in [super::FILES, super::zh::FILES] {
+            let (_, marker) = files.iter().find(|(n, _)| *n == ".quiet/format.json").unwrap();
+            let marker: serde_json::Value = serde_json::from_slice(marker).unwrap();
+            assert_eq!(marker["format"], fdl_core::store::FORMAT, "rebuild the guides with shared-mock/guides/build.py");
+            assert!(marker.get("id").is_none(), "each library gets its own id when seeded");
+            let meta: Vec<&str> = files.iter().map(|(n, _)| *n).filter(|n| n.starts_with(".quiet/") && *n != ".quiet/format.json").collect();
+            assert!(meta.iter().all(|n| n.starts_with(&format!(".quiet/meta/{}/", super::BUNDLED_DEVICE))), "{meta:?}");
+            assert!(meta.len() > 1);
+        }
+    }
+
+    /// The seeded library opens as it is, nothing upgraded or written again
+    /// in its metadata: every guide listed in its folder, in build.py's order,
+    /// links resolved to the documents, names following the store's rules.
     #[test]
     fn seeded_library_opens_with_its_folders_and_links() {
         for chinese in [false, true] { seeded_library_opens(chinese); }
@@ -170,23 +209,60 @@ mod tests {
     fn seeded_library_opens(chinese: bool) {
         let root = fdl_core::vfs::temp_dir().join(format!("qmd-guides-open-{}", uuid::Uuid::new_v4()));
         super::seed(&root, chinese).unwrap();
+        let quiet = root.join(crate::store::INTERNAL);
+        let me = crate::store::device().id;
+        assert_eq!(fdl_core::vfs::read_dir(quiet.join("meta")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>(), std::slice::from_ref(&me));
+        let shared = || (tree(&quiet.join("meta")), fdl_core::vfs::read(quiet.join("format.json")).unwrap());
+        let before = shared();
         let mut store = crate::store::Store::open_at(root.clone()).unwrap();
         let list = store.list();
         assert!(store.warnings.is_empty(), "{:?}", store.warnings);
+        // This computer's caches (`.quiet/local/`) aside.
+        assert!(shared() == before, "opening the seeded library rewrote its metadata");
+        assert_eq!(store.devices().iter().map(|d| d.device.id.clone()).collect::<Vec<_>>(), [me]);
+        // The top level in build.py's TOP order: the first guide, then its folders.
+        let top: Vec<_> = { let mut v: Vec<_> = list.iter().filter(|e| e.meta.parent.is_none()).collect(); v.sort_by_key(|e| e.meta.top_order); v.into_iter().map(|e| e.title.clone()).collect() };
+        assert_eq!(top[0], if chinese { "欢迎使用 Quiet" } else { "Welcome to Quiet" }, "{top:?}");
         let docs: Vec<_> = list.iter().filter(|e| e.meta.folder.is_none()).collect();
-        assert_eq!(docs.len(), super::files(chinese).iter().filter(|(n, _)| super::is_doc(n)).count());
+        assert_eq!(docs.len(), super::files(chinese).iter().filter(|(n, _)| super::is_page(n)).count());
+        // The examples beside the guides are files of their own kinds.
+        use fdl_core::store::DocKind;
+        assert!(docs.iter().any(|e| e.meta.markdown) && docs.iter().any(|e| e.meta.kind == DocKind::Board) && docs.iter().any(|e| e.meta.kind == DocKind::Table));
         assert!(list.iter().filter(|e| e.meta.folder.is_some()).count() >= 2);
         assert!(docs.iter().any(|e| e.meta.parent.is_some()));
         let ids: std::collections::HashSet<&str> = list.iter().map(|e| e.id.as_str()).collect();
         let links: Vec<_> = docs.iter().flat_map(|e| e.links.iter()).collect();
         assert!(!links.is_empty());
         for l in links { assert!(ids.contains(l.target.as_str()), "unresolved link {}", l.target); }
-        for e in &docs {
+        // So are the 数据库's 笔记 cells (the guide index's): each one a guide.
+        use fdl_core::table::{field, FieldType, Value};
+        let mut notes = 0;
+        for e in docs.iter().filter(|e| e.meta.kind == DocKind::Table) {
+            let base = fdl_core::table::sqlite::load(&store.file_path(&e.id).unwrap()).unwrap();
+            for t in &base.tables { for f in t.fields.iter().filter(|f| f.ty == FieldType::Note) { for r in &t.records {
+                let Value::Text(href) = r.get(f.id) else { continue };
+                let rel = field::note_rel(&e.meta.rel, href);
+                assert!(docs.iter().any(|d| Some(&d.meta.rel) == rel.as_ref() && d.meta.kind == DocKind::Doc), "{}: {href} is no guide", e.meta.rel);
+                notes += 1;
+            } } }
+        }
+        assert!(notes >= 10, "{notes} 笔记 cells");
+        for e in docs.iter().filter(|e| !e.meta.named_by_file()) {
             let name = store.file_path(&e.id).unwrap().file_stem().unwrap().to_string_lossy().into_owned();
             assert_eq!(name, crate::store::file_name_for(&e.title), "build.py names {} differently", e.title);
         }
         assert!(!root.join("docs").fs_exists() && !root.join("index.json").fs_exists());
         fdl_core::vfs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Every file under `dir` with its contents.
+    fn tree(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut out = std::collections::BTreeMap::new();
+        for e in fdl_core::vfs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.fs_is_dir() { out.extend(tree(&p)); } else if p.file_name().unwrap() != ".lock" { out.insert(p.clone(), fdl_core::vfs::read(&p).unwrap()); }
+        }
+        out
     }
 
     /// Every Mac-only passage still exists, and the Windows guides keep no Mac
@@ -210,11 +286,17 @@ mod tests {
     /// English library brings along.
     #[test]
     fn chinese_guides_match_the_english_ones() {
-        let index = |files: &[(&str, &[u8])]| -> Vec<serde_json::Value> {
-            let (_, json) = files.iter().find(|(n, _)| *n == ".quiet/index.json").unwrap();
-            let map: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(json).unwrap();
-            let mut v: Vec<_> = map.into_values().map(|mut m| { m.as_object_mut().unwrap().retain(|k, _| !matches!(k.as_str(), "created" | "modified")); m }).collect();
-            v.sort_by_key(|m| m["id"].as_str().unwrap().to_string());
+        // Each item's fields from the shards, but its path, times and the stamps.
+        let index = |files: &[(&str, &[u8])]| -> Vec<(String, serde_json::Value)> {
+            let mut v = vec![];
+            for (n, json) in files.iter().filter(|(n, _)| n.starts_with(".quiet/meta/") && !n.ends_with("/device.json")) {
+                let shard: serde_json::Value = serde_json::from_slice(json).unwrap();
+                for (id, fields) in shard["items"].as_object().unwrap() {
+                    let f: serde_json::Map<_, _> = fields.as_object().unwrap().iter().filter(|(k, _)| !matches!(k.as_str(), "created" | "modified" | "path")).map(|(k, w)| (k.clone(), w[0].clone())).collect();
+                    v.push((format!("{n} {id}"), f.into()));
+                }
+            }
+            v.sort_by(|a, b| a.0.cmp(&b.0));
             v
         };
         assert_eq!(index(super::zh::FILES), index(super::FILES));
@@ -235,7 +317,7 @@ mod tests {
     #[test]
     fn simultaneous_first_launches() {
         let root = fdl_core::vfs::temp_dir().join(format!("fdl-guides-{}", uuid::Uuid::new_v4()));
-        let runs: Vec<_> = (0..4).map(|_| { let root = root.clone(); std::thread::spawn(move || super::initialize(&root)) }).collect();
+        let runs: Vec<_> = (0..4).map(|_| { let root = root.clone(); std::thread::spawn(move || super::initialize(&root, false)) }).collect();
         for r in runs { r.join().unwrap().unwrap(); }
         let count = super::FILES.iter().filter(|(n, _)| super::is_doc(n)).count();
         assert!(count > 0);
@@ -243,7 +325,7 @@ mod tests {
         assert!(!root.join(".guides-pending").fs_exists());
         // A library with content is never reseeded.
         for p in docs(&root) { fdl_core::vfs::remove_file(p).unwrap(); }
-        super::initialize(&root).unwrap();
+        super::initialize(&root, false).unwrap();
         assert_eq!(docs(&root).len(), 0);
         let _ = fdl_core::vfs::remove_dir_all(&root);
     }

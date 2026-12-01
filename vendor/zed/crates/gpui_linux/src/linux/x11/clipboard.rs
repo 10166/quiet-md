@@ -77,7 +77,7 @@ x11rb::atom_manager! {
         TEXT,
         TEXT_MIME_UNKNOWN: b"text/plain",
 
-        // HTML: b"text/html",
+        HTML: b"text/html",
         // URI_LIST: b"text/uri-list",
 
         PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
@@ -994,6 +994,24 @@ impl Clipboard {
         self.inner.write(data, selection, wait)
     }
 
+    /// quiet.md: the text with a `text/html` target beside it.
+    pub(crate) fn set_text_html(
+        &self,
+        message: String,
+        html: Option<String>,
+        selection: ClipboardKind,
+        wait: WaitConfig,
+    ) -> Result<()> {
+        let mut data = vec![ClipboardData {
+            bytes: message.into_bytes(),
+            format: self.inner.atoms.UTF8_STRING,
+        }];
+        if let Some(html) = html {
+            data.push(ClipboardData { bytes: html.into_bytes(), format: self.inner.atoms.HTML });
+        }
+        self.inner.write(data, selection, wait)
+    }
+
     fn image_format_atom(&self, format: ImageFormat) -> Atom {
         match format {
             ImageFormat::Png => self.inner.atoms.PNG__MIME,
@@ -1069,7 +1087,11 @@ impl Clipboard {
         } else {
             String::from_utf8(result.bytes).map_err(|_| Error::ConversionFailure)?
         };
-        Ok(ClipboardItem::new_string(text))
+        // quiet.md: the formatted version beside the text, when the owner has one.
+        let html = self.inner.read(&[self.inner.atoms.HTML], selection).ok().and_then(|d| crate::linux::platform::clipboard_html(&d.bytes));
+        let mut string = gpui::ClipboardString::new(text);
+        string.html = html;
+        Ok(ClipboardItem { entries: vec![gpui::ClipboardEntry::String(string)] })
     }
 
     pub fn is_owner(&self, selection: ClipboardKind) -> bool {

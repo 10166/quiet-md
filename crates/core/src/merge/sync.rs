@@ -202,9 +202,11 @@ pub fn merge_meta(base: &Meta, local: &Meta, remote: &Meta) -> Meta {
     out.created = created;
     out.modified = local.modified.max(remote.modified);
     out.pinned = pick_bool(base.pinned, local.pinned, remote.pinned);
+    let remote_pin = local.pin_order == base.pin_order || (remote.pin_order != base.pin_order && remote.modified > local.modified);
+    out.pin_order = if out.pinned { (if remote_pin { &remote.pin_order } else { &local.pin_order }).clone() } else { None };
     out.starred = pick_u64(base.starred, local.starred, remote.starred);
     out.order = pick_u64(base.order, local.order, remote.order);
-    out.root_order = pick_opt_u64(base.root_order, local.root_order, remote.root_order);
+    out.top_order = pick_opt_u64(base.top_order, local.top_order, remote.top_order);
     out.width = pick_val(&base.width, &local.width, &remote.width);
     out.catalogue_closed = pick_bool(base.catalogue_closed, local.catalogue_closed, remote.catalogue_closed);
     out.reading = pick_bool(base.reading, local.reading, remote.reading);

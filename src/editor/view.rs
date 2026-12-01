@@ -8,7 +8,7 @@ use super::menus::{self, SlashKind};
 use super::text::{LayoutCache, hit_test};
 use crate::docxml;
 use crate::theme;
-use crate::input::{TextField, TextFieldEvent};
+use crate::input::{TextField, TextFieldEvent, clamp_range, from16, live_marked, to16};
 use crate::model::*;
 use crate::store::PageWidth;
 use gpui::*;
@@ -29,6 +29,8 @@ pub enum EditorEvent {
     /// A 子页面列表 item or an @文档 link was clicked.
     OpenDoc(String),
     OpenRelative(String),
+    /// An attachment Quiet edits itself (`local_files::opens_here`): in a window of its own.
+    OpenFile(std::path::PathBuf),
     /// A 反向引用 line: that document, scrolled to its nth block.
     OpenDocAt(String, usize),
     /// The reference list's close button.
@@ -37,8 +39,6 @@ pub enum EditorEvent {
     Mode(bool),
     /// 选择要展示的文档信息 / 隐藏文档信息 changed the info row.
     Info(crate::store::InfoRow),
-    /// The editor showed a toast (the workspace drops its own).
-    Toast,
     /// A 创建副本 button was clicked.
     Duplicate,
     /// A standalone 画板 was closed (退出 / Esc): go back to where it is.
@@ -51,6 +51,12 @@ pub enum EditorEvent {
     StartComment { target: super::core::CommentTarget, quote: String },
     /// User clicked a comment highlight or block comment badge in the editor.
     FocusComment(String),
+    /// Esc in 专注模式 with nothing else to cancel: leave it.
+    FocusEscape,
+    /// A 数据库 made, trashed or restored a note for a 笔记 cell: the library's lists are read again.
+    LibraryChanged,
+    /// A note edited in a 数据库's record panel was saved: its row follows.
+    NoteSaved(Box<crate::table::NoteSaved>),
 }
 
 /// A child page shown by 子页面列表 blocks.
@@ -69,6 +75,9 @@ pub struct Slash {
     pub trigger: usize,
     pub start: usize,
     pub selected: usize,
+    /// → on 表格 or 分栏 opened its size picker (the "+" panel shows it on hover; here Enter
+    /// inserts the default and → asks for a size).
+    pub pick: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,6 +155,19 @@ pub type BoundsMap = Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ScrollIntent { RevealCaret, PreserveViewport }
 
+/// Feishu's 框选: a drag that starts in the page's margin draws a box and selects the blocks it spans.
+#[derive(Clone, Copy)]
+pub(super) struct Marquee {
+    /// Where it was pressed, and the page's scroll then (the box's corner moves with the page).
+    pub from: Point<Pixels>,
+    pub scroll: Pixels,
+    /// The block nearest the press: the selection's anchor.
+    pub anchor: BlockId,
+    /// Past the few points a click may wander: drawing.
+    pub on: bool,
+    pub at: Point<Pixels>,
+}
+
 pub struct Editor {
     pub core: Core,
     pub focus: FocusHandle,
@@ -170,7 +192,7 @@ pub struct Editor {
     /// Slash / "+" menu list (keyboard selection is kept in view).
     pub slash_scroll: ScrollHandle,
     /// The slash menu's scrollbar: when the list last scrolled (or opened) and the offset then.
-    pub slash_bar: Cell<Option<(std::time::Instant, f32)>>,
+    pub slash_bar: std::rc::Rc<crate::design::ScrollBar>,
     /// Sideways scroll of each unwrapped code block, and its scrollbar.
     pub code_hscroll: RefCell<HashMap<BlockId, (ScrollHandle, Rc<super::scrollbar::Scrollbar>)>>,
     pub mention_scroll: ScrollHandle,
@@ -183,6 +205,8 @@ pub struct Editor {
     pub probes: RefCell<Vec<(super::overlays::Probe, Option<Bounds<Pixels>>)>>,
     pub marked: Option<(BlockId, Range<usize>)>,
     pub dragging: bool,
+    /// A press beside the text column (`beside_column`): its drag selects blocks (`marquee_to`).
+    pub(super) marquee: Option<Marquee>,
     /// A touch long press selected a word and its drag extends the selection (iOS).
     pub(super) long_press: bool,
     /// Text drag: the pointer's last position and when the page last scrolled
@@ -213,10 +237,32 @@ pub struct Editor {
     pub menu_hovered: bool,
     /// Toolbar suppressed after typing / Esc until the selection changes.
     pub toolbar_hidden: bool,
+    /// The window is in 专注模式: Esc with nothing else to cancel leaves it (`EditorEvent::FocusEscape`).
+    pub focus_mode: bool,
     /// Typing hides the mouse pointer until it moves, as browsers do, so the
     /// I-beam left where the user clicked doesn't sit on top of the new text.
     pub pointer_hidden: bool,
     pub autoscroll: bool,
+    /// 打字机模式's glide toward the middle (丰富 motion): when the last step
+    /// ran, where the page stood before it and for how many frames it hasn't
+    /// moved (`apply_reveal`).
+    pub(super) glide: Option<(web_time::Instant, Pixels, u8)>,
+    /// The space below the last block this frame (`below_height`).
+    pub(super) below_h: f32,
+    /// 放大 / 缩小's percentage and when it was shown (`zoom_badge_el`).
+    pub(super) zoom_badge: Option<(u32, web_time::Instant)>,
+    /// ⌘-wheel and pinch towards the next 放大 / 缩小 step (`zoom_gesture`): a part of one step.
+    pub(super) zoom_acc: f32,
+    /// 段落聚焦: the rows kept clear this frame, and the ones before with when
+    /// that changed while the fade runs (`sync_lit`).
+    pub(super) lit: Option<(usize, usize)>,
+    pub(super) lit_fade: Option<((usize, usize), web_time::Instant)>,
+    /// 打字机模式: the caret's line was last brought to the middle (a wheel or a
+    /// click puts it elsewhere); the page's size last frame; a resize asks for
+    /// the line back without a glide.
+    pub(super) tw_centred: bool,
+    pub(super) tw_size: Option<Size<Pixels>>,
+    pub(super) tw_snap: bool,
     /// Last applied (text color, background) from the color panel.
     pub last_color: (Option<ColorName>, Option<ColorName>),
     pub last_lang: String,
@@ -228,6 +274,7 @@ pub struct Editor {
     pub lang_field: Entity<TextField>,
     pub emoji_field: Entity<TextField>,
     pub emoji_scroll: ScrollHandle,
+    pub emoji_bar: std::rc::Rc<crate::design::ScrollBar>,
     /// The emoji search box was clicked or typed into (draws its focus ring).
     pub emoji_search_active: bool,
     pub(super) cover_ui: super::cover::CoverUi,
@@ -255,12 +302,18 @@ pub struct Editor {
     /// Heading just clicked in the catalogue.
     pub(super) cat_jump: Option<BlockId>,
     pub(super) cat_scroll: UniformListScrollHandle,
+    /// The outline's scrollbar (the shared one).
+    pub(super) cat_bar: Rc<crate::design::ScrollBar>,
     pub(super) scrollbar: Rc<super::scrollbar::Scrollbar>,
     /// Column-gap hover: (grid, gap index, over the 新增分栏 circle).
     pub(super) gap_hover: Option<(BlockId, usize, bool)>,
     pub(super) col_drag: Option<super::grid::ColDrag>,
     /// Blocks moved by their handle.
     pub(super) block_drag: Option<super::drag::BlockDrag>,
+    /// Blocks sliding aside for dragged blocks and gliding in once dropped.
+    pub(super) drag_fx: RefCell<super::drag::DragFx>,
+    /// The first and last top-level blocks the page drew rows of this frame.
+    pub(super) rendered_top: Cell<Option<(usize, usize)>>,
     /// Blocks just dropped, flashing since.
     pub(super) drop_flash: Option<(Vec<BlockId>, web_time::Instant)>,
     /// The fold arrow turning after a click: block → start.
@@ -276,7 +329,7 @@ pub struct Editor {
     pub(super) cd: super::countdown::CdUi,
     pub(super) boards: super::board::BoardUi,
     pub(super) datatables: super::datatable::DataTablesUi,
-    /// A standalone 数据表 (`.sqlite`): its table fills the pane.
+    /// A standalone 数据库 (`.sqlite`): its table fills the pane.
     pub table_file: bool,
     pub(super) btn: super::button::BtnUi,
     pub(super) rm: super::reminder::RmUi,
@@ -328,20 +381,6 @@ impl Focusable for Editor {
     }
 }
 
-fn to16(s: &str, o: usize) -> usize {
-    s[..s.floor_char_boundary(o.min(s.len()))].encode_utf16().count()
-}
-
-fn from16(s: &str, o16: usize) -> usize {
-    let mut n = 0;
-    for (i, ch) in s.char_indices() {
-        if n >= o16 {
-            return i;
-        }
-        n += ch.len_utf16();
-    }
-    s.len()
-}
 
 fn looks_like_url(q: &str) -> bool {
     q.contains("://") || q.starts_with("www.") || (q.contains('@') && q.contains('.'))
@@ -441,7 +480,7 @@ impl Editor {
             focus: cx.focus_handle(),
             cache: Default::default(),
             block_bounds: Default::default(),
-            list: ListState::new(0, ListAlignment::Top, px(600.)),
+            list: ListState::new(0, ListAlignment::Top, px(super::scrollbar::OVERDRAW)),
             items: vec![],
             item_keys: vec![],
             items_key: None,
@@ -449,7 +488,7 @@ impl Editor {
             frame: Default::default(),
             code_rows: HashMap::new(),
             slash_scroll: ScrollHandle::new(),
-            slash_bar: Cell::new(None),
+            slash_bar: std::rc::Rc::new(crate::design::ScrollBar::rounded(crate::design::geo().menu_r)),
             code_hscroll: Default::default(),
             mention_scroll: ScrollHandle::new(),
             links: Default::default(),
@@ -458,6 +497,7 @@ impl Editor {
             probes: RefCell::new(vec![]),
             marked: None,
             dragging: false,
+            marquee: None,
             long_press: false,
             drag_at: None,
             drag_scrolled: None,
@@ -476,8 +516,18 @@ impl Editor {
             menu: None,
             menu_hovered: false,
             toolbar_hidden: false,
+            focus_mode: false,
             pointer_hidden: false,
             autoscroll: false,
+            glide: None,
+            below_h: 200.,
+            zoom_badge: None,
+            zoom_acc: 0.,
+            lit: None,
+            lit_fade: None,
+            tw_centred: false,
+            tw_size: None,
+            tw_snap: false,
             last_color: (None, Some(ColorName("light-yellow".into()))),
             last_lang: "Plain Text".into(),
             link_field,
@@ -488,6 +538,7 @@ impl Editor {
             lang_field,
             emoji_field,
             emoji_scroll: ScrollHandle::new(),
+            emoji_bar: std::rc::Rc::new(crate::design::ScrollBar::rounded(0.)),
             emoji_search_active: false,
             cover_ui: super::cover::CoverUi::new(),
             find: None,
@@ -507,16 +558,19 @@ impl Editor {
             cat_seen: ((usize::MAX, 0), TITLE),
             cat_jump: None,
             cat_scroll: UniformListScrollHandle::new(),
+            cat_bar: Default::default(),
             scrollbar: Rc::default(),
             gap_hover: None,
             col_drag: None,
             block_drag: None,
+            drag_fx: Default::default(),
+            rendered_top: Cell::new(None),
             drop_flash: None,
             fold_anim: None,
             col_anim: HashMap::default(),
             tables: Default::default(),
             captions: HashMap::new(),
-            img: super::image::ImageUi::new(cx),
+            img: super::image::ImageUi::new(window.window_handle(), cx),
             file: super::file::FileUi::new(),
             svg_code_open: Default::default(),
             heading_orders: Default::default(),
@@ -656,6 +710,7 @@ impl Editor {
     pub fn receive_document(&mut self, core: &Core, cx: &mut Context<Self>) {
         let sel = self.core.sel;
         let generation = self.core.generation;
+        let board_at = self.open_board_at();
         self.core = core.clone();
         self.core.sel = sel;
         self.core.block_sel = None;
@@ -672,6 +727,7 @@ impl Editor {
         self.slash = None;
         self.cat_generation = None;
         self.ro_doc = self.read_only.then(|| self.core.doc.clone());
+        self.follow_open_board(board_at, cx);
         self.refresh_find(false, cx);
         cx.notify();
     }
@@ -725,6 +781,24 @@ impl Editor {
         }
         self.restart_blink(window, cx);
         cx.notify();
+    }
+
+    /// 打字机模式 was switched: the page pads its end for it, and turning it on
+    /// brings the caret's line to the middle at once.
+    pub fn typewriter_changed(&mut self, cx: &mut Context<Self>) {
+        self.glide = None;
+        self.items_key = None;
+        if crate::settings::typewriter() && self.reveal.is_none() { self.autoscroll = true; }
+        cx.notify();
+    }
+
+    /// The wheel takes over from a glide under way: the page stays where the
+    /// user scrolled it until the caret moves again.
+    pub(super) fn wheel_stops_glide(&mut self) {
+        self.tw_centred = false;
+        if self.glide.take().is_some() && matches!(self.reveal, Some((super::render::Reveal::Caret, _))) {
+            self.reveal = None;
+        }
     }
 
     /// 重命名 from the sidebar: swap the title text as one undoable edit,
@@ -837,7 +911,7 @@ impl Editor {
         let ranked: Vec<usize> =
             ranked.into_iter().filter(|i| menus::SLASH_ITEMS[*i].group != 0 || menus::basic_visible(menus::SLASH_ITEMS[*i].kind, grid, with_text))
                 .filter(|i| !self.markdown || menus::markdown_ok(menus::SLASH_ITEMS[*i].kind))
-                .filter(|i| crate::DATATABLE || menus::SLASH_ITEMS[*i].kind != SlashKind::DataTable).collect();
+                .collect();
         let mut groups: Vec<usize> = vec![];
         for i in &ranked {
             let g = menus::SLASH_ITEMS[*i].group;
@@ -881,7 +955,7 @@ impl Editor {
         let text = &self.core.text_of(h.block).unwrap().text;
         let before = &text[..trigger];
         if before.is_empty() || before.ends_with(char::is_whitespace) {
-            self.slash = Some(Slash { block: h.block, trigger, start: h.offset, selected: 0 });
+            self.slash = Some(Slash { block: h.block, trigger, start: h.offset, selected: 0, pick: false });
             self.slash_scroll.set_offset(Point::default());
         }
     }
@@ -903,6 +977,11 @@ impl Editor {
         if self.slash.is_none() && !add {
             return false;
         }
+        // While the input method composes, its keys are its own (Enter commits the letters); the
+        // menu keeps the match for the Enter after.
+        if self.marked.is_some() && self.slash.is_some() {
+            return false;
+        }
         let grid = self.slash_grid();
         let results = self.slash_results();
         let n = results.len();
@@ -914,6 +993,7 @@ impl Editor {
         let set = |e: &mut Editor, v: usize| {
             if let Some(s) = &mut e.slash {
                 s.selected = v;
+                s.pick = false;
             } else if let Some(Menu::Add { selected, .. }) = &mut e.menu {
                 *selected = v;
             }
@@ -943,6 +1023,15 @@ impl Editor {
         // items in order, ↑ / ↓ move a whole row inside the grid (issue #4).
         let cells = if grid { results.iter().take_while(|i| menus::SLASH_ITEMS[**i].group == 0).count() } else { 0 };
         let (prev, next) = (if cur >= n { n.saturating_sub(1) } else { (cur + n - 1) % n.max(1) }, if cur >= n { 0 } else { (cur + 1) % n.max(1) });
+        // In the filtered list → on 表格 or 分栏 opens its size picker, ← shuts it.
+        let sized = results.get(cur).is_some_and(|i| matches!(menus::SLASH_ITEMS[*i].kind, menus::SlashKind::Table | menus::SlashKind::Grid));
+        if let Some(s) = self.slash.as_mut().filter(|_| !grid && !add) {
+            match key {
+                ListKey::Right if sized => { s.pick = true; cx.notify(); return true }
+                ListKey::Left if s.pick => { s.pick = false; cx.notify(); return true }
+                _ => {}
+            }
+        }
         let key = match key {
             ListKey::Left | ListKey::Right if !grid => ListKey::Close,
             k => k,
@@ -964,6 +1053,12 @@ impl Editor {
                     let kind = menus::SLASH_ITEMS[*i].kind;
                     self.run_slash(kind, window, cx);
                     return true;
+                }
+                // Nothing matches: Enter is the page's again (a new line), the menu gone.
+                None if !add => {
+                    self.slash = None;
+                    cx.notify();
+                    return false;
                 }
                 None => {
                     self.slash = None;
@@ -1111,7 +1206,7 @@ impl Editor {
                 self.changed(window, cx);
                 return self.open_board(nid, window, cx);
             }
-            // an empty 数据表 in a file of its own, shown in the page
+            // an empty 数据库 in a file of its own, shown in the page
             SlashKind::DataTable => {
                 let Some(src) = new_table_file() else { return };
                 let nid = self.core.insert_block(Block::new(BlockKind::DataTable(crate::table::TableRef::new(src)), RichText::default()));
@@ -1343,7 +1438,7 @@ impl Editor {
     ) {
         self.core.checkpoint(core::EditKind::Other);
         if let Some(b) = self.core.block_mut(block)
-            && let BlockKind::Callout { emoji, bg, border, text_color } = &mut b.kind
+            && let BlockKind::Callout { emoji, bg, border, text_color, .. } = &mut b.kind
         {
             let old = emoji.clone();
             f(bg, border, text_color, emoji);
@@ -1519,6 +1614,12 @@ impl Editor {
         }
         if extend && h.block != TITLE {
             drop(cache);
+            // Past a table cell's first / last line it selects that one cell (Feishu).
+            if let Some(s) = self.core.cell_edge_sel(h.block, down) {
+                self.core.select_cells(s);
+                self.goal_x = None;
+                return;
+            }
             let len = self.core.len_of(h.block);
             // At the edge of a block Shift+↑/↓ goes to the block edge first, then into block selection.
             if us[i].text && !down && h.offset > 0 {
@@ -1816,6 +1917,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // a key's edit ends a composition: its range would outlive the text (#505)
+        self.marked = None;
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -1835,6 +1938,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // a key's edit ends a composition: its range would outlive the text (#505)
+        self.marked = None;
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -1853,6 +1958,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // a key's edit ends a composition: its range would outlive the text (#505)
+        self.marked = None;
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -1869,6 +1976,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // a key's edit ends a composition: its range would outlive the text (#505)
+        self.marked = None;
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -1894,6 +2003,8 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        // a key's edit ends a composition: its range would outlive the text (#505)
+        self.marked = None;
         if self.cropping() {
             return self.cancel_crop(cx);
         }
@@ -2009,6 +2120,9 @@ impl Editor {
             self.menu = None;
         } else if self.find.is_some() {
             return self.close_find(window, cx);
+        } else if self.focus_mode && self.core.cell_sel.is_none() && !self.core.in_block_mode() && (self.read_only || self.core.sel.is_collapsed()) {
+            // 专注模式: the first Esc leaves it instead of selecting the block
+            return cx.emit(EditorEvent::FocusEscape);
         } else if self.read_only {
             // Nothing to select blocks for.
             self.core.sel = Selection::caret(self.core.sel.head);
@@ -2038,18 +2152,9 @@ impl Editor {
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        let cells = self.core.cell_sel.is_some();
-        let blocks = if cells { self.core.selected_cells_content() } else { self.core.selected_blocks_content() };
-        let text = if self.core.in_block_mode() || cells {
-            Document { blocks: blocks.clone(), ..Default::default() }.plain_text()
-        } else {
-            if self.core.sel.is_collapsed() {
-                return false;
-            }
-            self.core.selected_text()
-        };
-        let xml = docxml::serialize(&Document { blocks, ..Default::default() });
-        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, xml));
+        let Some((text, blocks)) = self.core.copied() else { return false };
+        let doc = Document { blocks, ..Default::default() };
+        cx.write_to_clipboard(crate::clipboard::copied(text, docxml::serialize(&doc), &doc.blocks));
         true
     }
 
@@ -2064,7 +2169,7 @@ impl Editor {
             *f = crate::clipboard::FakeClipboard { text: xml, ..Default::default() };
             return true;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, xml));
+        cx.write_to_clipboard(crate::clipboard::copied(text, xml, &doc.blocks));
         true
     }
 
@@ -2076,7 +2181,7 @@ impl Editor {
         let blocks = if cells { self.core.selected_cells_content() } else if whole { self.core.doc.blocks.clone() } else { self.core.selected_blocks_content() };
         // A Markdown file's title is its file name, not a line in it.
         let title = (whole && !self.markdown).then(|| self.core.doc.title.plain_text());
-        let text = crate::markdown::clipboard(title.as_deref(), &blocks, &crate::store::Store::root_dir());
+        let text = crate::markdown::clipboard(title.as_deref(), &blocks, &crate::store::Store::active_dir());
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
@@ -2091,8 +2196,8 @@ impl Editor {
     fn on_space_cjk(&mut self, _: &k::SpaceCjk, window: &mut Window, cx: &mut Context<Self>) {
         if !self.guard(window, cx) || self.read_only { return; }
         let n = self.core.space_document();
-        if n == 0 { return self.toast(crate::settings::tr("没有需要加空格的地方", "No spaces to add"), cx); }
-        self.toast(&crate::localized_count!(n, "已加 {} 个空格", "Added {} space", "Added {} spaces", n), cx);
+        if n == 0 { return self.toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("空格都已加好", "Spacing is already right"), cx); }
+        self.toast_kind(crate::editor_ui::ToastKind::Success, &crate::localized_count!(n, "已加 {} 个空格", "Added {} space", "Added {} spaces", n), cx);
         self.changed_preserving_viewport(window, cx);
     }
 
@@ -2107,10 +2212,13 @@ impl Editor {
         if !self.guard(window, cx) || !self.copy_selection(cx) {
             return;
         }
+        self.marked = None;
         if self.core.cell_sel.is_some() {
             self.core.table_clear_cells();
         } else if self.core.in_block_mode() {
             self.core.delete_selected_blocks();
+        } else if self.core.caret_on_atomic() {
+            self.core.backspace();
         } else {
             self.core.delete_selection();
         }
@@ -2132,6 +2240,7 @@ impl Editor {
         if !self.guard(window, cx) {
             return;
         }
+        self.marked = None;
         let fake = crate::clipboard::FAKE_CLIPBOARD.lock().unwrap().clone();
         let item = if fake.is_some() { None } else { cx.read_from_clipboard() };
         let (text, meta, image) = match (&fake, &item) {
@@ -2172,7 +2281,7 @@ impl Editor {
         let html = match &fake {
             Some(f) => f.html.clone(),
             None if !plain && internal.is_none() && rich_target && !text.as_deref().is_some_and(crate::paste::has_math) => {
-                crate::clipboard::clipboard_html()
+                crate::clipboard::clipboard_html(item.as_ref())
             }
             None => None,
         };
@@ -2585,6 +2694,9 @@ impl Editor {
         self.link_ui.click = None;
         self.btn_press_reset();
         self.gap_press = None;
+        self.marquee = None;
+        // A click puts the caret where it lands, off the middle.
+        self.tw_centred = false;
         if !ev.modifiers.shift && self.button_press(ev.position) {
             // The caret stays; the action runs on release.
             window.prevent_default();
@@ -2597,6 +2709,17 @@ impl Editor {
             return cx.notify();
         }
         let Some((pos, at_row_end)) = self.pos_at(ev.position) else { return };
+        // A press on a cell's left edge selects that one cell (Feishu).
+        if ev.click_count == 1
+            && !ev.modifiers.shift
+            && let Some(s) = self.cell_edge_at(pos.block, ev.position)
+        {
+            self.core.select_cells(s);
+            self.goal_x = None;
+            self.dragging = false;
+            self.restart_blink(window, cx);
+            return cx.notify();
+        }
         let eq = self.cache.borrow().get(&pos.block).and_then(|l| l.equation_at(ev.position));
         if let Some(ix) = eq
             && !ev.modifiers.shift
@@ -2648,6 +2771,10 @@ impl Editor {
         // A click out of a `$x$` typed delimiters first makes it an equation.
         if self.core.equation_on_leave() { self.changed_preserving_viewport(window, cx); }
         self.dragging = ev.click_count == 1;
+        // Beside the text column a drag selects blocks instead (the caret above is a click's).
+        if self.dragging && !ev.modifiers.shift && self.beside_column(ev.position) {
+            self.marquee = self.top_block_near(ev.position.y).map(|anchor| Marquee { from: ev.position, scroll: self.list.scroll_px_offset_for_scrollbar().y, anchor, on: false, at: ev.position });
+        }
         self.restart_blink(window, cx);
         cx.notify();
     }
@@ -2735,6 +2862,9 @@ impl Editor {
 
     pub fn drag_to(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
         self.drag_at = Some(p);
+        if self.marquee.is_some() {
+            return self.marquee_to(p, cx);
+        }
         if self.cell_drag_to(p, cx) {
             return;
         }
@@ -2746,6 +2876,48 @@ impl Editor {
             self.caret_row_end = at_row_end.then_some((pos.block, pos.offset));
             cx.notify();
         }
+    }
+
+    /// Whether `p` is in the page's margin, beside every top-level block as drawn (the handles'
+    /// lane included): a drag from there is a marquee.
+    fn beside_column(&self, p: Point<Pixels>) -> bool {
+        let bb = self.block_bounds.borrow();
+        let (l, r) = self.core.doc.blocks.iter().filter_map(|b| bb.get(&b.id)).fold((f32::MAX, f32::MIN), |(l, r), b| (l.min(f32::from(b.left())), r.max(f32::from(b.right()))));
+        l <= r && self.list.viewport_bounds().contains(&p) && (f32::from(p.x) < l - 4. || f32::from(p.x) > r + 4.)
+    }
+
+    /// The top-level block drawn at height `y`, or the nearest one above or below.
+    fn top_block_near(&self, y: Pixels) -> Option<BlockId> {
+        let bb = self.block_bounds.borrow();
+        let y = f32::from(y);
+        self.core.doc.blocks.iter().filter_map(|b| bb.get(&b.id).map(|r| (b.id, r))).min_by(|(_, a), (_, b)| {
+            let d = |r: &Bounds<Pixels>| (f32::from(r.top()) - y).max(y - f32::from(r.bottom())).max(0.);
+            d(a).total_cmp(&d(b))
+        }).map(|(id, _)| id)
+    }
+
+    /// A marquee's drag: past a few points the box draws, and the blocks from the one it started
+    /// by to the one under the pointer are selected (Feishu), for 删除, 拖动, 复制 as a handle's are.
+    fn marquee_to(&mut self, p: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(m) = &mut self.marquee else { return };
+        m.at = p;
+        if !m.on {
+            let d = p - m.from;
+            if f32::from(d.x).hypot(f32::from(d.y)) <= 4. { return }
+            m.on = true;
+            self.link_ui.click = None;
+            self.toolbar_hidden = true;
+        }
+        let anchor = m.anchor;
+        if let Some(head) = self.top_block_near(p.y) { self.core.select_blocks(anchor, head); }
+        cx.notify();
+    }
+
+    /// The marquee's box (window coordinates), its first corner moving with the page.
+    pub(super) fn marquee_box(&self) -> Option<Bounds<Pixels>> {
+        let m = self.marquee.filter(|m| m.on)?;
+        let from = point(m.from.x, m.from.y + self.list.scroll_px_offset_for_scrollbar().y - m.scroll);
+        Some(Bounds::from_corners(point(from.x.min(m.at.x), from.y.min(m.at.y)), point(from.x.max(m.at.x), from.y.max(m.at.y))))
     }
 
     /// A text drag held near the page's top or bottom edge (or past it) scrolls
@@ -2785,6 +2957,7 @@ impl Editor {
             }
             self.link_ui.click = None;
             self.dragging = false;
+            self.marquee = None;
             self.drag_at = None;
             self.drag_scrolled = None;
             self.drag_active = None;
@@ -3182,9 +3355,7 @@ impl EntityInputHandler for Editor {
         _: &mut Context<Self>,
     ) -> Option<String> {
         let t = self.head_text()?;
-        let a = from16(&t, range.start);
-        let b = from16(&t, range.end);
-        let r = a.min(b)..a.max(b);
+        let r = clamp_range(&t, from16(&t, range.start)..from16(&t, range.end));
         actual.replace(to16(&t, r.start)..to16(&t, r.end));
         Some(t[r].to_string())
     }
@@ -3207,6 +3378,7 @@ impl EntityInputHandler for Editor {
             return None;
         }
         let t = self.core.text_of(*b)?;
+        let r = live_marked(&t.text, Some(r.clone()))?;
         Some(to16(&t.text, r.start)..to16(&t.text, r.end))
     }
 
@@ -3223,12 +3395,10 @@ impl EntityInputHandler for Editor {
         }
         let head = self.core.sel.head.block;
         let had_marked = self.marked.is_some();
-        if let Some((b, r)) = self.marked.take() {
-            if let Some(t) = self.core.text_of(b) {
-                let a = t.text.floor_char_boundary(r.start.min(t.len()));
-                let e = t.text.floor_char_boundary(r.end.min(t.len()));
-                self.core.sel = Selection { anchor: Pos::new(b, a.min(e)), head: Pos::new(b, a.max(e)) };
-            }
+        if let Some((b, r)) = self.marked.take()
+            && let Some(r) = self.core.text_of(b).and_then(|t| live_marked(&t.text, Some(r)))
+        {
+            self.core.sel = Selection { anchor: Pos::new(b, r.start), head: Pos::new(b, r.end) };
         } else if let Some(r16) = range
             && let Some(t) = self.head_text()
         {
@@ -3269,14 +3439,12 @@ impl EntityInputHandler for Editor {
         }
         let head = self.core.sel.head.block;
         let t = self.core.text_of(head).map(|t| t.text.clone()).unwrap_or_default();
-        let raw = match (&self.marked, range) {
-            (Some((b, r)), _) if *b == head => r.clone(),
+        let marked = self.marked.as_ref().filter(|(b, _)| *b == head).and_then(|(_, r)| live_marked(&t, Some(r.clone())));
+        let r = clamp_range(&t, match (marked, range) {
+            (Some(r), _) => r,
             (_, Some(r16)) => from16(&t, r16.start)..from16(&t, r16.end),
             _ => self.reported_range(&t).0,
-        };
-        let a = t.floor_char_boundary(raw.start.min(t.len()));
-        let b = t.floor_char_boundary(raw.end.min(t.len()));
-        let r = a.min(b)..a.max(b);
+        });
         self.core.replace_in_block(head, r.clone(), text);
         let had_marked = self.marked.is_some();
         self.marked = (!text.is_empty()).then(|| (head, r.start..r.start + text.len()));
@@ -3290,7 +3458,9 @@ impl EntityInputHandler for Editor {
             let b = from16(&t2, base + ns.end);
             self.core.sel = Selection { anchor: Pos::new(head, a), head: Pos::new(head, b) };
         }
-        self.slash = None;
+        // The "/" menu filters by what is being composed too (`table`, `biao` before the input
+        // method commits it), as by typed text; it closes only on what would close it then.
+        self.sync_slash();
         self.toolbar_hidden = true;
         self.changed(window, cx);
     }
@@ -3335,13 +3505,13 @@ fn guard<A: Action, F: Fn(&mut Editor, &A, &mut Window, &mut Context<Editor>) + 
 
 impl Editor { pub(crate) fn refresh_theme(&mut self) { self.items_key = None; self.menu = None; } }
 
-/// A blank `.sqlite` in the library's assets for a new 数据表 block; its path relative to the library.
+/// A blank `.sqlite` in the library's assets for a new 数据库 block; its path relative to the library.
 #[cfg(not(target_family = "wasm"))]
 fn new_table_file() -> Option<String> {
     let name = format!("{}.sqlite", uuid::Uuid::new_v4());
     let path = crate::store::Store::assets_dir().join(&name);
     crate::table::sqlite::create(&path, &crate::table::blank_base()).ok()?;
-    path.strip_prefix(crate::store::Store::root_dir()).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+    fdl_core::paths::portable_in(&path, &crate::store::Store::active_dir())
 }
 #[cfg(target_family = "wasm")]
 fn new_table_file() -> Option<String> { None }

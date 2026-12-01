@@ -98,7 +98,7 @@ fn drive(dir: &Path, report: &Path) -> anyhow::Result<bool> {
         let mut child = std::process::Command::new(&exe)
             .env(PHASE_ENV, phase.to_string()).env(DIR_ENV, &dir).env("QUIET_MD_HOME", &library)
             .env("QUIET_MD_LOG_DIR", dir.join("logs"))
-            .env_remove("FDL_SCRIPT").env_remove("QUIET_MD_UPDATE_URL").env_remove("QUIET_MD_ONBOARDING")
+            .env_remove("FDL_SCRIPT").env_remove("QUIET_MD_UPDATE_URL")
             .stdin(std::process::Stdio::null()).stdout(out.try_clone()?).stderr(out)
             .spawn()?;
         let t0 = Instant::now();
@@ -195,8 +195,6 @@ impl Run {
         scenario!(self, "search", self.search());
         scenario!(self, "import-markdown-and-folder", self.import());
         scenario!(self, "trash-and-restore", self.trash_restore());
-        // This fork ships 数据表: upstream's self-test dropped the scenario while it hides them.
-        #[cfg(feature = "datatable")]
         scenario!(self, "data-table-opens", self.data_table());
         scenario!(self, "board-opens", self.board());
         scenario!(self, "update-check-and-signature", self.update());
@@ -283,7 +281,7 @@ impl Run {
     /// An empty library is seeded with 开始指南, and the window draws.
     async fn first_launch(&mut self) -> Step {
         self.until("the guides in the list", 30, |w, _, _| !w.entries.is_empty()).await?;
-        let root = crate::store::Store::root_dir();
+        let root = crate::store::Store::active_dir();
         if !crate::guides::seeded(&root).map_err(|e| e.to_string())? { return Err("library not marked as seeded".into()) }
         let ids: Vec<String> = self.ws(|w, _, _| w.entries.iter().filter(|e| e.meta.folder.is_none()).map(|e| e.id.clone()).collect())?;
         if ids.len() < 3 { return Err(format!("only {} guide documents", ids.len())) }
@@ -395,7 +393,6 @@ impl Run {
     }
 
     /// 新建 › 数据表 opens into the table, which draws.
-    #[cfg(feature = "datatable")]
     async fn data_table(&mut self) -> Step {
         self.ws(|w, window, cx| w.create_table(None, window, cx))?;
         self.until("the table to open", 10, |w, _, cx| w.editor.as_ref().is_some_and(|e| { let e = e.read(cx); e.table_file && e.table_open() })).await?;

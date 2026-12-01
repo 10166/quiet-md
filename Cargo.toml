@@ -1,6 +1,6 @@
 [package]
 name = "quiet_md"
-version = "0.1.18"
+version = "0.2.1"
 edition = "2024"
 description = "A fast, local-first rich text notes app for macOS and Windows, drawn with GPUI and compatible with Feishu DocxXML"
 license = "MIT"
@@ -12,23 +12,18 @@ categories = ["text-editors"]
 
 # `devtools`: the FDL_SCRIPT driver for tools/harness (`cargo build --release
 # --features devtools`). Off in release builds: shipped apps cannot be scripted.
-# `datatable`: 数据表 (`.sqlite` tables, `BlockKind::DataTable`). Upstream keeps
-# it off until it is polished; this fork has shipped it on since 0.1.14, so it
-# stays a default. Off: no way to make one; existing ones show a read-only
-# placeholder and are left as they are (`crate::DATATABLE`).
 [features]
-default = ["datatable"]
 devtools = ["embed-xiaolai"]
 # `embed-xiaolai`: the board's CJK font (14 MB) compiled in instead of fetched
 # when first needed (src/font_downloads.rs). On with `devtools`, so harness
 # screenshots never depend on the network; off in shipped builds.
 embed-xiaolai = []
-datatable = []
 
 # `fdl_core` is the GPUI-free document engine; plain `cargo test` covers both.
 [workspace]
-members = ["crates/core", "crates/cli", "crates/sync-proto", "crates/sync-client", "crates/sync-server"]
+members = ["crates/core", "crates/cli", "crates/sync-proto", "crates/sync-client", "crates/sync-server", "vendor/xim-ctext"]
 # vendor/zed holds path dependencies with self-contained manifests, not members.
+# vendor/xim-ctext is a member so its tests run (vendor/xim-ctext/README.md).
 exclude = ["vendor", "tools/vendor-sync"]
 default-members = [".", "crates/core", "crates/cli", "crates/sync-proto", "crates/sync-client", "crates/sync-server"]
 
@@ -96,9 +91,11 @@ objc = "0.2"
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 gpui_apple = { path = "vendor/zed/crates/gpui_apple", features = ["font-kit"] }
 
-# A window-less text system for the bundled emoji font test (src/editor/emoji.rs).
+# A window-less text system for the bundled emoji font test (src/editor/emoji.rs)
+# and the system font test (src/theme.rs).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 gpui_wgpu = { path = "vendor/zed/crates/gpui_wgpu" }
+gpui_linux = { path = "vendor/zed/crates/gpui_linux" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-registry = "0.5"
@@ -108,6 +105,12 @@ windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gd
 
 # GPUI is vendored from the Zed repository: an upstream snapshot plus our
 # patch series, kept in sync by tools/vendor-sync (vendor/PATCHES.md).
+
+# zed-xim (GPUI's X11 input method client) crashed on any compound text but
+# UTF-8 and JIS, such as Rime's GB2312 through IBus (#465): our copy decodes
+# all of it and never fails (vendor/xim-ctext/README.md).
+[patch.crates-io]
+xim-ctext = { path = "vendor/xim-ctext" }
 
 # Shipped packages (scripts/release.sh and the other packaging scripts) build
 # with `--profile dist` into target/dist: whole-program LTO and no symbol table,

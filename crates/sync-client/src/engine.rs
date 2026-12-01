@@ -2396,6 +2396,9 @@ fn merge_doc_three_way(
     ));
 
     let m_bytes = match ext {
+        "sqlite" if local.4 == remote.4 || remote.4 == b_bytes => local.4.to_vec(),
+        "sqlite" if local.4 == b_bytes => remote.4.to_vec(),
+        "sqlite" => return None, // two different database files: preserve a conflict copy
         "excalidraw" => {
             let b_str = std::str::from_utf8(b_bytes).ok()?;
             let l_str = std::str::from_utf8(local.4).ok()?;

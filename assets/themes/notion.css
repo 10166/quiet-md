@@ -1,5 +1,5 @@
 /*
- * Quiet.md document theme: Notion
+ * Quiet document theme: Notion
  *
  * Based on Notion’s default light page: warm gray body text (#37352F), 16/24 typography,
  * a 708-wide column, system fonts, red inline code on gray, beige code blocks without line
@@ -119,7 +119,6 @@
   --token-size-cell-disabled: #e3edfd;
   --token-swatch-border: #00000014;
   --token-block-bg-area: #00000008;
-  --token-scrollbar-thumb: #00000038;
   --token-shadow: #00000014;
   --token-code-hover-ring: rgba(35, 131, 226, 0.35);
   --token-pinned: var(--notion-blue);
@@ -197,8 +196,8 @@ h3 {
 
 h4 {
   font-family: system-ui;
-  font-size: 16px;
-  line-height: 24px;
+  font-size: 18px;
+  line-height: 27px;
   font-weight: 600;
   color: inherit;
   margin-top: 12px;
@@ -220,7 +219,7 @@ h6 {
   font-size: 16px;
   line-height: 24px;
   font-weight: 600;
-  color: inherit;
+  color: var(--notion-secondary);
   margin-top: 8px;
   margin-bottom: 4px;
 }

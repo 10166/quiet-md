@@ -1,5 +1,5 @@
 /*
- * Quiet.md document theme: Obsidian
+ * Quiet document theme: Obsidian
  *
  * Based on Obsidian’s default light theme, using its variable names such as --text-normal
  * and --interactive-accent. Links, checkboxes and 2px quote rules use hsl(254 80% 68%).
@@ -121,7 +121,6 @@
   --token-size-cell-disabled: #e3edfd;
   --token-swatch-border: #00000014;
   --token-block-bg-area: #00000008;
-  --token-scrollbar-thumb: #00000038;
   --token-shadow: #00000014;
   --token-code-hover-ring: hsla(254, 80%, 68%, 0.35);
   --token-pinned: var(--interactive-accent);

@@ -1,25 +1,24 @@
 # Architecture
 
-Quiet.md is a single-process GPUI application with roughly 90,000 lines of Rust, including roughly 26,000 for whiteboards. A document is a tree of blocks in memory (`model.rs`) and a DocxXML file on disk (`docxml.rs`). The editor renders the tree as a virtualized list.
+Quiet is a single-process GPUI application with roughly 90,000 lines of Rust, including roughly 26,000 for whiteboards. A document is a tree of blocks in memory (`model.rs`) and a DocxXML file on disk (`docxml.rs`). The editor renders the tree as a virtualized list.
 
-The Cargo workspace contains six crates:
+The Cargo workspace contains the six application crates below and the vendored `xim-ctext` crate:
 
 - **`crates/core` (`fdl_core`, about 36,000 lines, including 20,000 for whiteboards)** contains the document model, DocxXML, editing and undo, the on-disk library, Markdown and HTML import, Markdown export, three-way merge (`merge.rs`) and sync storage bridge (`sync_bridge.rs`), and whiteboard/data-table models and algorithms. It builds and tests independently of GPUI with `cargo test -p fdl_core`. The fuzzer lives here too.
 - **`crates/sync-proto` (`quiet_sync_proto`)** defines cloud sync entities, wire protocol, Argon2id + XChaCha20-Poly1305 zero-knowledge envelope encryption, HKDF key derivation and recovery keys (`QMD1-...`).
 - **`crates/sync-client` (`quiet_sync_client`)** implements the offline-first async sync client: external SQLite state/outbox (`state_db.rs`), HTTPS client (`http.rs`), WebSocket push (`ws.rs`) and three-way merge orchestration via `LocalLibraryAdapter` (`engine.rs`).
 - **`crates/sync-server` (`quiet_sync_server`)** is a standalone self-hosted sync server binary built on Axum + WebSocket + SQLite WAL + pluggable local/S3 blob storage (`blob.rs`), with multi-user/multi-vault support, CAS/OCC, orphan blob GC (`gc.rs`), an embedded admin portal (`portal.rs` / `routes/admin.rs`), and primary-replica replication (`repl.rs` / `db_repl.rs` / `routes/repl.rs`).
 - **The root crate (`quiet_md`)** owns windows, views, rendering, menus, overlays, and the desktop cloud sync bridge and settings UI (`src/sync.rs`, `src/sync_ui.rs`). `main.rs` re-exports the core modules at the crate root, and `editor/mod.rs` re-exports `editor::core` and `editor::table_ops`. The application can therefore use paths such as `crate::model` and `super::core`.
-- **`crates/cli` (`quiet_cli`, the `quiet` binary)** is the library from the command line, for people and agents. Each command is one operation of `Session` (`session.rs`) with JSON in and out: documents and blocks there, 数据表 rows in `tables.rs`, boards in `boards.rs`, versions, the trash and import in `library.rs`. `quiet run` gives the same operations to a JavaScript script in an embedded QuickJS (`js.rs`, `prelude.js`) with no files or network; `quiet mcp` (`mcp.rs`) serves them as two MCP tools. Changes stay in memory until the command or script ends, then are written in one commit through `Store` (its write lock, versions and link rewriting); a file changed on disk in the meantime stops the commit. Edits go through `editor::Core`, as in the app. Block refs carry a fingerprint of the block (`#3~k7f2`) so a ref from an earlier read finds its block or fails. `src/guide.md` is the agents' guide, printed by `quiet skill`; `help.rs` holds each command's help. See [the CLI design](design/CLI.md).
+- **`crates/cli` (`quiet_cli`, the `quiet` binary)** is the library from the command line, for people and agents. Each command is one operation of `Session` (`session.rs`) with JSON in and out: documents and blocks there, 数据库 rows in `tables.rs`, boards in `boards.rs`, versions, the trash and import in `library.rs`. `quiet run` gives the same operations to a JavaScript script in an embedded QuickJS (`js.rs`, `prelude.js`) with no files or network; `quiet mcp` (`mcp.rs`) serves them as two MCP tools. Changes stay in memory until the command or script ends, then are written in one commit through `Store` (its write lock, versions and link rewriting); a file changed on disk in the meantime stops the commit. Edits go through `editor::Core`, as in the app. Block refs carry a fingerprint of the block (`#3~k7f2`) so a ref from an earlier read finds its block or fails. The agent skill lives at the top of the repository in `skills/quiet-md/` (installed with `npx skills add 10166/quiet-md`); its `references/guide.md` is compiled in and printed by `quiet guide`; `help.rs` holds each command's help. See [the CLI design](design/CLI.md).
 
 Dependencies flow from the application, the CLI and the sync client to core and sync-proto. Within the workspace, core may reference only core modules.
 
 ```text
 main.rs — window
-  ├─ onboarding.rs — first launch, replaced by Workspace in the same window after library selection
   └─ app.rs — Workspace (window root view)
        ├─ store.rs — library directories and .quiet/meta/ (see FORMAT.md) [core]
        ├─ meta.rs — FORMAT 5/6: metadata, deletions and hand order split by device, merged field by field [core]
-       ├─ sidebar / home / search / trash / tree / docmenu / docinfo / modes
+       ├─ sidebar / folder_page / search / trash / tree / docmenu / docinfo / modes
        └─ editor::Editor (view.rs) — open document
             └─ editor::Core (core.rs) — document, selection and undo stack [core]
 ```
@@ -33,7 +32,7 @@ main.rs — window
 | Editing engine | `editor/core.rs`, `editor/table_ops.rs` | Typing, deletion, merging, indentation, conversion, dragging, tables, folding, inline objects and undo. Lives in `fdl_core` for unit testing and fuzzing without GPUI. |
 | Editor view | `editor/view.rs` and other `editor/*` modules | Translates keyboard and pointer events into Core calls and handles overlays, menus and block interactions. |
 | Rendering | `editor/render.rs`, `editor/text.rs` | Reads blocks and creates GPUI elements. `text.rs` draws rich text. |
-| Application | `app.rs` and other top-level modules | Sidebar, home, search, trash, document tree, import, export and printing. Uses `Store` for disk I/O. |
+| Application | `app.rs` and other top-level modules | Sidebar, folder pages, search, trash, document tree, import, export and printing. Uses `Store` for disk I/O. |
 
 ## Editing flow
 
@@ -45,7 +44,7 @@ main.rs — window
    - Both paths emit `EditorEvent::Changed` for actual changes and refresh find results, the slash menu and the mention panel.
 4. `Workspace` receives `Changed` and calls `schedule_save`. After 500 ms, `flush()` writes to disk. On failure the document stays unsaved, the top bar shows the error and the app prompts before switching documents, creating one or quitting. The dialog offers retry, reload from disk or save a recovery copy. Reload resets editor state across windows showing the document. Quit checks all windows again after each resolved conflict and waits while conflicts remain. If a save still fails during system shutdown, the app writes the body to local app data in `quiet-md/recovery/<library-id>/`. Reopening that library creates a new recovery document and preserves the original on disk.
 
-After a successful write, `Store::save_now` snapshots the previous in-memory body in `history/<id>/`. Automatic snapshots are throttled to one every five minutes, with 1–30 snapshots per document and a 200 MiB library budget. A snapshot failure logs a warning without failing the save. Restoring a version first forces a snapshot of the current body, then uses the regular save path.
+After a successful write, `Store::save_now` snapshots the previous on-disk body in `history/<id>/`. Automatic snapshots of a library's own saves are throttled to one every five minutes; a text it read (opened, written elsewhere) is always kept, and so is what any other rewrite replaces (`Store::keep_version`: an external revision taken in, links rewritten by a move, a page back from the trash) and what the library wrote last when the document is left (`forget_loaded`). 1–30 snapshots per document and a 200 MiB library budget. A snapshot failure logs a warning without failing the save. Restoring a version first forces a snapshot of the current body, then uses the regular save path.
 
 The version history drawer follows the Google Docs/Feishu pattern. Selecting a snapshot previews it read-only in place, with optional change highlighting. The workspace's `preview: Option<Preview>` holds the original `Core` (document, caret, selection and undo stack) and reinstates it on return. During preview, `flush`, `schedule_save` and `sync_document` short-circuit to avoid writing historical content or sending it to sibling windows as current content.
 
@@ -91,7 +90,8 @@ This approach copies the entire document at each history step. A historical benc
 ## Memory and caches
 
 - A shared cache protects document images visible in any window. Above 64 MiB of offscreen decoded images it evicts the least recently used first. Other offscreen entries expire after 30 seconds. A sweep every two seconds also cleans the GPU atlas. Up to two decodes run concurrently and stale queued requests are skipped. Original images retain full resolution and animated images keep their decoding and playback behavior.
-- Images with explicit dimensions start loading when actually painted in the visible region. Images clipped out of home cards avoid early decoding. Home caches up to 128 recently used document previews.
+- Images with explicit dimensions start loading when actually painted in the visible region. Images clipped out of folder page cards avoid early decoding. Folder pages cache up to 128 recently used document previews.
+- A 数据库 on a folder page's card (a table file, or a block in a page) is the top-left of its grid in miniature (`table/still.rs`): `table::Still` holds only the rows and columns a card can show (the linked tables cut to the records named), read on the background executor and kept until the file changes (`folder_page::card_grid`, the 128 last asked for, as many as the previews); its grid is laid out once into fills, lines and shaped text in the grid's tokens and measures, and each frame paints that list where the card is, so scrolling a page of database cards costs no more than one of documents.
 - The parse cache, window lists and file history share full-text search strings via `Arc<str>`. After a successful save when switching documents, the app releases the old document's full XML conflict-detection baseline if no other window uses it. Reopening reestablishes the baseline.
 - Metal and DirectX allocate intermediate path textures on demand and reclaim them on subsequent frames without paths. Apple GPUs use on-chip memory for multisampling at the same antialiasing sample count.
 
@@ -104,8 +104,14 @@ This approach copies the entire document at each history step. A historical benc
 | `model.rs` | Document model, inline object types and `display_title` |
 | `docxml.rs` | DocxXML parsing and serialization, including `to_inline` for inline objects |
 | `store.rs` | Library I/O, index recovery, trash, settings and `image_path` |
+| `shown.rs` | What a folder shows: the files it lists (`LIBRARY_FILES`, checked by content for `.xml` and `.sqlite`), the folders the scan does not go into (`skips_dir`), the `.gitignore` subset (`Ignore`) and the look before 添加文件夹 (`survey`). See FORMAT.md, "What a folder shows" |
+| `guides.rs` / `guide_import.rs` | The 开始指南 built into the binaries (`build.rs` embeds `shared-mock/library` and `library-zh`), and `Store::import_guides`: 设置 › 关于 › 导入最新的开始指南 and `quiet guide import`, the guides as a new folder at a library's top with ids of their own, their pictures beside the ones there (`.assets/guides-2/` and what names them rewritten when a file of the same name differs) |
+| `across.rs` | A page or folder moved into another top-level folder (`Store::move_across`): files renamed or copied over, ids and index fields kept, pictures copied into the target's `.assets/`, mentions across the edge written by id; see the last section |
+| `pins.rs` | 置顶's own order across every top-level folder: each pin's `pin_order` key, new pins on top, keys for a drag that move only the moved pin. See docs/FORMAT.md |
+| `top_folders.rs` | `TopFolders`: the top-level folders the sidebar lists (`TopFolder`, each its own `Store` and `.quiet/`), this computer's list of them (`folders.json`), nesting checks and ids unique across them. See docs/design/workspaces.md |
 | `paste.rs` | HTML and Markdown to blocks, shared by paste and import |
 | `markdown.rs` | Markdown export |
+| `clip_html.rs` | Copied blocks as HTML for other apps, and Windows' CF_HTML envelope (written on copy, unwrapped on paste) |
 | `lang.rs` | Code language table |
 | `spacing.rs` | Where a space goes between 汉字 and Latin letters or digits (盘古之白), for typing with the preference on and Edit › 整理本文空格 |
 | `palette.rs` | RGBA text, background and callout palettes independent of GPUI. `theme.rs` converts them to GPUI colors. |
@@ -139,19 +145,21 @@ Whiteboard and history modules in core:
 | Module | Contents |
 |---|---|
 | `main.rs` | Entry point, `FDL_SCRIPT` mode (devtools builds only), `--self-test` and core module re-exports |
-| `guides.rs` | Seeds an empty library with the bundled Getting Started guides once |
+| `guides.rs` | Seeds an empty library with the bundled Getting Started guides once (core's `guides`), and gives 导入最新的开始指南 (`transfer.rs`) the documents as this system reads them |
 | `app.rs` | `Workspace`, the two-pane window, open/create/save/delete actions, save state and reminder scheduling |
+| `entries.rs` | `Entries`, the window's pages and folders: read as a slice, changed only through `set` / `edit` / `take`, which move its `generation`; the sidebar's rows and the folder page's cards are rebuilt when it moves |
+| `shared_store.rs` | The `TopFolders` the windows share: each call goes to the top-level folder a document is in; each folder, one or many, shows as a row of the sidebar tree and a card on a folder page (`top_row`) |
 | `html.rs` / `printing.rs` / `transfer.rs` | HTML/PDF export, printing and import/export UI |
-| `clipboard.rs` | System clipboard HTML and the simulated clipboard in script mode |
+| `clipboard.rs` | System clipboard HTML (macOS `public.html`, Windows CF_HTML, Linux `text/html`), our copies' clipboard item, and the simulated clipboard in script mode |
+| `tree_writes.rs` | Sidebar drops, renames and a file name following its title: shown at once, written off the window's thread, one at a time and by id (see the last section) |
 | `sidebar.rs` / `tree.rs` | Sidebar and document tree, including child pages (a folder's own document, see FORMAT.md and core's `subdocs.rs`) and Move to |
-| `home.rs` / `trash.rs` | Home and trash |
+| `folder_page.rs` (with `folder_header.rs`, `thumb_style.rs`, `thumb_text.rs`) / `folder_card.rs` / `trash.rs` | A folder's page (header, cards or list, thumbnails), its folder cards and dragging into them, and the trash |
 | `search.rs` | Search dialog and advanced search |
 | `docmenu.rs` / `docinfo.rs` / `modes.rs` | More menu, document information, edit/read mode switch and shortcut panel |
-| `theme.rs` | `craft` scale, semantic `Theme::*` colors, named display colors, `shadow_*`, type scale and note panel dimensions |
-| `design/` | Quiet.md's design system (shadcn/ui: Nova's colours, Vega's geometry). `mod.rs` holds the tokens (neutral ramp, semantic colours with light and dark values, option colours, radii, sizes, type, shadows); `button`, `menu`, `field`, `control`, `badge`, `dialog`, `card` the components, all shown live in the 组件库 panel (`gallery/`, `quiet_md --components`). Used across the app's controls, menus and dialogs (`table/style.rs` forwards to it for the 数据表) |
-| `ui.rs` / `input.rs` | Shared menu shells and rows, white pill buttons, hints, toasts and single-line input |
+| `theme.rs` | `craft` scale, semantic `Theme::*` colors, named display colors, type scale and note panel dimensions |
+| `design/` | Quiet's design system (shadcn/ui: Nova's colours, Vega's geometry). `mod.rs` holds the tokens (neutral ramp, semantic colours with light and dark values, option colours, radii, sizes, type, the shadows' elevation ladder); `button`, `menu`, `field`, `control`, `badge`, `dialog`, `card`, `toast` (each window's stack of toasts) the components, all shown live in the 组件库 panel (`gallery/`, `quiet_md --components`). Used across the app's controls, menus and dialogs (`table/style.rs` forwards to it for the 数据库) |
+| `ui.rs` / `input.rs` | Shared menu shells and rows, white pill buttons, hints and single-line input |
 | `highlight.rs` | Code highlighting |
-| `mermaid.rs` | Mermaid code blocks drawn as diagrams: bundled mermaid.js in an off-screen web view (macOS, Windows), SVG cached by source and theme |
 | `assets.rs` | Embedded icons, fonts and cover gallery |
 | `fonts.rs` / `font_classes.rs` / `font_downloads.rs` | Installed families for the font settings and what each is (黑体, 宋体 …, scripts covered: read from the font files); fonts fetched on demand (the board's Xiaolai, downloadable document fonts). See [Downloadable fonts](FONTS.md). |
 | `devtools.rs` | Script driver compiled with `--features devtools`. See tools/harness/README.md. |
@@ -191,9 +199,17 @@ User titles, body text, attachment names and saved button labels are user conten
 
 ## Undo for folders and file operations
 
-Folders are `Meta::folder` index entries. Only folders can be parents. Core's `store/folders.rs` handles legacy tree migration, hierarchy checks and sibling order. The app's `folders.rs`, `sidebar_drag.rs` and `home_folder.rs` implement folder pages, dragging and animation.
+Folders are `Meta::folder` index entries. Only folders can be parents. Core's `store/folders.rs` handles legacy tree migration, hierarchy checks and sibling order. The app's `folders.rs`, `sidebar_drag.rs` and `folder_card.rs` implement folder pages, dragging and animation; a top-level folder's heading drags among the others (`TopFolders::arrange`, folders.json), and `pin_drag.rs` drags 置顶's rows (core's `pins.rs`).
 
-Create, duplicate, rename, move, delete and restore operations have their own undo history. Under the write lock, the store records successful file operations so changes from other instances stay outside the current operation. After an asynchronous drop reaches disk, the actual record replaces the preview record. Undo checks file state and hierarchy and reads current content from disk, leaving older body snapshots out of file-operation undo. When a management action changes a title, it adjusts caret boundaries in the editor and its history snapshots.
+Create, duplicate, rename, move, delete and restore operations have their own undo history. Under the write lock, the store records successful file operations so changes from other instances stay outside the current operation. After an asynchronous drop or rename reaches disk, the actual record replaces the preview record. Undo checks file state and hierarchy and reads current content from disk, leaving older body snapshots out of file-operation undo. When a management action changes a title, it adjusts caret boundaries in the editor and its history snapshots.
+
+Renaming a folder rewrites every link into and out of it, each file synced to disk: over a second for a few hundred pages. So a drop in the sidebar, 移动到, 重命名 and the file name that follows a title typed in the editor are shown at once and written afterwards (`tree_writes.rs`): the rows change, the write is queued, and a copy of the library (`Store::tree_writer`) makes the queued writes one at a time off the window's thread. A write names its page by id, so one queued behind a rename finds the page where it then is. Until a write lands, the window's library still holds the old paths: opening, deleting or importing into a page it moves waits for it (`after_tree_writes`), as does the open document's autosave; a save that cannot wait (⌘S, leaving the document, quitting) first makes every queued write on the window's thread (`settle_tree_writes`); any other write takes the library lock behind it and reads the index again. When a rename lands, the library takes over the writer (`SharedStore::adopt_written`); when it fails, the rows go back, a toast says why and the row returns to its field with what was typed. A top-level folder's rename is one rename of one folder and stays on the window's thread.
+
+A drop or 移动到 into another top-level folder is the same queued write with a writer of each library (`tree_writes.rs`, `save_cross_write`): `Store::move_across` hands the entries over (core's `across.rs`), both libraries take over their writers, and the window looks owners up again. The entries keep their ids, so the open document, the rows and the mentions from other top-level folders still find them; the open document's save baseline goes along (`SharedStore::hand_loaded`). Its undo record holds the move as one between the two libraries (`file_history.rs`, `Across`), undone by moving the page back to the folder and order numbers it had.
+
+The queue belongs to the window that made the rename or move. Another window on the same library learns of it when the write has landed and it lists the library again: until then, opening a page of that folder there can fail (its file is no longer where that window's rows say), and opening it again works. Nothing is written to the wrong place meanwhile: every write waits for the library lock and reads the index again under it.
+
+A move or rename writes only the files whose text changes (`Store::relocate`). A mention, a link and a Markdown file's pictures are paths from the file itself, so inside a folder that moves whole, whatever points inside it reads the same afterwards. What is rewritten is what crosses the folder's edge: files outside pointing in, files inside pointing out when their depth changes, and a DocxXML page's pictures named from the library's top through the folder. `relocate` tells which files those are from what `list` parsed (`Parsed::links`, `Parsed::files`) without reading the others. Pictures and attachments are read as paths on disk, so those that moved are pointed at their new place before the file is written.
 
 ## Multi-device cloud sync
 

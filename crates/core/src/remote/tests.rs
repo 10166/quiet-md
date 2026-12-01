@@ -62,7 +62,7 @@ fn head_reads_the_branch_and_tells_empty_from_missing() {
     assert_eq!(hub(&r).head("main"), Ok(Some(C1.to_string())));
     let req = r.log.borrow()[0].clone();
     assert_eq!(req.url, format!("{API}/repos/o/r/git/ref/heads/main"));
-    for (k, v) in [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28"), ("Authorization", "Bearer ghs_secret"), ("User-Agent", "Quiet.md")] {
+    for (k, v) in [("Accept", "application/vnd.github+json"), ("X-GitHub-Api-Version", "2022-11-28"), ("Authorization", "Bearer ghs_secret"), ("User-Agent", "Quiet")] {
         assert!(req.headers.iter().any(|(a, b)| a == k && b == v), "{k}: {:?}", req.headers);
     }
     // An empty repository.
@@ -308,7 +308,10 @@ mod with_curl {
             }
             got
         });
-        let http = CurlHttp::plain();
+        // Its own temporary folder: other test processes use the system's at the same time.
+        let temp = crate::vfs::temp_dir().join(format!("quiet-curl-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&temp).unwrap();
+        let http = CurlHttp::plain_in(&temp);
         let r = http.send(Request {
             method: "PATCH".into(),
             url: format!("http://127.0.0.1:{port}/first"),
@@ -321,13 +324,18 @@ mod with_curl {
         assert!(got[0].starts_with("PATCH /first ") && got[0].contains("Authorization: Bearer t0ken") && got[0].ends_with("{\"周\":1}"), "{}", got[0]);
         // 307 keeps the method and body.
         assert!(got[1].starts_with("PATCH /next "), "{}", got[1]);
-        // Nothing left behind in the temporary folder.
-        let left = std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("quiet-curl-")).count();
-        assert_eq!(left, 0);
+        // Nothing left behind in the temporary folder, after a failure either.
+        let left = || std::fs::read_dir(&temp).unwrap().count();
+        assert_eq!(left(), 0);
 
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let r = http.send(Request { method: "GET".into(), url: format!("http://127.0.0.1:{closed}/"), ..Default::default() });
+        let r = http.send(Request { method: "GET".into(), url: format!("http://127.0.0.1:{closed}/"), body: Some(b"x".to_vec()), ..Default::default() });
         assert!(matches!(r, Err(Error::Offline(_))), "{r:?}");
+        assert_eq!(left(), 0);
+        // The files really go there: with the folder gone, the request can't start.
+        std::fs::remove_dir(&temp).unwrap();
+        let r = http.send(Request { method: "GET".into(), url: format!("http://127.0.0.1:{closed}/"), ..Default::default() });
+        assert!(matches!(r, Err(Error::Local(_))), "{r:?}");
     }
 
     /// Against a real repository (set QUIET_MD_GITHUB_TOKEN and
@@ -339,14 +347,14 @@ mod with_curl {
         let gh = GitHub::github_com(CurlHttp::default(), &repo, &token);
         let head = gh.head("main").unwrap();
         let name = format!("sync-test/{}.md", uuid::Uuid::new_v4());
-        let c = gh.commit("main", head.as_deref(), &[(name.clone(), Some(b"# test\n".to_vec()))], "Quiet.md sync test").unwrap();
+        let c = gh.commit("main", head.as_deref(), &[(name.clone(), Some(b"# test\n".to_vec()))], "Quiet sync test").unwrap();
         assert_eq!(gh.head("main").unwrap(), Some(c.clone()));
         let tree = gh.tree(&c).unwrap();
         let e = tree.iter().find(|e| e.path == name).unwrap();
         assert_eq!(gh.blob(&e.sha).unwrap(), b"# test\n");
         assert!(gh.snapshot(&c).unwrap().iter().any(|(p, b)| *p == name && b == b"# test\n"));
         if let Some(h) = head { assert!(gh.changed(&h, &c).unwrap().iter().any(|ch| ch.path == name && ch.status == Status::Added)) }
-        let c2 = gh.commit("main", Some(&c), &[(name.clone(), None)], "Quiet.md sync test: clean up").unwrap();
+        let c2 = gh.commit("main", Some(&c), &[(name.clone(), None)], "Quiet sync test: clean up").unwrap();
         assert_eq!(gh.commit("main", Some(&c), &[(name, None)], "stale"), Err(Error::Rejected));
         assert_eq!(gh.head("main").unwrap(), Some(c2));
     }

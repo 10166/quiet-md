@@ -55,6 +55,7 @@ pub(crate) fn aux_event(v: &mut TableView, ev: TextFieldEvent, window: &mut Wind
             back_to_options(v, window, cx);
         }
         (Some((_, Popup::Select { editing: Some(_), .. })), TextFieldEvent::Cancel) => back_to_options(v, window, cx),
+        (Some((_, Popup::NotePick { rec, field, new })), TextFieldEvent::Submit) => { let (cell, new) = ((*rec, *field), *new); super::notes::pick_first(v, cell, new, window, cx); }
         (Some(_), TextFieldEvent::Cancel) => v.close_popup(window, cx),
         _ => cx.notify(),
     }
@@ -141,13 +142,13 @@ pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, e
     let query = v.aux.read(cx).text.trim().to_lowercase();
     let shown: Vec<&SelectOption> = f.opts.options.iter().filter(|o| query.is_empty() || o.name.to_lowercase().contains(&query)).collect();
     let exact = f.opts.options.iter().any(|o| o.name.to_lowercase() == query);
-    let mut list = div().id("tb-select-list").max_h(px(280.)).overflow_y_scroll().flex().flex_col();
+    let mut list = crate::design::scroll::make_room(div().id("tb-select-list").max_h(px(280.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-select-list")).flex().flex_col(), "tb-select-list", crate::design::menu::PAD);
     for o in shown {
         let (oid, on, name) = (o.id, chosen.contains(&o.id), o.name.clone());
         list = list.child(div().id(("tb-opt", oid)).group("tb-opt").flex_none().h(px(32.)).mx(px(4.)).px(px(8.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer()
             .hover(|s| s.bg(Theme::fill_hover()))
             .child(div().flex_1().min_w_0().flex().child(if person { super::style::person(&o.name, o.color).into_any_element() } else { tag(&o.name, o.color).into_any_element() }))
-            .when(on, |d| d.child(icon("check", 14., Theme::primary())))
+            .when(on, |d| d.child(icon("check", 14., crate::design::color::foreground())))
             .child(div().id(("tb-opt-more", oid)).flex_none().size(px(22.)).rounded(px(4.)).flex().items_center().justify_center().invisible().group_hover("tb-opt", |s| s.visible())
                 .hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("ellipsis", 14., Theme::icon()))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
@@ -162,7 +163,7 @@ pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, e
     if !query.is_empty() && !exact {
         let name = v.aux.read(cx).text.trim().to_string();
         let slot = (f.opts.options.len() % 10) as u8;
-        list = list.child(list_row("tb-opt-new").cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
+        list = list.child(list_row("tb-opt-new")
             .child(icon("plus", 14., Theme::icon())).child(div().flex_none().text_color(Theme::text_caption()).child(crate::settings::label(if person { "添加人员" } else { "新建选项" })))
             .child(if person { super::style::person(&name, slot).into_any_element() } else { tag(&name, slot).into_any_element() })
             .on_click(cx.listener(move |v, _, window, cx| {
@@ -174,7 +175,7 @@ pub(crate) fn select_popup(v: &TableView, t: &Table, rec: RecId, fid: FieldId, e
     }
     shell
         .child(div().px(px(8.)).pb(px(6.)).child(input_box("tb-opt-search").child(icon("search", 14., Theme::text_placeholder())).gap(px(6.)).child(div().flex_1().child(v.aux.clone()))))
-        .child(list)
+        .child(list.child(crate::design::scroll::bar("tb-select-list", &crate::design::scroll::handle("tb-select-list"), 0.)))
         .into_any_element()
 }
 
@@ -184,8 +185,7 @@ pub(crate) fn date_popup(_v: &TableView, t: &Table, rec: RecId, fid: FieldId, ye
     let cur_day = cur.map(|d| { let (y, m, d, ..) = field::date_parts(d); (y, m, d) });
     let time = cur.map(|d| { let (.., h, mi) = field::date_parts(d); (h, mi) }).unwrap_or((0, 0));
     let (ty, tm, td, ..) = field::date_parts(field::today());
-    let nav = |id: &'static str, glyph: &'static str, by: i32| div().id(id).size(px(24.)).rounded(px(4.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
-        .child(icon(glyph, 14., Theme::icon()))
+    let nav = |id: &'static str, glyph: &'static str, by: i32| mini_btn(id, glyph)
         .on_click(cx.listener(move |v, _, _, cx| {
             if let Some((_, Popup::Date { year, month, .. })) = v.popup.as_mut() {
                 let m = *month as i32 - 1 + by;
@@ -212,8 +212,8 @@ pub(crate) fn date_popup(_v: &TableView, t: &Table, rec: RecId, fid: FieldId, ye
             let (today, on) = ((year, month, d) == (ty, tm, td), cur_day == Some((year, month, d)));
             row = row.child(div().id(("tb-day", d as usize)).size(px(32.)).flex().items_center().justify_center().cursor_pointer()
                 .child(div().size(px(28.)).rounded_full().flex().items_center().justify_center()
-                    .when(on, |x| x.bg(Theme::primary()).text_color(Theme::bg_body()))
-                    .when(today && !on, |x| x.border_1().border_color(Theme::primary()).text_color(Theme::primary()))
+                    .when(on, |x| x.bg(crate::design::color::primary()).text_color(crate::design::color::primary_foreground()))
+                    .when(today && !on, |x| x.border_1().border_color(crate::design::color::foreground()).text_color(crate::design::color::foreground()))
                     .when(!on, |x| x.hover(|s| s.bg(Theme::fill_hover())))
                     .child(format!("{d}")))
                 .on_click(cx.listener(move |v, _, window, cx| set(v, Value::Date(field::date_ms(year, month, d, time.0, time.1)), window, cx))));
@@ -227,10 +227,8 @@ pub(crate) fn date_popup(_v: &TableView, t: &Table, rec: RecId, fid: FieldId, ye
         .child(grid)
         .child(menu_rule())
         .child(div().px(px(12.)).flex().items_center().justify_between()
-            .child(div().id("tb-date-today").h(px(26.)).px(px(8.)).rounded(px(4.)).flex().items_center().cursor_pointer().text_color(Theme::primary()).hover(|s| s.bg(Theme::fill_hover()))
-                .child(crate::settings::label("今天")).on_click(cx.listener(move |v, _, window, cx| set(v, Value::Date(field::today()), window, cx))))
-            .child(div().id("tb-date-clear").h(px(26.)).px(px(8.)).rounded(px(4.)).flex().items_center().cursor_pointer().text_color(Theme::text_caption()).hover(|s| s.bg(Theme::fill_hover()))
-                .child(crate::settings::label("清除")).on_click(cx.listener(move |v, _, window, cx| set(v, Value::Empty, window, cx)))))
+            .child(crate::design::Button::ghost("tb-date-today").sized(crate::design::ButtonSize::Xs).label(crate::settings::label("今天")).on_click(cx.listener(move |v, _, window, cx| set(v, Value::Date(field::today()), window, cx))))
+            .child(crate::design::Button::ghost("tb-date-clear").sized(crate::design::ButtonSize::Xs).label(crate::settings::label("清除")).on_click(cx.listener(move |v, _, window, cx| set(v, Value::Empty, window, cx)))))
         .into_any_element()
 }
 
@@ -241,7 +239,7 @@ pub(crate) fn links_popup(v: &TableView, base: &Base, t: &Table, rec: RecId, fid
     let linked: Vec<RecId> = match r.get(fid) { Value::Links(l) => l.clone(), _ => vec![] };
     let query = v.aux.read(cx).text.trim().to_lowercase();
     let single = f.opts.single;
-    let mut list = div().id("tb-links-list").max_h(px(320.)).overflow_y_scroll().flex().flex_col();
+    let mut list = crate::design::scroll::make_room(div().id("tb-links-list").max_h(px(320.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-links-list")).flex().flex_col(), "tb-links-list", crate::design::menu::PAD);
     let mut shown = 0;
     for o in &other.records {
         let title = other.title(o);
@@ -250,7 +248,7 @@ pub(crate) fn links_popup(v: &TableView, base: &Base, t: &Table, rec: RecId, fid
         shown += 1;
         if shown > 200 { break; }
         let (oid, on) = (o.id, linked.contains(&o.id));
-        list = list.child(list_row(("tb-link", oid as usize)).h(px(34.)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
+        list = list.child(list_row(("tb-link", oid as usize))
             .child(checkbox(on))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(title.is_empty(), |d| d.text_color(Theme::text_placeholder()))
                 .child(ui_text(if title.is_empty() { crate::settings::label("未命名记录") } else { title })))
@@ -269,8 +267,17 @@ pub(crate) fn links_popup(v: &TableView, base: &Base, t: &Table, rec: RecId, fid
     close_on_out(crate::design::Popover::new("tb-links").w(px(320.)).py(px(6.)), cx)
         .child(div().px(px(12.)).pb(px(6.)).text_size(px(12.)).text_color(Theme::text_caption()).child(format!("{}「{}」", crate::settings::label("关联到"), other.name)))
         .child(div().px(px(8.)).pb(px(6.)).child(input_box("tb-link-search").child(icon("search", 14., Theme::text_placeholder())).gap(px(6.)).child(div().flex_1().child(v.aux.clone()))))
-        .child(list)
+        .child(list.child(crate::design::scroll::bar("tb-links-list", &crate::design::scroll::handle("tb-links-list"), 0.)))
         .into_any_element()
+}
+
+/// Attachment `rel` as a file in library `dir`, if it is one there: a relative path
+/// with no `..`, not leading out through a link either.
+fn attachment_in(dir: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
+    use fdl_core::vfs::PathExt as _;
+    if rel.is_empty() || !std::path::Path::new(rel).components().all(|c| matches!(c, std::path::Component::Normal(_))) { return None; }
+    let abs = dir.join(rel).fs_canonicalize().ok()?;
+    abs.starts_with(dir.fs_canonicalize().ok()?).then_some(abs)
 }
 
 /// 附件's list: each file (click opens it), remove, and 添加附件.
@@ -296,8 +303,13 @@ pub(crate) fn files_popup(_v: &TableView, t: &Table, rec: RecId, fid: FieldId, c
                     });
                 })))
             .on_click(cx.listener(move |_, _, _, cx| {
-                let abs = crate::store::Store::root_dir().join(&path);
-                cx.open_url(&format!("file://{}", abs.display()));
+                // Only a file of this library: the table file says where, and may say anything.
+                // One that would run something only shows in the Finder (`runs_program`).
+                match attachment_in(&crate::store::Store::active_dir(), &path) {
+                    Some(abs) if crate::local_files::runs_program(&abs) => cx.reveal_path(&abs),
+                    Some(abs) => cx.open_url(&format!("file://{}", abs.display())),
+                    None => {}
+                }
             })));
     }
     close_on_out(crate::design::Popover::new("tb-files").w(px(300.)).py(px(6.)), cx)
@@ -316,7 +328,7 @@ fn add_files(_v: &mut TableView, rec: RecId, fid: FieldId, window: &mut Window, 
         let paths = match prompt { Some(p) => p.await.ok().and_then(Result::ok).flatten(), None => picked };
         let Some(paths) = paths else { return };
         let _ = this.update(cx, |v, cx| {
-            let root = crate::store::Store::root_dir();
+            let root = crate::store::Store::active_dir();
             let mut added = vec![];
             for p in paths {
                 let Some(name) = p.file_name().map(|n| n.to_string_lossy().to_string()) else { continue };
@@ -335,4 +347,50 @@ fn add_files(_v: &mut TableView, rec: RecId, fid: FieldId, window: &mut Window, 
             });
         });
     }).detach();
+}
+
+#[cfg(test)]
+mod tests {
+    /// An attachment opens only as a file of the library.
+    #[test]
+    fn attachments_open_only_inside_the_library() {
+        let tmp = std::env::temp_dir().join(format!("quiet-attach-{}", uuid::Uuid::new_v4()));
+        let (lib, outside) = (tmp.join("lib"), tmp.join("outside"));
+        std::fs::create_dir_all(lib.join(".assets")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(lib.join(".assets/a.png"), b"a").unwrap();
+        std::fs::write(outside.join("b.command"), b"b").unwrap();
+        assert!(super::attachment_in(&lib, ".assets/a.png").is_some());
+        let far = outside.join("b.command").to_string_lossy().into_owned();
+        for bad in ["", "../outside/b.command", ".assets/../../outside/b.command", far.as_str(), ".assets/missing.png"] { assert!(super::attachment_in(&lib, bad).is_none(), "{bad}"); }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, lib.join(".assets/out")).unwrap();
+            assert!(super::attachment_in(&lib, ".assets/out/b.command").is_none());
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// An attachment that would run something is shown in the Finder, not opened.
+    #[test]
+    fn attachments_that_run_something_are_only_shown() {
+        let tmp = std::env::temp_dir().join(format!("quiet-attach-{}", uuid::Uuid::new_v4()));
+        let assets = tmp.join(".assets");
+        std::fs::create_dir_all(assets.join("工具.app/Contents")).unwrap();
+        for f in ["报告.pdf", "图.PNG", "run.command", "安装.pkg", "x.sh", "a.terminal", "流程.workflow", "setup.exe", "go.bat", "go.cmd", "p.ps1", "i.msi", "k.lnk", "a.desktop", "b.AppImage", "noext"] {
+            std::fs::write(assets.join(f), b"x").unwrap();
+        }
+        let runs = |rel: &str| crate::local_files::runs_program(&super::attachment_in(&tmp, rel).unwrap());
+        for ok in ["报告.pdf", "图.PNG"] { assert!(!runs(&format!(".assets/{ok}")), "{ok}"); }
+        for run in ["工具.app", "run.command", "安装.pkg", "x.sh", "a.terminal", "流程.workflow", "setup.exe", "go.bat", "go.cmd", "p.ps1", "i.msi", "k.lnk", "a.desktop", "b.AppImage", "noext"] {
+            assert!(runs(&format!(".assets/{run}")), "{run}");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(assets.join("报告.pdf"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(runs(".assets/报告.pdf"), "marked executable");
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
 }

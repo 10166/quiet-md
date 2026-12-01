@@ -6,7 +6,7 @@ use super::core::{CommentTarget, Pos};
 use super::overlays::Probe;
 use super::render::flattens;
 use super::view::Editor;
-use crate::editor_theme::{self as theme, Theme};
+use crate::editor_theme::Theme;
 use crate::input::{TextField, TextFieldEvent};
 use crate::model::{Block, BlockId, BlockKind};
 use crate::design::Button;
@@ -558,7 +558,7 @@ impl Editor {
                         .border_1()
                         .border_color(if stale { Theme::danger() } else { Theme::comment_underline() })
                         .bg(Theme::bg_body())
-                        .shadow(theme::shadow_panel())
+                        .shadow(crate::design::shadow::popover())
                         .overflow_hidden()
                         .flex()
                         .flex_col()
@@ -903,7 +903,7 @@ impl Editor {
                     .border_1()
                     .border_color(if active { Theme::comment_underline() } else { Theme::line_border() })
                     .bg(Theme::bg_body())
-                    .shadow(if active { theme::shadow_panel() } else { theme::shadow_button() })
+                    .shadow(if active { crate::design::shadow::popover() } else { crate::design::shadow::xs() })
                     .overflow_hidden()
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, _, cx| {

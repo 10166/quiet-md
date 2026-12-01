@@ -10,46 +10,8 @@ pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
     svg().path(SharedString::from(format!("icons/{name}.svg"))).size(px(size)).flex_none().text_color(color)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ToastKind {
-    Success,
-    Error,
-    Info,
-}
-
-/// Toast: `design::Toast` 32px below the top, centred. It lasts 3s and fades over
-/// its last .3s; None once it is over.
-pub fn toast_el(kind: ToastKind, msg: &SharedString, t0: web_time::Instant, window: &mut Window) -> Option<AnyElement> {
-    let e = t0.elapsed().as_secs_f32();
-    if e >= 3. {
-        return None;
-    }
-    let op = if e > 2.7 {
-        window.request_animation_frame();
-        (3. - e) / 0.3
-    } else {
-        1.
-    };
-    let tone = match kind {
-        ToastKind::Success => crate::design::ToastTone::Success,
-        ToastKind::Error => crate::design::ToastTone::Error,
-        ToastKind::Info => crate::design::ToastTone::Info,
-    };
-    let vw = window.viewport_size().width;
-    let card = crate::design::Toast::new(tone, crate::settings::label(msg));
-    Some(
-        deferred(
-            anchored()
-                .position_mode(AnchoredPositionMode::Window)
-                .position(point(px(0.), px(32.)))
-                .child(div().w(vw).flex().justify_center().opacity(op).child(card)),
-        )
-        .with_priority(20)
-        .into_any_element(),
-    )
-}
-
-
+/// A toast's tone (`design::toast`).
+pub use crate::design::ToastTone as ToastKind;
 
 /// Column headers of the page lists: tertiary text (measured #88898B on
 /// the name / last-viewed / created columns).
@@ -62,10 +24,17 @@ pub fn list_line() -> Hsla {
     theme::ca(craft::N1000, 0.045)
 }
 
-/// The quiet list hover: a rounded fill that also hides the row's
-/// hairline above it.
+/// The quiet list hover: a rounded fill that hides the row's own hairline
+/// at once (the one below follows `FolderPage::list_hover`, see [`row_line`]).
 pub fn row_hover(s: StyleRefinement) -> StyleRefinement {
     s.bg(Theme::fill_hover()).border_color(transparent_black()).rounded(px(ROW_RADIUS))
+}
+
+/// A list hairline (the header's foot, or the line above a row), hidden
+/// when a row it touches is lit (hovered, or holding its menu): a lit
+/// row's rounded fill would otherwise leave the line's ends at its corners.
+pub fn row_line(touches_lit: bool) -> Hsla {
+    if touches_lit { transparent_black() } else { list_line() }
 }
 
 
@@ -85,7 +54,7 @@ pub fn spinner(t: f32, color: Hsla) -> Div {
 
 
 
-/// A list row's corners under the pointer (主页, 回收站).
+/// A list row's corners under the pointer (a folder's page, 回收站).
 pub const ROW_RADIUS: f32 = 6.;
 
 
@@ -98,6 +67,11 @@ pub struct Tooltip {
     /// Where GPUI anchors the tooltip root (mouse + 1 at show time).
     origin: Point<Pixels>,
     side: TipSide,
+}
+
+thread_local! {
+    /// The trigger last pressed (its bounds), whose tooltip stays hidden until the pointer leaves it.
+    static TIP_PRESSED: std::cell::Cell<Option<Bounds<Pixels>>> = const { std::cell::Cell::new(None) };
 }
 
 /// Preferred side: chrome shows tooltips below, document controls above,
@@ -120,6 +94,7 @@ fn tip_bg() -> Hsla { crate::design::color::foreground() }
 
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if self.anchor.is_some() && TIP_PRESSED.get() == self.anchor { return div().into_any_element(); }
         let lines: Vec<SharedString> = self.label.split('\n').map(|l| SharedString::from(l.to_string())).collect();
         let g = crate::design::geo();
         let bubble = div()
@@ -224,7 +199,12 @@ pub trait TipExt: Sized {
     fn tip(self, text: &str, keys: Option<&str>) -> Self {
         let text = crate::settings::label(text);
         let label = match keys {
-            Some(k) => format!("{text}（{k}）"),
+            // the language's own brackets: full-width in Chinese and Japanese, close in Korean, spaced elsewhere
+            Some(k) => match crate::settings::lang() {
+                crate::settings::Lang::Zh | crate::settings::Lang::ZhTw | crate::settings::Lang::Ja => format!("{text}（{k}）"),
+                crate::settings::Lang::Ko => format!("{text}({k})"),
+                _ => format!("{text} ({k})"),
+            },
             None => text.to_string(),
         };
         self.tip_label(label, TipSide::Below)
@@ -272,6 +252,10 @@ pub(crate) fn header_right_inset() -> f32 {
 
 pub(crate) fn window_controls(window: &Window) -> Option<Div> {
     if !cfg!(any(target_os = "windows", target_os = "linux")) { return None; }
+    // The header's ghost buttons' ink and fills (`ui::header_icon`), so the caption buttons match
+    // the search / new / more beside them in either look.
+    let (hover, pressed) = crate::design::toolbar::ghost_fills(false);
+    let ink = crate::design::color::foreground();
     // Windows must receive mouse-down to arm its native caption buttons.
     let button = |id: &'static str, area: WindowControlArea, label: &'static str| {
         div().id(id).size(px(crate::app::HEADER_ACTIONS_H)).mx(px(7.)).rounded(px(8.)).flex_none().flex().items_center().justify_center().cursor_pointer()
@@ -283,17 +267,17 @@ pub(crate) fn window_controls(window: &Window) -> Option<Div> {
                 WindowControlArea::Max => window.zoom_window(),
                 WindowControlArea::Close => window.dispatch_action(Box::new(crate::app::CloseWindow), cx),
                 WindowControlArea::Drag => {},
-            })).hover(|s| s.bg(Theme::fill_hover())).active(|s| s.bg(Theme::fill_pressed())).tip(label, None)
+            })).hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)).tip(label, None)
     };
     let maximized = window.is_maximized();
     // Native hit-test areas preserve Snap Layouts and the normal WM_CLOSE save guard.
     Some(div().absolute().top_0().right_0().h(px(crate::app::HEADER_H)).flex().items_center().title_bar()
         .child(div().mx(px(12.)).w(px(1.)).h(px(18.)).bg(Theme::line_divider()))
         .child(button("window-minimize", WindowControlArea::Min, crate::settings::tr("最小化", "Minimize"))
-            .child(icon("minus", 18., Theme::icon())))
-        .child(button("window-maximize", WindowControlArea::Max, if maximized { crate::settings::tr("还原", "Restore") } else { crate::settings::tr("最大化", "Maximize") }).child(icon(if maximized { "copy" } else { "expand" }, 18., Theme::icon())))
+            .child(icon("minus", 18., ink)))
+        .child(button("window-maximize", WindowControlArea::Max, if maximized { crate::settings::tr("还原", "Restore") } else { crate::settings::tr("最大化", "Maximize") }).child(icon(if maximized { "copy" } else { "expand" }, 18., ink)))
         .child(button("window-close", WindowControlArea::Close, crate::settings::tr("关闭", "Close"))
-            .child(icon("x", 18., Theme::icon()))))
+            .child(icon("x", 18., ink))))
 }
 
 /// "名称 (键 + 键)" plus an optional "Markdown: …" line.
@@ -315,8 +299,18 @@ impl TipExt for Stateful<Div> {
         let bounds = Rc::new(std::cell::Cell::new(None::<Bounds<Pixels>>));
         let record = bounds.clone();
         let label = SharedString::from(label);
-        // shadcn's TooltipProvider: `delayDuration = 0`
-        self.child(canvas(move |b, _, _| record.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()).tooltip_show_delay(std::time::Duration::ZERO).tooltip(move |window, cx| {
+        // Radix closes a trigger's tooltip on pointerdown and keeps it closed until the pointer
+        // leaves, so a menu opened by the press isn't covered by it. GPUI only drops it on the
+        // press and shows it again on the next move: `TIP_PRESSED` holds it back until the pointer
+        // is out. The element is rebuilt every frame, so the press is kept by the trigger's bounds.
+        let press = bounds.clone();
+        self.child(canvas(move |b, window, _| {
+            record.set(Some(b));
+            if TIP_PRESSED.get() == Some(b) && !b.contains(&window.mouse_position()) { TIP_PRESSED.set(None); }
+        }, |_, _, _, _| {}).absolute().inset_0())
+            .capture_any_mouse_down(move |_, _, _| TIP_PRESSED.set(press.get()))
+            // shadcn's TooltipProvider: `delayDuration = 0`
+            .tooltip_show_delay(std::time::Duration::ZERO).tooltip(move |window, cx| {
             let origin = window.mouse_position() + point(px(1.), px(1.));
             let (label, anchor) = (label.clone(), bounds.get());
             cx.new(|_| Tooltip { label, anchor, origin, side }).into()
@@ -402,10 +396,23 @@ pub fn is_cjk_punct(ch: char) -> bool {
         | '\u{FF01}'..='\u{FF0F}' | '\u{FF1A}'..='\u{FF20}' | '\u{FF3B}'..='\u{FF40}' | '\u{FF5B}'..='\u{FF65}')
 }
 
-/// Font for full-width punctuation. When CoreText falls back from the
-/// system UI font it squeezes these (an opening paren after a CJK
-/// character loses ~5px). Browsers draw them full width with PingFang SC.
+/// Font for full-width punctuation, and curly quotes in Chinese text. When
+/// CoreText falls back from the system UI font it squeezes these (an opening
+/// paren after a CJK character loses ~5px). Browsers draw them full width
+/// with PingFang SC. Each system's own Chinese sans, which has bold: a
+/// missing family would draw every weight and style in one regular face
+/// (`cjk_punct_font`).
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub const CJK_PUNCT_FONT: &str = "PingFang SC";
+#[cfg(target_os = "windows")]
+pub const CJK_PUNCT_FONT: &str = "Microsoft YaHei";
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
+pub const CJK_PUNCT_FONT: &str = "Noto Sans CJK SC";
+
+/// `CJK_PUNCT_FONT`, unless this system was found not to have it
+/// (`fonts::check_cjk_punct`): then that text keeps its own family, as
+/// before there was one.
+pub fn cjk_punct_font() -> Option<&'static str> { crate::fonts::cjk_punct_installed().then_some(CJK_PUNCT_FONT) }
 
 /// Single-line UI text that keeps full-width punctuation at full width,
 /// with an optional colored range (search hits). Inherits the parent text
@@ -414,10 +421,11 @@ pub const CJK_PUNCT_FONT: &str = "PingFang SC";
 pub struct UiText {
     text: SharedString,
     hit: Option<(std::ops::Range<usize>, Hsla)>,
+    optical: bool,
 }
 
 pub fn ui_text(text: impl Into<SharedString>) -> UiText {
-    UiText { text: text.into(), hit: None }
+    UiText { text: text.into(), hit: None, optical: false }
 }
 
 pub struct UiTextLayout {
@@ -429,6 +437,12 @@ pub struct UiTextLayout {
 }
 
 impl UiText {
+    /// Centred on its line by what it looks like, not by its font box: GPUI sets the baseline
+    /// half the line's ascent minus descent below the box's middle, and a CJK fallback's tall
+    /// ascent drops the text half a point under its neighbours (the header row, lined up on the
+    /// traffic lights). Lifted so the middle of the capitals sits on the line's middle.
+    pub fn optical(mut self) -> Self { self.optical = true; self }
+
     pub fn hit(mut self, range: Option<std::ops::Range<usize>>, color: Hsla) -> Self {
         self.hit = range.map(|r| (r, color));
         self
@@ -459,8 +473,8 @@ pub fn ui_runs(text: &str, style: &TextStyle, hits: &[std::ops::Range<usize>], h
     cuts.windows(2)
         .map(|w| {
             let mut run = style.to_run(w[1] - w[0]);
-            if text[w[0]..w[1]].chars().all(is_cjk_punct) && !crate::fonts::own_glyphs(&run.font.family).cjk_punct {
-                run.font.family = CJK_PUNCT_FONT.into();
+            if text[w[0]..w[1]].chars().all(is_cjk_punct) && !crate::fonts::own_glyphs(&run.font.family).cjk_punct && let Some(f) = cjk_punct_font() {
+                run.font.family = f.into();
             }
             if hits.iter().any(|r| r.start <= w[0] && w[1] <= r.end) {
                 run.color = hit_color;
@@ -501,6 +515,20 @@ fn truncated(line: &ShapedLine, runs: &[TextRun], suffix: &str, font_size: Pixel
     out.extend(suffix_runs);
     let s: SharedString = format!("{}{}", &text[..cut], suffix).into();
     window.text_system().shape_line(s, font_size, &out, None)
+}
+
+thread_local! {
+    /// `cap_height`'s answers, by font and size (measured once, then read every frame).
+    static CAPS: RefCell<std::collections::HashMap<(FontId, u32), Pixels>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// The capitals' height from an "H" (the font's own cap height where it has none).
+fn cap_height(ts: &WindowTextSystem, id: FontId, size: Pixels) -> Pixels {
+    let key = (id, f32::from(size).to_bits());
+    if let Some(c) = CAPS.with(|m| m.borrow().get(&key).copied()) { return c }
+    let c = ts.typographic_bounds(id, size, 'H').map(|b| b.size.height.abs()).unwrap_or_else(|_| ts.cap_height(id, size));
+    CAPS.with(|m| m.borrow_mut().insert(key, c));
+    c
 }
 
 impl Element for UiText {
@@ -576,7 +604,18 @@ impl Element for UiText {
         cx: &mut App,
     ) {
         if let Some(line) = line {
-            let _ = line.paint(bounds.origin, layout.line_height, TextAlign::Left, None, window, cx);
+            let mut origin = bounds.origin;
+            if self.optical && let Some(run) = layout.runs.first() {
+                let ts = window.text_system().clone();
+                // the capitals' height from an "H": PingFang's own cap height (0.86 em) is its ideographs',
+                // and taken at its word it pushed Latin text a point down instead of centring it
+                let id = ts.resolve_font(&run.font);
+                let cap = cap_height(&ts, id, layout.font_size);
+                // the capitals' middle sits (ascent - descent - cap) / 2 below the box's; to whole device pixels
+                let sf = window.scale_factor();
+                origin.y -= px((f32::from(line.ascent - line.descent - cap) / 2. * sf).round() / sf);
+            }
+            let _ = line.paint(origin, layout.line_height, TextAlign::Left, None, window, cx);
         }
     }
 }
@@ -716,6 +755,24 @@ pub fn wave_fill(fraction: f32, color: Hsla) -> impl IntoElement {
     }).absolute().inset_0()
 }
 
+
+/// A path as people read it: the home folder as "~".
+pub(crate) fn tilde(p: &std::path::Path) -> String {
+    match dirs::home_dir().and_then(|h| p.strip_prefix(&h).ok().map(|r| r.to_path_buf())) {
+        Some(r) => format!("~/{}", r.display()),
+        None => p.display().to_string(),
+    }
+}
+
+/// The breadcrumbs' size in every page header (a document's, a folder's): shadcn's
+/// Breadcrumb, text-sm.
+pub const CRUMB_SIZE: f32 = 14.;
+
+/// shadcn's Breadcrumb (the user's call, 2026-11-25): the crumbs before the page, their separators
+/// and the "…" in `muted-foreground` (BreadcrumbLink), `foreground` under the pointer; the current
+/// page in `foreground` (BreadcrumbPage), the same weight.
+pub fn crumb_ink() -> Hsla { crate::design::color::muted_foreground() }
+pub fn crumb_page() -> Hsla { crate::design::color::foreground() }
 
 /// A page header's icon button (search, new, more): `Button::ghost`, header-tall.
 pub fn header_icon(id: &'static str, name: &'static str) -> crate::design::Button {

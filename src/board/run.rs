@@ -303,7 +303,7 @@ use crate::font_downloads::XIAOLAI as XL;
 const EXPORT_FONT_WAIT: u64 = 8;
 
 fn write_picture(me: &mut BoardView, bd: &crate::whiteboard::Board, png: bool, cx: &mut Context<BoardView>) {
-    let root = crate::store::Store::root_dir();
+    let root = crate::store::Store::active_dir();
     let href = |f: &super::types::FileData| -> Option<String> {
         use base64::Engine;
         if let Some(u) = &f.data_url { return Some(u.clone()); }
@@ -374,8 +374,9 @@ pub fn paste(me: &mut BoardView, plain: bool, window: &mut Window, cx: &mut Cont
         None => {
             let item = cx.read_from_clipboard();
             let text = item.as_ref().and_then(|i| i.text());
+            let html = if plain { None } else { crate::clipboard::clipboard_html(item.as_ref()) };
             let images = item.map(|i| i.entries().iter().filter_map(|e| if let ClipboardEntry::Image(img) = e { Some(img.clone()) } else { None }).collect()).unwrap_or_default();
-            (text, if plain { None } else { crate::clipboard::clipboard_html() }, images)
+            (text, html, images)
         }
     };
     let data = parse_clipboard(text.as_deref(), html.as_deref(), plain);

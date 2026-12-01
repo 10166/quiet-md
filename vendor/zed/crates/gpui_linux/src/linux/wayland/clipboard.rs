@@ -11,11 +11,13 @@ use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
 use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
-use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
+use gpui::{ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat, hash};
 
 /// Text mime types that we'll offer to other programs.
 pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
     ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+/// quiet.md: offered beside the text when our copy has HTML.
+pub(crate) const HTML_MIME_TYPE: &str = "text/html";
 pub(crate) const FILE_LIST_MIME_TYPE: &str = "text/uri-list";
 
 /// Text mime types that we'll accept from other programs.
@@ -114,7 +116,11 @@ impl<T: ReceiveData> DataOffer<T> {
         // copying from eg: firefox inserts a lot of blank
         // lines, and that is super annoying.
         let result = text_content.replace("\r\n", "\n");
-        Some(ClipboardItem::new_string(result))
+        // quiet.md: the formatted version beside the text.
+        let html = self.has_mime_type("text/html").then(|| self.read_bytes(connection, "text/html")).flatten().and_then(|b| crate::linux::platform::clipboard_html(&b));
+        let mut string = ClipboardString::new(result);
+        string.html = html;
+        Some(ClipboardItem { entries: vec![ClipboardEntry::String(string)] })
     }
 
     fn read_image(&self, connection: &Connection) -> Option<ClipboardItem> {
@@ -174,7 +180,25 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
+    /// quiet.md: the HTML flavor of our copy, if it has one.
+    fn html(&self) -> Option<String> {
+        match self.contents.as_ref()?.entries() {
+            [ClipboardEntry::String(s), ..] => s.html.clone(),
+            _ => None,
+        }
+    }
+
+    pub fn has_html(&self) -> bool {
+        self.html().is_some()
+    }
+
+    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+        if mime_type == HTML_MIME_TYPE {
+            if let Some(html) = self.html() {
+                self.send_bytes(fd, html.into_bytes());
+            }
+            return;
+        }
         if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
             self.send_bytes(fd, text.as_bytes().to_owned());
         }

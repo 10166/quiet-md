@@ -299,12 +299,27 @@ pub struct TextSpec {
     pub italic: bool,
     /// Fonts by run instead (board text: Excalidraw's fonts, `board::fonts::runs`).
     pub font_runs: Option<FontRuns>,
+    /// Every line's ascent and descent in px instead of the text font's (board
+    /// text: the board's own, so the baseline sits where the board draws it).
+    pub metrics: Option<(f32, f32)>,
+    /// Rows cut where these say instead of at the wrap width (board text:
+    /// where the board wraps it).
+    pub breaks: Option<Breaks>,
+    /// Drawn this far from where layout puts it: less than a device pixel,
+    /// which layout rounds positions to (board text: where the board's is).
+    pub shift: Point<Pixels>,
 }
+
+/// A hard line's rows as byte ranges; what lies between two rows (spaces
+/// dropped at a soft break) takes no room.
+pub type Breaks = Rc<dyn Fn(&str) -> Vec<Range<usize>>>;
 
 /// Cuts a span into runs by font (byte lengths).
 pub type FontRuns = Rc<dyn Fn(&str) -> Vec<(usize, Font)>>;
 
 impl TextSpec {
+    fn shifted(&self, b: Bounds<Pixels>) -> Bounds<Pixels> { Bounds::new(b.origin + self.shift, b.size) }
+
     /// The page body: 15pt, 1.25 × the natural line height.
     pub fn body() -> Self {
         TextSpec {
@@ -322,6 +337,9 @@ impl TextSpec {
             font: None,
             italic: false,
             font_runs: None,
+            metrics: None,
+            breaks: None,
+            shift: Point::default(),
         }
     }
 }
@@ -414,6 +432,8 @@ enum EqBody {
     /// 日期提醒: the clock icon box (x, y, size), filled when it notifies,
     /// and the date text from `text_x`.
     Reminder { line: ShapedLine, icon: [f32; 3], icon_color: Hsla, filled: bool, text_x: f32 },
+    /// A footnote reference: its id, smaller, painted from (x, top) in a `h` tall line box.
+    Note { line: ShapedLine, font: Font, at: [f32; 3] },
 }
 
 enum ObjSrc {
@@ -422,6 +442,7 @@ enum ObjSrc {
     File(crate::model::FileBlock),
     Rem(crate::model::InlineReminder),
     Doc(crate::model::InlineDocLink),
+    Note(String),
 }
 
 thread_local! {
@@ -470,6 +491,19 @@ fn doc_geom(ix: usize, l: &crate::model::InlineDocLink, spec: &TextSpec, row_w: 
         ext: Some([0., lh]),
         body: EqBody::Doc { line, font, emoji, deleted, icon: [2., (lh - s) / 2., s], text_x },
     }
+}
+
+/// A footnote reference `[^id]`: the id as a superscript (.75em, baseline
+/// raised .33em) in the link colour, 1px either side.
+fn note_geom(ix: usize, id: &str, spec: &TextSpec, window: &mut Window) -> EqGeom {
+    let (fs, lh) = (spec.size, spec.line_height);
+    let font = Font { family: theme::DOC_UI_FONT.into(), features: FontFeatures::default(), fallbacks: Some(FontFallbacks::from_fonts(vec!["PingFang SC".into()])), weight: spec.weight, style: FontStyle::Normal };
+    let id: String = id.chars().take(40).collect();
+    let run = TextRun { len: id.len(), font: font.clone(), color: Theme::link(), background_color: None, underline: None, strikethrough: None };
+    let line = window.text_system().shape_line(id.into(), px(0.75 * fs), &[run], None);
+    let w = f32::from(line.width) + 2.;
+    let (top, h) = (lh / 2. - 0.69 * fs, 0.9 * fs);
+    EqGeom { ix, display: false, adv: w, box_h: lh, view: [0., top.max(0.), w, h], placeholder: false, ext: Some([0., lh]), body: EqBody::Note { line, font, at: [1., top, h] } }
 }
 
 /// `.docx-reminder-inline-component`: margin-left .25em, padding
@@ -685,7 +719,8 @@ fn font_for(spec: &TextSpec, m: &Marks) -> Font {
     Font {
         family,
         features: FontFeatures::default(),
-        fallbacks: Some(FontFallbacks::from_fonts(vec!["PingFang SC".into(), "Apple Color Emoji".into()])),
+        // a field drawn as the UI's own labels (`font` the UI's sans: a table's cell) falls back as they do
+        fallbacks: if spec.font == Some(theme::DOC_UI_FONT) { None } else { Some(FontFallbacks::from_fonts(vec!["PingFang SC".into(), "Apple Color Emoji".into()])) },
         weight: if m.bold { bold_weight() } else { spec.weight },
         style: if m.italic || spec.italic { FontStyle::Italic } else { FontStyle::Normal },
     }
@@ -712,11 +747,15 @@ fn span_color(spec: &TextSpec, m: &Marks) -> Hsla {
     if m.strike && !crate::settings::feishu() { c.opacity(c.a * 0.65) } else { c }
 }
 
-use crate::editor_ui::{CJK_PUNCT_FONT, is_cjk_punct};
+use crate::editor_ui::{cjk_punct_font, is_cjk_punct};
 
-#[cfg(not(target_family = "wasm"))]
+/// A family the platform has: a missing one resolves to GPUI's last-resort
+/// face in its regular style, so quotes in bold or italic text lost theirs (#419).
+#[cfg(target_vendor = "apple")]
 const QUOTE_FONT: &str = "Helvetica Neue";
-#[cfg(target_family = "wasm")]
+#[cfg(target_os = "windows")]
+const QUOTE_FONT: &str = "Segoe UI";
+#[cfg(not(any(target_vendor = "apple", target_os = "windows")))]
 const QUOTE_FONT: &str = crate::theme::SYSTEM_FONT;
 
 /// Shaped in place of an equation's U+FFFC: same UTF-8 length, a glyph of
@@ -746,6 +785,31 @@ fn is_quote(ch: char) -> bool {
     matches!(ch, '\u{2018}' | '\u{2019}' | '\u{201C}' | '\u{201D}')
 }
 
+/// #419: the curly quotes that belong to Chinese text, by byte offset: those
+/// right next to a Han character or Chinese punctuation, and the other one of
+/// their pair (`用“Quiet.md”打开`: both). They take the Chinese face, the rest
+/// stay Latin. A quote with no pair (an apostrophe) goes by its own neighbours.
+fn cjk_quotes(text: &str) -> Vec<usize> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let chinese = |j: Option<usize>| j.and_then(|j| chars.get(j)).is_some_and(|&(_, ch)| is_cjk(ch) || is_cjk_punct(ch));
+    let mut on: Vec<bool> = (0..chars.len()).map(|i| is_quote(chars[i].1) && (chinese(i.checked_sub(1)) || chinese(Some(i + 1)))).collect();
+    let (mut double, mut single) = (vec![], vec![]);
+    for (i, &(_, ch)) in chars.iter().enumerate() {
+        let open = match ch {
+            '\u{201C}' => { double.push(i); continue }
+            '\u{2018}' => { single.push(i); continue }
+            '\u{201D}' => double.pop(),
+            '\u{2019}' => single.pop(),
+            _ => continue,
+        };
+        if let Some(o) = open {
+            let both = on[o] || on[i];
+            (on[o], on[i]) = (both, both);
+        }
+    }
+    chars.iter().zip(on).filter(|(_, on)| *on).map(|(&(at, _), _)| at).collect()
+}
+
 pub fn build_runs(
     text: &RichText,
     spec: &TextSpec,
@@ -753,6 +817,7 @@ pub fn build_runs(
     highlight: Option<&Vec<crate::highlight::Span>>,
 ) -> Vec<TextRun> {
     let mut runs = vec![];
+    let chinese_quotes = if text.text.chars().any(is_quote) { cjk_quotes(&text.text) } else { vec![] };
     for (range, m) in text.spans() {
         // Split by the marked (IME) range and syntax highlight boundaries.
         let mut cuts = vec![range.start, range.end];
@@ -767,7 +832,8 @@ pub fn build_runs(
             }
         }
         // Curly quotes render in a Latin-width face (QUOTE_FONT) rather
-        // than the body face's full-width ones.
+        // than the body face's full-width ones, but in Chinese text in the
+        // Chinese one (`cjk_quotes`).
         for (i, ch) in text.text[range.clone()].char_indices() {
             if is_quote(ch) || is_cjk_punct(ch) {
                 cuts.push(range.start + i);
@@ -805,9 +871,17 @@ pub fn build_runs(
                 // A family the reader picked keeps the ones it draws itself.
                 let own = crate::fonts::own_glyphs(&font.family);
                 if text.text[a..b].chars().all(is_quote) {
-                    if !own.quotes { font.family = QUOTE_FONT.into(); }
-                } else if !own.cjk_punct && text.text[a..b].chars().all(is_cjk_punct) {
-                    font.family = CJK_PUNCT_FONT.into();
+                    // Cut one by one, so `a` is the quote.
+                    // In Chinese text the Chinese face's; without one (not
+                    // installed here), as in Latin text.
+                    match (chinese_quotes.binary_search(&a).is_ok(), own.cjk_punct, cjk_punct_font()) {
+                        (true, true, _) => {}
+                        (true, false, Some(f)) => font.family = f.into(),
+                        _ if !own.quotes => font.family = QUOTE_FONT.into(),
+                        _ => {}
+                    }
+                } else if !own.cjk_punct && text.text[a..b].chars().all(is_cjk_punct) && let Some(f) = cjk_punct_font() {
+                    font.family = f.into();
                 }
             }
             if hl_italic {
@@ -856,13 +930,18 @@ impl Element for RichTextElement {
         let state: Rc<RefCell<Option<Prepared>>> = Rc::new(RefCell::new(None));
         let font_size = px(self.spec.size);
         let line_height = px(self.spec.line_height);
-        // Linux fallback fonts change during IME composition; keep the title baseline stable.
-        let title_metrics = if cfg!(target_os = "linux") && self.id == crate::editor::core::TITLE {
+        // Lines' ascent and descent, which place the baseline in the line box: board text takes the
+        // board's (`TextSpec::metrics`), other text its own font's, as a CSS strut does under a fixed
+        // line-height. Shaping takes the largest of every run's font: a full-width comma (set in
+        // `CJK_PUNCT_FONT`), inline code or a fallback face (Windows, Linux) moved the whole line by
+        // 0.3–0.5pt, up or down by the family, as it was typed and deleted.
+        let fixed = self.spec.metrics.is_some();
+        let metrics = self.spec.metrics.map(|(a, d)| (px(a), px(d))).unwrap_or_else(|| {
             let ts = window.text_system();
             let id = ts.resolve_font(&font_for(&self.spec, &Marks::default()));
-            // GPUI Linux font metrics use a signed descent; shaped line layouts use a positive distance.
-            Some((ts.ascent(id, font_size), px(f32::from(ts.descent(id, font_size)).abs())))
-        } else { None };
+            // Font metrics' descent is signed (below the baseline); shaped line layouts' is a distance.
+            (ts.ascent(id, font_size), px(f32::from(ts.descent(id, font_size)).abs()))
+        });
         let mut eq_src: Vec<(usize, ObjSrc)> = vec![];
         let (text, runs) = if self.text.is_empty() {
             match &self.placeholder {
@@ -892,6 +971,10 @@ impl Element for RichTextElement {
                 } else if let Some(l) = obj.doc_link() {
                     for (i, _) in self.text.text[r.clone()].char_indices() {
                         eq_src.push((r.start + i, ObjSrc::Doc(l.clone())));
+                    }
+                } else if let Some(id) = obj.footnote() {
+                    for (i, _) in self.text.text[r.clone()].char_indices() {
+                        eq_src.push((r.start + i, ObjSrc::Note(id.to_string())));
                     }
                 } else if let Some(&rm) = obj.reminder() {
                     for (i, _) in self.text.text[r.clone()].char_indices() {
@@ -931,6 +1014,7 @@ impl Element for RichTextElement {
         let color = self.spec.color;
         let eq_counter = self.eq_counter;
         let spec = self.spec.clone();
+        let breaks = self.spec.breaks.clone();
         let mut style = Style::default();
         let fit = self.fit_content && !wrap;
         if fit { style.min_size.width = relative(1.).into(); style.flex_shrink = 0.; } else { style.size.width = relative(1.).into() }
@@ -949,7 +1033,7 @@ impl Element for RichTextElement {
             {
                 return size(known.width.unwrap_or(if fit { p.width } else { px(0.) }), p.height);
             }
-            let custom = spacing != px(0.) || !eq_src.is_empty();
+            let custom = spacing != px(0.) || !eq_src.is_empty() || breaks.is_some();
             let mut lines = window
                 .text_system()
                 .shape_text(text.clone(), font_size, &runs, if custom { None } else { wrap_width }, None)
@@ -968,6 +1052,7 @@ impl Element for RichTextElement {
                     ObjSrc::File(f) => Rc::new(file_geom(*ix, f, &spec, row_w, window)),
                     ObjSrc::Rem(r) => Rc::new(reminder_geom(*ix, r, &spec, window)),
                     ObjSrc::Doc(l) => Rc::new(doc_geom(*ix, l, &spec, row_w, window)),
+                    ObjSrc::Note(id) => Rc::new(note_geom(*ix, id, &spec, window)),
                 })
                 .collect();
             let mut start = 0;
@@ -978,11 +1063,16 @@ impl Element for RichTextElement {
             for mut l in lines.drain(..) {
                 let len = l.len();
                 let line_eqs: Vec<&EqGeom> = eqs.iter().map(|e| &**e).filter(|e| e.ix >= start && e.ix < start + len).collect();
-                if custom {
+                if let Some(b) = &breaks {
+                    let rows = b(&l.text);
+                    break_line(&mut l, &rows);
+                } else if custom {
                     adjust_line(&mut l, spacing, &line_eqs, start, wrap_width);
                 }
-                if let Some((ascent, descent)) = title_metrics {
-                    let src = &l.unwrapped_layout;
+                let (ascent, descent) = metrics;
+                // A line in the text's font alone keeps its own (the same, to rounding).
+                let src = &l.unwrapped_layout;
+                if fixed || (src.ascent - ascent).abs() > px(0.01) || (src.descent - descent).abs() > px(0.01) {
                     let layout = LineLayout { font_size: src.font_size, width: src.width, ascent, descent, runs: src.runs.clone(), len: src.len };
                     let wrapped = WrappedLineLayout { unwrapped_layout: std::sync::Arc::new(layout), wrap_boundaries: l.wrap_boundaries().into(), wrap_width: l.wrap_width };
                     let target: &mut std::sync::Arc<WrappedLineLayout> = &mut l;
@@ -1030,6 +1120,7 @@ impl Element for RichTextElement {
         window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
+        let bounds = self.spec.shifted(bounds);
         let Some(p) = state.borrow_mut().take() else { return Prepaint { placed: vec![], sx: px(0.) } };
         // Single-line fields scroll horizontally; wrapped ones never do.
         let sx = match &self.scroll {
@@ -1113,6 +1204,7 @@ impl Element for RichTextElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let bounds = self.spec.shifted(bounds);
         let cache = self.cache.borrow();
         let Some(layout) = cache.get(&self.id) else { return };
         let lh = layout.line_height;
@@ -1226,6 +1318,7 @@ impl Element for RichTextElement {
                 EqBody::File { .. } => self.paint_file(eq, window, cx),
                 EqBody::Doc { .. } => self.paint_doc(eq, window, cx),
                 EqBody::Reminder { .. } => self.paint_reminder(eq, window, cx),
+                EqBody::Note { .. } => self.paint_note(eq, window, cx),
                 EqBody::Text { line, at, icon } => {
                     let top = o.y + px(at[1]) - line.ascent;
                     let _ = line.paint(point(o.x + px(at[0]), top), line.ascent + line.descent, TextAlign::Left, None, window, cx);
@@ -1373,6 +1466,19 @@ impl RichTextElement {
         });
     }
 
+    fn paint_note(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {
+        let EqBody::Note { line, font, at } = &eq.geom.body else { return };
+        let ix = eq.geom.ix;
+        if self.selection.as_ref().is_some_and(|s| s.start <= ix && ix + 3 <= s.end) {
+            window.paint_quad(fill(eq.view, Theme::selection()));
+        }
+        let color = if eq.hitbox.is_hovered(window) { Theme::link_hover() } else { Theme::link() };
+        let run = TextRun { len: line.text.len(), font: font.clone(), color, background_color: None, underline: None, strikethrough: None };
+        let line = window.text_system().shape_line(line.text.clone(), line.font_size, &[run], None);
+        let o = eq.origin;
+        let _ = line.paint(point(o.x + px(at[0]), o.y + px(at[1])), px(at[2]), TextAlign::Left, None, window, cx);
+    }
+
     fn paint_reminder(&self, eq: &PlacedEq, window: &mut Window, cx: &mut App) {
         let EqBody::Reminder { line, icon, icon_color, filled, text_x } = &eq.geom.body else { return };
         let ix = eq.geom.ix;
@@ -1501,6 +1607,44 @@ fn adjust_line(line: &mut WrappedLine, ls: Pixels, eqs: &[&EqGeom], start: usize
     });
 }
 
+/// Cuts a line into `rows` (`break_rows`).
+fn break_line(line: &mut WrappedLine, rows: &[Range<usize>]) {
+    let (layout, wraps) = break_rows(&line.unwrapped_layout, rows);
+    let wrapped: &mut std::sync::Arc<WrappedLineLayout> = line;
+    *wrapped = std::sync::Arc::new(WrappedLineLayout { unwrapped_layout: std::sync::Arc::new(layout), wrap_boundaries: wraps.into(), wrap_width: None });
+}
+
+/// A line cut into `rows`: wrap boundaries where each starts, and what lies
+/// between two rows moved to the end of the first with no width (as the
+/// board drops it), so rows align as the board draws them.
+fn break_rows(src: &LineLayout, rows: &[Range<usize>]) -> (LineLayout, Vec<WrapBoundary>) {
+    let x_at = |ix: usize| src.runs.iter().flat_map(|r| r.glyphs.iter()).find(|g| g.index >= ix).map_or(src.width, |g| g.position.x);
+    // (gap, width dropped before it)
+    let mut gaps = vec![];
+    let mut dropped = px(0.);
+    for w in rows.windows(2) {
+        let gap = w[0].end..w[1].start;
+        gaps.push((gap.clone(), dropped));
+        dropped += x_at(gap.end) - x_at(gap.start);
+    }
+    let moved = |ix: usize, x: Pixels| match gaps.iter().rev().find(|(g, _)| g.start <= ix) {
+        Some((g, d)) if ix < g.end => x_at(g.start) - *d,
+        Some((g, d)) => x - *d - (x_at(g.end) - x_at(g.start)),
+        None => x,
+    };
+    let runs: Vec<ShapedRun> = src
+        .runs
+        .iter()
+        .map(|r| ShapedRun { font_id: r.font_id, glyphs: r.glyphs.iter().map(|g| { let mut g = g.clone(); g.position.x = moved(g.index, g.position.x); g }).collect() })
+        .collect();
+    let mut wraps = vec![];
+    for r in rows.iter().skip(1) {
+        let at = runs.iter().enumerate().flat_map(|(ri, run)| run.glyphs.iter().enumerate().map(move |(gi, g)| (ri, gi, g.index))).find(|g| g.2 >= r.start);
+        if let Some((run_ix, glyph_ix, _)) = at { wraps.push(WrapBoundary { run_ix, glyph_ix }); }
+    }
+    (LineLayout { font_size: src.font_size, width: src.width - dropped, ascent: src.ascent, descent: src.descent, runs, len: src.len }, wraps)
+}
+
 fn is_cjk(ch: char) -> bool {
     (('\u{2E80}'..='\u{9FFF}').contains(&ch) || ('\u{F900}'..='\u{FFEF}').contains(&ch)) && !is_hangul(ch)
 }
@@ -1626,8 +1770,66 @@ mod wrap_tests {
     }
 }
 
+#[cfg(test)]
+mod quote_tests {
+    use super::cjk_quotes;
+
+    /// The quotes `cjk_quotes` gives the Chinese face, as the text with those
+    /// marked `^` (the others `.`): everything else drops out.
+    fn marks(text: &str) -> String {
+        let on = cjk_quotes(text);
+        text.char_indices().filter(|(_, ch)| super::is_quote(*ch)).map(|(at, _)| if on.contains(&at) { '^' } else { '.' }).collect()
+    }
+
+    #[test]
+    fn quotes_in_chinese_text_take_the_chinese_face() {
+        // Next to a Han character, on either side, or Chinese punctuation.
+        assert_eq!(marks("他说“好”。"), "^^");
+        assert_eq!(marks("说：“Hello world”"), "^^", "a pair goes together: the closing one has only Latin around it");
+        assert_eq!(marks("用“Quiet.md”打开"), "^^", "English inside, Chinese outside");
+        assert_eq!(marks("“好”"), "^^", "the start and end of a paragraph");
+        assert_eq!(marks("“Hello”你好"), "^^", "one side is enough");
+        // Nested: each pair by its own neighbours.
+        assert_eq!(marks("他说：“她说‘好’。”"), "^^^^");
+        assert_eq!(marks("他说：“‘Hi’ there”"), "^..^", "the inner pair has only quotes and Latin around it");
+        // Latin on both sides stays Latin.
+        assert_eq!(marks("He said “hello” to ‘me’."), "....");
+        assert_eq!(marks("“Hello”"), "..");
+        assert_eq!(marks("中文 “Hello” 中文"), "..", "a space between is not next to");
+        // An apostrophe has no pair: its own neighbours decide.
+        assert_eq!(marks("it’s 中文"), ".");
+        assert_eq!(marks("中’s"), "^");
+        assert_eq!(marks("‘it’s’ 好"), "...", "the apostrophe closes the pair; the last one is alone");
+        // Unpaired openings and closings.
+        assert_eq!(marks("“好"), "^");
+        assert_eq!(marks("Hi” 好”"), ".^", "unpaired closings go by their own neighbours");
+        assert_eq!(marks("plain text"), "");
+    }
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
+    /// Rows cut where the board cuts them: the spaces dropped at a break
+    /// take no room, so a row is as wide as the board's line.
+    #[test]
+    fn rows_break_where_given() {
+        use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, WrapBoundary, point, px};
+        // "ab  cd e": 10pt a glyph
+        let text = "ab  cd e";
+        let glyphs = text.char_indices().map(|(i, _)| ShapedGlyph { id: GlyphId(i as u32), position: point(px(i as f32 * 10.), px(0.)), index: i, is_emoji: false }).collect();
+        let src = LineLayout { font_size: px(10.), width: px(80.), ascent: px(8.), descent: px(2.), runs: vec![ShapedRun { font_id: FontId(0), glyphs }], len: text.len() };
+        let (l, wraps) = super::break_rows(&src, &[0..2, 4..6, 7..8]);
+        assert_eq!(wraps, vec![WrapBoundary { run_ix: 0, glyph_ix: 4 }, WrapBoundary { run_ix: 0, glyph_ix: 7 }]);
+        let xs: Vec<f32> = l.runs[0].glyphs.iter().map(|g| f32::from(g.position.x)).collect();
+        // the two spaces sit at the end of "ab", "cd" right after them, then " " at its end, "e"
+        assert_eq!(xs, vec![0., 10., 20., 20., 20., 30., 40., 40.]);
+        assert_eq!(l.width, px(50.));
+        // rows as wide as the board's lines: "ab", "cd", "e"
+        let ends = [px(20.), px(40.), l.width];
+        let starts: Vec<f32> = std::iter::once(0.).chain(wraps.iter().map(|w| xs[w.glyph_ix])).collect();
+        assert_eq!(starts.iter().zip(ends).map(|(a, b)| f32::from(b) - a).collect::<Vec<_>>(), vec![20., 20., 10.]);
+    }
+
     /// Editor text shapes CJK through CoreText's PingFang fallback, while CJK
     /// punctuation loads the PingFang SC family (`CJK_PUNCT_FONT`): both must
     /// keep drawing the right glyphs.
@@ -1653,6 +1855,48 @@ mod tests {
                     assert_eq!(fonts.glyph_for_char(run.font_id, ch), Some(g.id), "{ch:?} drawn from the wrong face (pass {pass})");
                 }
             }
+        }
+    }
+
+    /// The face CoreText falls back to for a CJK character is kept and given
+    /// to later lines (vendor patch reuse-coretext-fonts). Those lines
+    /// must come out exactly as CoreText's own fallback has them on a fresh
+    /// text system: the same glyphs, places and outlines (bold staying bold
+    /// after regular text kept its faces), across runs of alternating sizes.
+    #[test]
+    fn kept_cjk_fallbacks_shape_like_coretext() {
+        use gpui::{FontRun, FontWeight, PlatformTextSystem, px};
+        let text = "他说“好”。用 Quiet.md 打开（文件），再按「保存」：完成！";
+        let split = text.char_indices().nth(9).unwrap().0;
+        let shape = |fonts: &gpui_apple::AppleTextSystem, weight, parts: usize| {
+            let id = fonts.font_id(&gpui::Font { weight, ..gpui::font(".SystemUIFont") }).unwrap();
+            let runs = if parts == 1 { vec![FontRun { font_id: id, len: text.len() }] } else { vec![FontRun { font_id: id, len: split }, FontRun { font_id: id, len: text.len() - split }] };
+            let layout = fonts.layout_line(text, px(16.), &runs);
+            layout.runs.iter().flat_map(|r| r.glyphs.iter().map(move |g| (g.id, g.index, g.position, fonts.glyph_outline(r.font_id, g.id)))).collect::<Vec<_>>()
+        };
+        let kept = gpui_apple::AppleTextSystem::new();
+        for weight in [FontWeight::NORMAL, FontWeight::BOLD] {
+            for parts in [1, 2] {
+                let fresh = shape(&gpui_apple::AppleTextSystem::new(), weight, parts);
+                for pass in 0..2 {
+                    assert!(shape(&kept, weight, parts) == fresh, "{weight:?}, {parts} runs, pass {pass}");
+                }
+            }
+        }
+    }
+
+    /// #419: curly quotes are drawn in `QUOTE_FONT` whatever the run's weight
+    /// and style, so it must be a family the platform has: a missing one
+    /// resolves every weight and style to one regular fallback face.
+    #[test]
+    fn quote_font_keeps_bold_and_italic() {
+        use gpui::{FontStyle, FontWeight};
+        let ts = gpui::TextSystem::new(std::sync::Arc::new(gpui_apple::AppleTextSystem::new()));
+        let id = |family: &str, weight, style| ts.resolve_font(&gpui::Font { weight, style, ..gpui::font(family.to_string()) });
+        for family in [super::QUOTE_FONT, "No Such Family"] {
+            let regular = id(family, FontWeight::NORMAL, FontStyle::Normal);
+            let differ = regular != id(family, FontWeight::BOLD, FontStyle::Normal) && regular != id(family, FontWeight::NORMAL, FontStyle::Italic);
+            assert_eq!(differ, family == super::QUOTE_FONT, "{family}");
         }
     }
 

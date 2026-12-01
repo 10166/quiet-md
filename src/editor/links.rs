@@ -238,7 +238,8 @@ impl Editor {
         let (p, lh) = self.point_of(Pos::new(m.block, m.trigger))?;
         let q = self.mention_query();
         let results = self.mention_results();
-        let mut list = div().id("mention-list").max_h(px(366.)).overflow_y_scroll().track_scroll(&self.mention_scroll).py(px(crate::design::menu::PAD)).flex().flex_col();
+        let pad = crate::design::menu::PAD;
+        let mut list = crate::design::scroll::make_room(div().id("mention-list").max_h(px(366.)).overflow_y_scroll().track_scroll(&self.mention_scroll).py(px(pad)).flex().flex_col(), "mention-list", pad).child(crate::design::scroll::bar("mention-list", &self.mention_scroll, crate::design::geo().menu_r));
         if results.is_empty() {
             list = list.child(div().p(px(16.)).text_size(px(13.)).line_height(px(20.)).text_color(Theme::text_caption()).child(ui_text(crate::settings::text("没有匹配结果，换个关键词试试吧"))));
         }
@@ -320,7 +321,7 @@ impl Editor {
             );
         }
         let el = Popover::new("mention-box")
-            .w(px(280.))
+            .w(px(280.) + crate::design::scroll::room("mention-list", pad))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(list);
         let vh = f32::from(window.viewport_size().height);
@@ -355,7 +356,7 @@ impl Editor {
                 .text_size(px(13.))
                 .line_height(px(20.))
                 .cursor_pointer()
-                .text_color(if active { Theme::primary() } else { Theme::text_caption() })
+                .text_color(if active { crate::design::color::foreground() } else { Theme::text_caption() })
                 .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .when(!active, |d| d.hover(|s| s.text_color(Theme::text())))
                 .on_click(cx.listener(move |e, _, _, cx| {
@@ -363,7 +364,7 @@ impl Editor {
                     cx.notify();
                 }))
                 .child(ui_text(format!("{name} ({n})")))
-                .when(active, |d| d.child(div().absolute().left_0().right_0().bottom(px(-1.)).h(px(2.)).rounded(px(1.)).bg(Theme::primary())))
+                .when(active, |d| d.child(div().absolute().left_0().right_0().bottom(px(-1.)).h(px(2.)).rounded(px(1.)).bg(crate::design::color::foreground())))
         };
         let help = div()
             .id("refs-help")
@@ -519,7 +520,7 @@ impl Editor {
                     .mt(px(4.))
                     .text_size(px(13.))
                     .line_height(px(20.))
-                    .text_color(Theme::link())
+                    .text_color(crate::design::color::foreground())
                     .cursor_pointer()
                     .on_click(cx.listener(move |e, _, _, cx| {
                         e.links.more[more_ix] = true;
@@ -538,7 +539,11 @@ impl Editor {
                 .pt(px(8.))
                 .rounded(px(CARD))
                 .bg(Theme::bg_overlay())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                // the caret stays where it is; the keys, though, come back to the page (from the sidebar, say)
+                .on_mouse_down(MouseButton::Left, cx.listener(|e, _, window, cx| {
+                    cx.stop_propagation();
+                    if !e.holds_focus(window, cx) { window.focus(&e.focus, cx); }
+                }))
                 .child(tabs)
                 .child(list)
                 .into_any_element(),

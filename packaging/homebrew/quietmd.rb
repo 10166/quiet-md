@@ -8,7 +8,7 @@ cask "quietmd" do
   # The zip, not the DMG people download: it is the package the in-app updater installs (auto_updates),
   # so brew and the app swap in byte-identical bundles, and unpacking it needs no hdiutil mount.
   url "https://github.com/10166/quiet-md/releases/download/v#{version}/quiet-md-#{version}-macos-#{arch}.zip"
-  name "Quiet.md"
+  name "Quiet"
   desc "Local-first editor for Markdown notes, documents, tables and boards"
   homepage "https://quiet.md/"
 
@@ -20,9 +20,15 @@ cask "quietmd" do
   auto_updates true
   depends_on macos: :ventura
 
-  app "quiet.md.app"
+  # The archive keeps its original bundle name for older in-app updaters.
+  if Gem::Version.new(version) >= Gem::Version.new("0.2.1")
+    app "quiet.md.app", target: "Quiet.app"
+    binary "#{appdir}/Quiet.app/Contents/MacOS/quiet"
+  else
+    app "quiet.md.app"
+  end
 
-  # The library (~/Documents/Quiet.md by default) holds the user's notes and is never removed.
+  # The library (~/Documents/Quiet Notes by default, Quiet.md from earlier versions) holds the user's notes and is never removed.
   zap trash: [
     "~/Library/Application Support/quiet-md",
     "~/Library/Caches/com.10166.quietmd",

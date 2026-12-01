@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Quiet.md
+Name=Quiet
 Comment=Local notes
-Exec=quiet_md %F
+Exec=quiet_md %U
 Icon=com.10166.quietmd
 Terminal=false
 Categories=Office;TextEditor;
-MimeType=text/markdown;text/x-markdown;inode/directory;
+MimeType=text/markdown;text/x-markdown;inode/directory;x-scheme-handler/quietmd;
 StartupWMClass=com.10166.quietmd

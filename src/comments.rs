@@ -4,7 +4,7 @@
 use crate::app::Workspace;
 use crate::editor::core::CommentTarget;
 use crate::input::{TextField, TextFieldEvent};
-use crate::theme::{self, Theme};
+use crate::theme::Theme;
 use crate::design::{Button, ButtonSize};
 use crate::ui::{TipExt, format_time, icon};
 use gpui::{prelude::FluentBuilder, *};
@@ -602,7 +602,7 @@ impl Workspace {
                 .border_1()
                 .border_color(if stale { Theme::danger() } else { Theme::comment_underline() })
                 .bg(Theme::bg_body())
-                .shadow(theme::shadow_button())
+                .shadow(crate::design::shadow::xs())
                 .flex()
                 .flex_col()
                 .gap(px(8.))
@@ -973,7 +973,7 @@ impl Workspace {
                     .border_1()
                     .border_color(if active { Theme::comment_underline() } else { Theme::line_border() })
                     .bg(Theme::bg_body())
-                    .when(active, |d| d.shadow(theme::shadow_button()))
+                    .when(active, |d| d.shadow(crate::design::shadow::xs()))
                     .cursor_pointer()
                     .on_click(cx.listener(move |w, _, _, cx| w.select_comment_card(&tid_select, cx)))
                     .child(

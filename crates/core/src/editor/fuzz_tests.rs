@@ -186,6 +186,13 @@ fn step(c: &mut Core, rng: &mut Rng, allow_remote: bool) -> String {
         }
         13 => {
             let id = any(rng);
+            // a marquee's range (select_blocks) or one block (select_block)
+            if rng.chance(50) {
+                let head = any(rng);
+                c.select_blocks(id, head);
+                c.delete_selected_blocks();
+                return format!("select_blocks({id:?}, {head:?})+delete_selected_blocks");
+            }
             c.select_block(id);
             c.delete_selected_blocks();
             format!("delete_selected_blocks({id:?})")
@@ -386,9 +393,19 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
     let (nr, nc) = (t.rows.len(), t.ncols());
     let slot = |rng: &mut Rng| (rng.below(nr), rng.below(nc));
     let kind = *rng.pick(&[CellSelKind::Range, CellSelKind::Rows, CellSelKind::Cols]);
-    let s = CellSel { table, anchor: slot(rng), head: slot(rng), kind };
+    let mut s = CellSel { table, anchor: slot(rng), head: slot(rng), kind };
+    // Or one cell, as Shift+↑/↓ past its first / last text block selects it.
+    if rng.chance(25) {
+        let (r, col) = t.origin(rng.below(nr), rng.below(nc));
+        let mut ids = vec![];
+        super::table_ops::text_blocks(&t.rows[r][col].blocks, &mut ids);
+        let down = rng.chance(50);
+        if let Some(one) = (if down { ids.last() } else { ids.first() }).and_then(|id| c.cell_edge_sel(*id, down)) {
+            s = one;
+        }
+    }
     c.select_cells(s);
-    let what = match rng.below(7) {
+    let what = match rng.below(8) {
         0 => {
             c.table_merge();
             "merge"
@@ -413,6 +430,11 @@ fn table_step(c: &mut Core, rng: &mut Rng) -> String {
         5 => {
             c.table_align_columns(*rng.pick(&[Align::Left, Align::Center, Align::Right]));
             "align_columns"
+        }
+        6 => {
+            // a column sized in a text column of any width (a table that filled it keeps the rest)
+            c.table_set_width(table, rng.below(nc), (rng.below(400) + 20) as f32, rng.below(1200) as f32);
+            "set_width"
         }
         _ => {
             c.table_clear_cells();

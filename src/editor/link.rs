@@ -57,7 +57,6 @@ static EMAIL_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i)^(
 static EMAIL_FULL: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i)^(?:mailto:{EMAIL}{TLD}|{EMAIL}(?:{EMAIL_TLDS}))(?-u:\b)$")).unwrap());
 static INPUT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i)^(?:{})$", url_rules(true))).unwrap());
 static CONTAINS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i){}", url_rules(false))).unwrap());
-static VCS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?i)(?:vscode|svn|git)://.").unwrap());
 static SCHEME_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i)^(?:{PROTO}|mailto):")).unwrap());
 
 fn is_data(s: &str) -> bool {
@@ -80,7 +79,7 @@ pub fn contains_url(s: &str) -> bool {
 
 /// `zE(e, false)`: add the scheme a bare address lacks.
 pub fn normalize(s: &str) -> String {
-    if VCS_RE.is_match(s) || SCHEME_RE.is_match(s) {
+    if SCHEME_RE.is_match(s) {
         s.to_string()
     } else if is_email(s) {
         format!("mailto:{s}")
@@ -89,11 +88,24 @@ pub fn normalize(s: &str) -> String {
     }
 }
 
+/// Only web pages, mail and VS Code are opened (`normalize` gives bare addresses
+/// `http://`); other schemes a link is recognized by (`PROTO`: ftp, git …) stay
+/// links but are not opened, nor is anything a control character splits.
+fn openable(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| ["http", "https", "mailto", "vscode"].iter().any(|s| s.eq_ignore_ascii_case(scheme)))
+        && !url.chars().any(char::is_control)
+}
+
+/// The toast for a link `open` would not open.
+pub(crate) fn not_opened() -> &'static str { crate::settings::tr("这种链接不能直接打开", "This kind of link can't be opened directly") }
+
 /// Opens a link in the browser picked in 设置 › 通用 (the system default when
 /// none is picked). `open -a` takes the app's name; if it fails, the system
 /// default still gets the link, so a browser that was uninstalled can't make
-/// clicking a link do nothing.
-pub(crate) fn open(cx: &mut App, url: &str) {
+/// clicking a link do nothing. False when it is not one that opens (`openable`):
+/// the caller says so (`not_opened`).
+pub(crate) fn open(cx: &mut App, url: &str) -> bool {
+    if !openable(url) { return false; }
     #[cfg(target_os = "macos")]
     {
         let app = crate::settings::prefs().browser;
@@ -107,10 +119,11 @@ pub(crate) fn open(cx: &mut App, url: &str) {
                 .status()
                 .is_ok_and(|s| s.success())
         {
-            return;
+            return true;
         }
     }
     cx.open_url(url);
+    true
 }
 
 /// The link around `offset` (adjacent runs with the same URL merge).
@@ -139,7 +152,7 @@ const CARD_H: f32 = 40.;
 /// The 更多 button's left edge in the card.
 const CARD_MORE_X: f32 = CARD_W - 8. - 24.;
 /// The 更多 menus: native-style, 200 wide.
-const SUBMENU_W: f32 = 200.;
+const SUBMENU_W: f32 = crate::design::menu_w::SM;
 
 #[derive(Default)]
 pub struct LinkUi {
@@ -250,7 +263,7 @@ impl Editor {
         }
         let url = if file { link.clone() } else { normalize(&link) };
         if !file && !contains_url(&url) {
-            return self.toast(crate::settings::text("请输入有效的链接。"), cx);
+            return self.toast(crate::settings::tr("请输入有效的链接", "Enter a valid link"), cx);
         }
         self.core.sel = Selection { anchor: Pos::new(block, range.start), head: Pos::new(block, range.end) };
         self.core.checkpoint(EditKind::Other);
@@ -463,7 +476,7 @@ impl Editor {
                 .absolute()
                 .left(px(CARD_MORE_X - 9.))
                 .top(px(8. + 24. + 2.))
-                .min_w(px(SUBMENU_W))
+                .w(px(SUBMENU_W))
                 .on_hover(cx.listener(|e, h: &bool, _, cx| e.card_over(2, *h, cx)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(menu_item("lc-copy", "globe", crate::settings::text("复制原始网页链接")).on_click(cx.listener(move |e, _, _, cx| {
@@ -532,7 +545,7 @@ impl Editor {
         {
             if url.starts_with("quiet-wiki:") || crate::paste::relative_link(&url) && !url.starts_with("www.") {
                 cx.emit(super::view::EditorEvent::OpenRelative(url));
-            } else { open(cx, &normalize(&url)); }
+            } else if !open(cx, &normalize(&url)) { self.toast_kind(ToastKind::Info, not_opened(), cx); }
         }
     }
 
@@ -556,7 +569,7 @@ impl Editor {
     pub(super) fn tb_more_menu(&self, cx: &mut Context<Self>) -> Popover {
         Popover::new("tb-more-menu")
             .menu()
-            .min_w(px(SUBMENU_W))
+            .w(px(SUBMENU_W))
             .on_hover(cx.listener(|e, h: &bool, _, cx| e.tb_drop_over(Menu::TbMore, 1, *h, cx)))
             .child(menu_item("tm-search", "search", crate::settings::text("文档库内搜索")).on_click(cx.listener(|e, _, _, cx| {
                 e.menu = None;
@@ -605,7 +618,7 @@ use crate::input::TextField;
 
 #[cfg(test)]
 mod tests {
-    use super::{contains_url, is_link_input, link_at, normalize};
+    use super::{contains_url, is_link_input, link_at, normalize, openable};
     use crate::model::{Marks, RichText};
 
     #[test]
@@ -627,6 +640,20 @@ mod tests {
         assert!(contains_url("http://example.com"));
         assert!(contains_url("http://a.io"));
         assert!(!contains_url("hello"));
+    }
+
+    #[test]
+    fn opens_only_web_and_mail_schemes() {
+        for ok in ["https://example.com/a?b", "HTTP://X.CN", "mailto:a@b.cn", "vscode://file/x", "VSCode:x"] { assert!(openable(ok), "{ok}"); }
+        // Recognized as links, not opened.
+        for scheme in ["ftp", "sftp", "ftps", "nfs", "svn", "git"] { let u = format!("{scheme}://host/x"); assert!(is_link_input(&u) && !openable(&u), "{u}"); }
+        for bad in ["javascript:alert(1)", "JavaScript:x", "file:///etc/passwd", "FILE:/Applications/Calculator.app", "data:text/html,x", "x-apple.systempreferences:", "smb://host/share",
+            " https://x", "https://x\n-a", "https://x\u{7f}", "https://x\u{0}", "/etc/passwd", "\\\\host\\share"] {
+            assert!(!openable(bad), "{bad:?}");
+        }
+        // A bare address gets `http://`, whatever it looks like.
+        assert!(normalize("javascript:alert(1)").starts_with("http://"));
+        assert!(normalize("file:///etc/passwd").starts_with("http://"));
     }
 
     #[test]

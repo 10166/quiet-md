@@ -8,7 +8,7 @@
 //! (and cached next to it). So the base never depends on a snapshot this
 //! device had to take, and a device that lost its cache just fetches it.
 //!
-//! Only the files Quiet.md manages are synced ([`synced`], D10); the rest of
+//! Only the files Quiet manages are synced ([`synced`], D10); the rest of
 //! the remote's tree is carried along untouched by each commit.
 
 use super::{Error, Result, Sha, SyncRemote, blob_sha, safe_path};
@@ -25,7 +25,7 @@ pub const LARGE: u64 = 50 * 1024 * 1024;
 
 // ------------------------------------------------------------ what is synced
 
-/// Whether `path` (relative to the library, with `/`) is a file Quiet.md
+/// Whether `path` (relative to the library, with `/`) is a file Quiet
 /// manages and so goes to the remote (D10): documents, `.assets/` but its
 /// thumbnails, and the shared parts of `.quiet/` (format, per-device metadata,
 /// trash, themes). Never the history (D3), locks, temporary files, system
@@ -37,7 +37,10 @@ pub fn synced(path: &str) -> bool {
     match parts[..] {
         [".gitignore"] => true,
         [".quiet", "format.json"] => true,
+        // FORMAT 5's whole file per device; FORMAT 6's shards in a folder per
+        // device. Not a conversion's `<id>.tmp/` or the `<id>.json.single` it keeps.
         [".quiet", "meta", file] => file.ends_with(".json"),
+        [".quiet", "meta", dev, file] => !dev.ends_with(".tmp") && file.ends_with(".json"),
         // FORMAT 5's shared trash index and the copy FORMAT 6 keeps of it are this computer's.
         [".quiet", "trash", "index.json" | "index.json.v5"] => false,
         [".quiet", "trash" | "themes", _, ..] => true,
@@ -52,6 +55,7 @@ pub fn synced(path: &str) -> bool {
 fn skipped_dir(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     match parts[..] {
+        [".quiet", "meta", dev, ..] if dev.ends_with(".tmp") => true,
         [".quiet"] | [".assets"] | [".quiet", "meta" | "trash" | "themes", ..] => false,
         [".assets", "thumbs", ..] => true,
         [".assets", ..] => false,
@@ -84,10 +88,11 @@ const GITIGNORE_END: &str = "# <<< Quiet.md";
 const GITIGNORE: &[&str] = &[
     ".quiet/.lock", ".quiet/index.json", ".quiet/index.json.bak", ".quiet/*.corrupt-*", ".quiet/settings.json",
     ".quiet/history/", ".quiet/history-trash/", ".quiet/before-folders-*/", ".quiet/trash/index.json", ".quiet/trash/index.json.v5", ".assets/thumbs/",
+    ".quiet/meta/*.json.single", ".quiet/meta/*.tmp/",
     "*.sqlite-journal", "*.tmp", ".DS_Store", "Thumbs.db",
 ];
 
-/// `.gitignore` with Quiet.md's marked part put in or brought up to date;
+/// `.gitignore` with Quiet's marked part put in or brought up to date;
 /// everything outside the markers stays as the person wrote it.
 pub fn gitignore(existing: &str) -> String {
     let block = format!("{GITIGNORE_START}\n{}\n{GITIGNORE_END}\n", GITIGNORE.join("\n"));
@@ -144,7 +149,7 @@ impl Folder for Dir {
                 if kind.fs_is_dir() {
                     if !skipped_dir(&path) { walk(root, &path, out)? }
                 } else if let Ok(m) = e.metadata() {
-                    let modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+                    let modified = m.modified().ok().and_then(|t| t.duration_since(web_time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
                     out.push(Local { path, size: m.len(), modified });
                 }
             }

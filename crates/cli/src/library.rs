@@ -62,16 +62,16 @@ impl Session {
         Ok(json!({ "path": d.path, "restore": v.name, "time": date_ms(v.ms) }))
     }
 
-    /// Every root's 回收站 (each root keeps its own), as (root key, entry).
+    /// Every top-level folder's 回收站 (each top-level folder keeps its own), as (top-level folder key, entry).
     fn all_trash(&mut self) -> Vec<(String, fdl_core::store::TrashEntry)> {
-        let only = self.only.clone();
-        self.ws.roots.iter_mut().filter(|r| only.as_ref().is_none_or(|k| k == &r.key)).filter_map(|r| Some((r.key.clone(), r.store.as_mut()?)))
+        self.tops.folders.iter_mut().filter_map(|r| Some((r.key.clone(), r.store.as_mut()?)))
             .flat_map(|(k, s)| s.list_trash().into_iter().map(move |t| (k.clone(), t))).collect()
     }
 
     pub(crate) fn trash_list(&mut self) -> R<Value> {
-        let list: Vec<Value> = self.all_trash().iter().map(|(k, t)| json!({ "id": t.id, "title": t.title, "root": self.root_name(k), "deleted": date_ms(t.deleted * 1000) })).collect();
-        Ok(json!({ "days": fdl_core::store::TRASH_DAYS, "items": list }))
+        let list: Vec<Value> = self.all_trash().iter().map(|(k, t)| json!({ "id": t.id, "title": t.title, "folder": self.top_name(k), "deleted": date_ms(t.deleted * 1000) })).collect();
+        let days = self.tops.folders.iter().find_map(|r| r.store.as_ref()).map_or(fdl_core::store::TRASH_DAYS, |s| s.settings().trash_days());
+        Ok(json!({ "days": days, "items": list }))
     }
 
     /// Bring a document back from the 回收站 (by title or id), when the command or script ends.
@@ -81,10 +81,10 @@ impl Session {
         let hits: Vec<_> = list.iter().filter(|(_, t)| t.id == spec || t.title == spec).collect();
         let hits = if hits.is_empty() { list.iter().filter(|(_, t)| t.title.to_lowercase().contains(&spec.to_lowercase())).collect() } else { hits };
         match hits.as_slice() {
-            // Back into the root whose 回收站 it is in.
-            [(k, t)] => { self.pending.push(Pending::Untrash { root: k.clone(), id: t.id.clone(), title: t.title.clone() }); Ok(json!({ "title": t.title, "root": self.root_name(k), "untrash": true })) }
+            // Back into the top-level folder whose 回收站 it is in.
+            [(k, t)] => { self.pending.push(Pending::Untrash { top: k.clone(), id: t.id.clone(), title: t.title.clone() }); Ok(json!({ "title": t.title, "folder": self.top_name(k), "untrash": true })) }
             [] => Err(fail("not_found", format!("nothing called {spec:?} in the trash")).hint("`quiet trash` lists it")),
-            many => Err(fail("ambiguous", format!("{} items match {spec:?}: {}", many.len(), many.iter().map(|(k, t)| if self.multi() { format!("{} ({}, in {})", t.title, t.id, self.root_name(k)) } else { format!("{} ({})", t.title, t.id) }).collect::<Vec<_>>().join(", "))).hint("pass the id")),
+            many => Err(fail("ambiguous", format!("{} items match {spec:?}: {}", many.len(), many.iter().map(|(k, t)| format!("{} ({}, in {})", t.title, t.id, self.top_name(k))).collect::<Vec<_>>().join(", "))).hint("pass the id")),
         }
     }
 
@@ -94,12 +94,44 @@ impl Session {
         let path = PathBuf::from(need(a, "path")?);
         if !path.is_file() { return Err(fail("not_found", format!("no file {}", path.display()))); }
         kind_of_file(&path)?;
-        let (root, folder) = self.landing(arg(a, "folder"))?;
+        let (top, folder) = self.landing(arg(a, "folder"))?;
         let to = self.folder_rel(folder.as_deref());
-        let name = self.root_name(&root);
-        self.pending.push(Pending::Import { root, path: path.clone(), folder: Some(to.clone()).filter(|t| !t.is_empty()) });
-        Ok(json!({ "path": path.display().to_string(), "import": true, "root": name, "to": if to.is_empty() { "/".to_string() } else { to } }))
+        let shown = self.full_path(&top, &to);
+        self.pending.push(Pending::Import { top, path: path.clone(), folder: Some(to).filter(|t| !t.is_empty()) });
+        Ok(json!({ "path": path.display().to_string(), "import": true, "to": shown }))
     }
+}
+
+impl Session {
+    /// `quiet guide import`: this build's 开始指南 as a new folder (numbered when the name is
+    /// taken) at the top of the top-level folder `--in` names, else the one Quiet first put
+    /// them in (the default library), else the first; in `--lang zh|en`, else Quiet's language.
+    pub(crate) fn guide_import(&mut self, a: &Value) -> R<Value> {
+        let top = match arg(a, "folder") {
+            Some(spec) => match self.landing(Some(spec))? {
+                (top, None) => top,
+                _ => return Err(fail("usage", "the guide goes to the top of a top-level folder")).map_err(|f| f.hint("pass one of the folders `quiet ls` lists, e.g. --in \"Quiet Notes\"")),
+            },
+            None => { let home = Store::legacy_dir(); match self.tops.folders.iter().find(|r| r.store.is_some() && r.path == home) { Some(r) => r.key.clone(), None => self.landing(None)?.0 } }
+        };
+        let chinese = match arg(a, "lang") {
+            Some("zh") => true,
+            Some("en") => false,
+            Some(l) => return Err(fail("usage", format!("no guide in {l:?}")).hint("--lang zh or --lang en")),
+            None => app_language_is_chinese(),
+        };
+        let name = fdl_core::guides::folder_name(chinese);
+        self.pending.push(Pending::ImportGuides { top: top.clone(), chinese });
+        Ok(json!({ "path": self.full_path(&top, name), "guide": if chinese { "zh" } else { "en" } }))
+    }
+}
+
+/// Quiet's interface language is 简体中文 (its preferences, as the app reads them):
+/// the guide it would import is the Chinese one.
+fn app_language_is_chinese() -> bool {
+    let prefs = [Store::settings_dir(), Store::legacy_dir().join(".quiet")].map(|d| d.join("preferences.json"));
+    let Some(p) = prefs.iter().find_map(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { return false };
+    match p.get("language").and_then(Value::as_str).filter(|l| !l.is_empty()) { Some(l) => l == "zh", None => p.get("english").and_then(Value::as_bool) == Some(false) }
 }
 
 enum FileKind { Markdown, DocxXml, Csv, Board }
@@ -117,7 +149,7 @@ fn kind_of_file(p: &Path) -> R<FileKind> {
 
 /// `path` as a new document in folder `parent` (as the app's 导入): Markdown
 /// stays Markdown with its pictures copied in, CSV becomes a 数据表.
-pub(crate) fn import_file(store: &mut Store, root: &Path, path: &Path, parent: Option<&str>) -> R<String> {
+pub(crate) fn import_file(store: &mut Store, top: &Path, path: &Path, parent: Option<&str>) -> R<String> {
     let bytes = fdl_core::store::read_bounded(path, IMPORT_LIMIT)?;
     let text = String::from_utf8_lossy(&bytes);
     let text = text.trim_start_matches('\u{feff}');
@@ -127,12 +159,12 @@ pub(crate) fn import_file(store: &mut Store, root: &Path, path: &Path, parent: O
             let mut doc = fdl_core::markdown::parse_file(text, &stem, path.parent());
             if let Some(dir) = path.parent() { fdl_core::markdown::wiki_images(&mut doc.blocks, dir, None); }
             // Its pictures copied in, as the app's 导入 does.
-            let assets = Store::assets_in(root);
+            let assets = Store::assets_in(top);
             let mut n = 0;
             let mut failed = None;
             crate::blocks::each_block(&mut doc.blocks, &mut |b| {
                 let fdl_core::model::BlockKind::Image { src, .. } = &mut b.kind else { return };
-                let Some((from, to)) = picture_copy(root, &assets, src, n) else { return };
+                let Some((from, to)) = picture_copy(top, &assets, src, n) else { return };
                 n += 1;
                 match to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::copy(&from, &to)) {
                     Ok(_) => *src = to.to_string_lossy().into_owned(),
@@ -160,9 +192,9 @@ pub(crate) fn import_file(store: &mut Store, root: &Path, path: &Path, parent: O
 /// A picture a block shows from outside the library (`src` an absolute path
 /// or `file://` URL to an image that exists), and where its copy goes in
 /// `assets`: `<8 hex>-<name>.<ext>`, as the app names them. `n` tells copies apart.
-pub(crate) fn picture_copy(root: &Path, assets: &Path, src: &str, n: usize) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn picture_copy(top: &Path, assets: &Path, src: &str, n: usize) -> Option<(PathBuf, PathBuf)> {
     let from = PathBuf::from(fdl_core::markdown::percent_decode(src.strip_prefix("file://").unwrap_or(src)));
-    if !from.is_absolute() || from.starts_with(root) { return None; }
+    if !from.is_absolute() || from.starts_with(top) { return None; }
     let ext = from.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if !["jpeg", "jpg", "png", "gif", "webp", "bmp"].contains(&ext.as_str()) || !from.is_file() { return None; }
     if from.metadata().map(|m| m.len()).unwrap_or(0) > IMPORT_LIMIT { return None; }

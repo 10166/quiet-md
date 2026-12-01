@@ -115,6 +115,7 @@ mod imp {
     static ACTIVE_HANDLE: Mutex<Option<SyncHandle>> = Mutex::new(None);
 
     pub struct PendingRemoteDocInner {
+        root: PathBuf,
         pub id: String,
         pub file_name: String,
         pub parent_id: Option<String>,
@@ -126,6 +127,7 @@ mod imp {
     }
 
     pub struct PendingRemoteBoardInner {
+        root: PathBuf,
         pub doc_id: String,
         pub file_name: String,
         pub parent_id: Option<String>,
@@ -279,7 +281,7 @@ mod imp {
         }
         let (sync_dir, root) = cx.try_global::<SyncManager>().map(|m| (m.sync_dir.clone(), m.root.clone()))?;
         let (req_tx, req_rx) = mpsc::unbounded_channel();
-        let adapter = Arc::new(GpuiLibraryAdapter { root, tx: req_tx });
+        let adapter = Arc::new(GpuiLibraryAdapter { root: root.clone(), tx: req_tx });
         let (handle, mut ev_rx) = match SyncHandle::start(sync_dir, adapter) {
             Ok(v) => v,
             Err(e) => {
@@ -293,11 +295,12 @@ mod imp {
         let adapter_rx = Rc::new(RefCell::new(req_rx));
         let pump_rx = adapter_rx.clone();
 
+        let event_root = root.clone();
         let adapter_task = cx.spawn(async move |cx| {
             loop {
                 let req = std::future::poll_fn(|tcx| pump_rx.borrow_mut().poll_recv(tcx)).await;
                 let Some(req) = req else { break };
-                cx.update(|cx| handle_adapter_req(req, cx));
+                cx.update(|cx| handle_adapter_req(req, &root, cx));
             }
         });
 
@@ -305,7 +308,7 @@ mod imp {
             loop {
                 let ev = std::future::poll_fn(|tcx| ev_rx.poll_recv(tcx)).await;
                 let Some(ev) = ev else { break };
-                cx.update(|cx| handle_sync_event(ev, cx));
+                cx.update(|cx| { if cx.global::<SharedStore>().sync_root().as_ref() == Some(&event_root) { handle_sync_event(ev, cx); } });
             }
         });
 
@@ -361,7 +364,7 @@ mod imp {
     pub fn roots_changed(cx: &mut App) {
         let Some(store) = cx.try_global::<SharedStore>().cloned() else { return };
         let root = store.sync_root();
-        let same = cx.try_global::<SyncManager>().is_some_and(|m| root.as_ref() == Some(&m.root));
+        let same = root.as_ref() == cx.try_global::<SyncManager>().map(|m| &m.root);
         if !same { reinit_for_library(cx); }
     }
 
@@ -370,18 +373,24 @@ mod imp {
             if let Some(h) = w.downcast::<Workspace>()
                 && h.is_active(cx).is_some()
             {
-                let _ = h.update(cx, |ws, _, cx| { let _ = ws.flush(cx); });
+                let _ = h.update(cx, |ws, _, cx| {
+                    let root = ws.store.sync_root();
+                    if ws.pending_remote_doc.as_ref().is_some_and(|p| Some(&p.0.root) != root.as_ref()) { ws.pending_remote_doc = None; }
+                    if ws.pending_remote_board.as_ref().is_some_and(|p| Some(&p.0.root) != root.as_ref()) { ws.pending_remote_board = None; }
+                    let _ = ws.flush(cx);
+                });
             }
         }
         *ACTIVE_HANDLE.lock().unwrap() = None;
         let Some(mgr) = cx.try_global::<SyncManager>() else { return };
         let Some(handle) = mgr.handle.clone() else { return };
         let Some(adapter_rx) = mgr.adapter_rx.clone() else { return };
+        let root = mgr.root.clone();
         let Some(mut done_rx) = handle.begin_shutdown() else { return };
         let deadline = Instant::now() + Duration::from_millis(800);
         while Instant::now() < deadline {
             while let Ok(req) = adapter_rx.borrow_mut().try_recv() {
-                handle_adapter_req(req, cx);
+                handle_adapter_req(req, &root, cx);
             }
             if done_rx.try_recv().is_ok() {
                 break;
@@ -389,7 +398,7 @@ mod imp {
             std::thread::sleep(Duration::from_millis(10));
         }
         while let Ok(req) = adapter_rx.borrow_mut().try_recv() {
-            handle_adapter_req(req, cx);
+            handle_adapter_req(req, &root, cx);
         }
     }
 
@@ -516,7 +525,7 @@ mod imp {
                                 });
                             }
                             if let Some(ent) = entries_c {
-                                ws.entries = ent;
+                                ws.entries.set(ent);
                                 ws.sort();
                             }
                             ws.show_toast(&format!("{}: {} ({})", crate::settings::tr("发现同步冲突，已保留本地修改并创建副本", "Sync conflict resolved with a conflict copy"), title, device_name), cx);
@@ -539,7 +548,7 @@ mod imp {
                 let entries_c = entries.clone();
                 let trash_c = trash.clone();
                 let _ = h.update(cx, |ws, _, cx| {
-                    if let Some(ent) = entries_c { ws.entries = ent; }
+                    if let Some(ent) = entries_c { ws.entries.set(ent); }
                     if let Some(tr) = trash_c { ws.trash = tr; }
                     ws.sort();
                     ws.sync_sub_pages(cx);
@@ -549,8 +558,11 @@ mod imp {
         }
     }
 
-    fn handle_adapter_req(req: AdapterReq, cx: &mut App) {
+    fn handle_adapter_req(req: AdapterReq, root: &std::path::Path, cx: &mut App) {
         let Some(mut store) = cx.try_global::<SharedStore>().cloned() else { return };
+        // A queued request and its credentials belong to the folder the adapter opened.
+        // Dropping the reply cancels it if the first folder changed before it ran.
+        if store.sync_root().as_deref() != Some(root) { return }
         match req {
             AdapterReq::GetStoreSnapshot(reply) => {
                 if let Some(writer) = store.sync_with(|s| s.tree_writer()) {
@@ -573,7 +585,7 @@ mod imp {
                                 if ws.folder_current.as_deref() == Some(old_id.as_str()) {
                                     ws.folder_current = Some(new_id.clone());
                                 }
-                                ws.entries = entries_c;
+                                ws.entries.set(entries_c);
                                 ws.sort();
                                 cx.notify();
                             });
@@ -626,7 +638,7 @@ mod imp {
                     )?;
                 }
                 other => {
-                    let sub = store.sync_with(|s| apply_remote_sync(s, &[other])).ok_or_else(crate::shared_store::no_root)??;
+                    let sub = store.sync_with(|s| apply_remote_sync(s, &[other])).ok_or_else(crate::shared_store::no_folder)??;
                     report.tree_changed |= sub.tree_changed;
                     report.trash_changed |= sub.trash_changed;
                     for r in sub.skipped_raced_ids {
@@ -660,7 +672,7 @@ mod imp {
                     let trash_c = trash.clone();
                     let updated_c = report.updated_docs.clone();
                     let _ = h.update(cx, |ws, window, cx| {
-                        if let Some(ent) = entries_c { ws.entries = ent; }
+                        if let Some(ent) = entries_c { ws.entries.set(ent); }
                         if let Some(tr) = trash_c { ws.trash = tr; }
                         if report.tree_changed {
                             ws.sort();
@@ -700,7 +712,38 @@ mod imp {
             anyhow::ensure!(is_safe_doc_ext(&ext), "无效的文档扩展名: {ext}");
         }
         let store_meta = store_meta_from_sync(&meta);
-        let ws_handles: Vec<WindowHandle<Workspace>> = cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()).collect();
+        let root = store.sync_root().ok_or_else(crate::shared_store::no_folder)?;
+        // Capture open views before a rename or deletion changes the path of a nested folder's alias.
+        let ws_handles: Vec<_> = cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()).filter(|h| {
+            h.entity(cx).is_ok_and(|e| e.read(cx).current.as_ref().is_some_and(|c| store.same_file(c, &id)))
+        }).collect();
+
+        let panels = crate::table::note_panels(store, &id, cx);
+        for panel in &panels {
+            anyhow::ensure!(panel.update(cx, crate::table::flush_panel), "record panel has pending edits");
+        }
+
+        // A database has its own editor and binary save baseline. Settle its edits before
+        // checking the expected hash and let the table view reload the persisted bytes.
+        let table = ext == "sqlite" || store.kind(&id) == crate::store::DocKind::Table;
+        let old_path = table.then(|| store.file_path(&id)).flatten();
+        if let Some(path) = &old_path { anyhow::ensure!(crate::table::flush_file(path, cx), "database has unsaved changes"); }
+        if table && !deleted {
+            if let Some(exp) = expected_local_hash.as_ref()
+                && !store.sync_with(|s| check_expected_local_hash(s, EntityKind::Document, &id, exp.as_deref())).ok_or_else(crate::shared_store::no_folder)??
+            {
+                report.skipped_raced_ids.push((EntityKind::Document, id));
+                return Ok(());
+            }
+            let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, false, preserve_in_local_trash)?;
+            report.tree_changed |= res.changed || res.renamed || res.meta_changed;
+            if res.changed { report.updated_docs.push(id.clone()); }
+            if res.renamed { report.renamed_docs.push(id.clone()); }
+            if res.meta_changed { report.meta_docs.push(id.clone()); }
+            if (res.changed || res.renamed) && let Some(path) = store.file_path(&id) { crate::table::synced_file(old_path.as_deref(), &path, cx); }
+            if res.renamed || res.meta_changed { hot_reload_metadata_or_title(&ws_handles, &panels, &store_meta, res.file_title, cx); }
+            return Ok(());
+        }
 
         if deleted {
             // Preserve unsaved live edits from any active window viewing this document.
@@ -708,7 +751,7 @@ mod imp {
             for h in &ws_handles {
                 if h.is_active(cx).is_none() { continue; }
                 let unsaved_bytes = h.update(cx, |ws, _, cx| {
-                    if ws.current.as_deref() == Some(id.as_str()) && ws.unsaved {
+                    if ws.unsaved {
                         extract_live_bytes(store, &id, &ext, ws, cx)
                     } else {
                         None
@@ -724,7 +767,7 @@ mod imp {
 
             if preserved.is_none()
                 && let Some(exp) = expected_local_hash.as_ref()
-                && !store.sync_with(|s| check_expected_local_hash(s, EntityKind::Document, &id, exp.as_deref())).ok_or_else(crate::shared_store::no_root)??
+                && !store.sync_with(|s| check_expected_local_hash(s, EntityKind::Document, &id, exp.as_deref())).ok_or_else(crate::shared_store::no_folder)??
             {
                 report.skipped_raced_ids.push((EntityKind::Document, id));
                 return Ok(());
@@ -732,6 +775,7 @@ mod imp {
 
             let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, true, preserve_in_local_trash)?;
             report.tree_changed = true;
+            for panel in panels { panel.update(cx, crate::table::close_panel); }
             if res.was_deleted {
                 report.deleted_docs.push(id.clone());
             }
@@ -741,12 +785,11 @@ mod imp {
                 if h.is_active(cx).is_none() { continue; }
                 let entries_c = entries.clone();
                 let _ = h.update(cx, |ws, window, cx| {
-                    if ws.current.as_deref() != Some(id.as_str()) { return; }
                     ws.pending_remote_doc = None;
                     ws.pending_remote_board = None;
                     ws.conflict_banner = None;
                     ws.clear_unsaved_state();
-                    ws.entries = entries_c;
+                    ws.entries.set(entries_c);
                     ws.sort();
                     if let Some((pref_h, ref copy_id)) = preserved
                         && pref_h.window_id() == window.window_handle().window_id()
@@ -757,7 +800,7 @@ mod imp {
                         ws.current = None;
                         ws.editor = None;
                         ws.editor_sub = None;
-                        ws.view = View::Home;
+                        ws.view = View::Default;
                         ws.show_toast(crate::settings::tr("当前文档已在其他端删除", "Document was deleted on another device"), cx);
                     }
                     cx.notify();
@@ -774,13 +817,13 @@ mod imp {
                 .filter(|h| {
                     h.is_active(cx).is_some()
                         && h.update(cx, |ws, _, cx| {
-                            ws.current.as_deref() == Some(id.as_str())
-                                && ws.editor.as_ref().is_some_and(|e| e.read(cx).has_ime_composition())
+                            ws.editor.as_ref().is_some_and(|e| e.read(cx).has_ime_composition())
                         })
                         .unwrap_or(false)
                 })
                 .collect();
             if !ime_windows.is_empty() {
+                anyhow::ensure!(panels.is_empty() && ws_handles.len() == 1, "shared document is being composed; retry after composition");
                 store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, false, preserve_in_local_trash)?;
                 report.tree_changed = true;
                 for h in ime_windows {
@@ -800,6 +843,7 @@ mod imp {
                             .and_then(|p| p.0.base_bytes.clone())
                             .or(base_c);
                         ws.pending_remote_doc = Some(PendingRemoteDoc(PendingRemoteDocInner {
+                            root: root.clone(),
                             id: id_c,
                             file_name: file_c,
                             parent_id: parent_c,
@@ -822,8 +866,7 @@ mod imp {
                 .filter(|h| {
                     h.is_active(cx).is_some()
                         && h.update(cx, |ws, _, cx| {
-                            ws.current.as_deref() == Some(id.as_str())
-                                && ws
+                            ws
                                     .editor
                                     .as_ref()
                                     .and_then(|e| e.read(cx).board_view_ref())
@@ -836,6 +879,7 @@ mod imp {
                 && let Ok(r_str) = std::str::from_utf8(&bytes)
                 && let Ok(remote_board) = Board::from_file(r_str)
             {
+                anyhow::ensure!(ws_handles.len() == 1, "shared board is being edited; retry after the gesture");
                 let disk_base = store
                     .file_path(&id)
                     .and_then(|p| std::fs::read_to_string(p).ok())
@@ -866,6 +910,7 @@ mod imp {
                             .and_then(|p| p.0.base.clone())
                             .or(base_c);
                         ws.pending_remote_board = Some(PendingRemoteBoard(PendingRemoteBoardInner {
+                            root: root.clone(),
                             doc_id: id_c,
                             file_name: file_c,
                             parent_id: parent_c,
@@ -887,7 +932,7 @@ mod imp {
         for h in &ws_handles {
             if h.is_active(cx).is_none() { continue; }
             let maybe = h.update(cx, |ws, _, cx| {
-                if ws.current.as_deref() == Some(id.as_str()) && ws.unsaved {
+                if ws.unsaved {
                     extract_live_bytes(store, &id, &ext, ws, cx)
                 } else {
                     None
@@ -910,7 +955,7 @@ mod imp {
                     if merged_bytes != bytes {
                         report.merged_back_docs.push((id.clone(), merged_bytes.clone(), meta));
                     }
-                    hot_reload_open_workspaces(store, &id, &ext, &merged_bytes, &store_meta, res.file_title.as_deref(), true, None, &ws_handles, cx);
+                    hot_reload_open_workspaces(store, &id, &ext, &merged_bytes, &store_meta, res.file_title.as_deref(), true, None, &ws_handles, &panels, cx);
                 }
                 None => {
                     let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &local_bytes, false, preserve_in_local_trash)?;
@@ -924,14 +969,14 @@ mod imp {
                         device_name: device_name.clone(),
                     });
                     let banner = ConflictBanner { conflict_doc_id: conflict_id, title, device_name };
-                    hot_reload_open_workspaces(store, &id, &ext, &local_bytes, &store_meta, res.file_title.as_deref(), true, Some(banner), &ws_handles, cx);
+                    hot_reload_open_workspaces(store, &id, &ext, &local_bytes, &store_meta, res.file_title.as_deref(), true, Some(banner), &ws_handles, &panels, cx);
                 }
             }
             return Ok(());
         }
 
         if let Some(exp) = expected_local_hash.as_ref()
-            && !store.sync_with(|s| check_expected_local_hash(s, EntityKind::Document, &id, exp.as_deref())).ok_or_else(crate::shared_store::no_root)??
+            && !store.sync_with(|s| check_expected_local_hash(s, EntityKind::Document, &id, exp.as_deref())).ok_or_else(crate::shared_store::no_folder)??
         {
             report.skipped_raced_ids.push((EntityKind::Document, id));
             return Ok(());
@@ -943,16 +988,17 @@ mod imp {
             report.updated_docs.push(id.clone());
             if res.renamed { report.renamed_docs.push(id.clone()); }
             if res.meta_changed { report.meta_docs.push(id.clone()); }
-            hot_reload_open_workspaces(store, &id, &ext, &bytes, &store_meta, res.file_title.as_deref(), false, None, &ws_handles, cx);
+            hot_reload_open_workspaces(store, &id, &ext, &bytes, &store_meta, res.file_title.as_deref(), false, None, &ws_handles, &panels, cx);
         } else if res.renamed || res.meta_changed {
             if res.renamed { report.renamed_docs.push(id.clone()); }
             if res.meta_changed { report.meta_docs.push(id.clone()); }
-            hot_reload_metadata_or_title(&ws_handles, &id, &store_meta, res.renamed.then_some(res.file_title).flatten(), cx);
+            hot_reload_metadata_or_title(&ws_handles, &panels, &store_meta, res.renamed.then_some(res.file_title).flatten(), cx);
         }
         Ok(())
     }
 
     fn extract_live_bytes(store: &SharedStore, id: &str, ext: &str, ws: &Workspace, cx: &App) -> Option<Vec<u8>> {
+        if store.kind(id) == crate::store::DocKind::Table { return std::fs::read(store.file_path(id)?).ok(); }
         let ed = ws.editor.as_ref()?.read(cx);
         if ext == "excalidraw"
             && let Some((_, bv)) = ed.board_view_ref()
@@ -1001,18 +1047,21 @@ mod imp {
 
     fn hot_reload_metadata_or_title(
         ws_handles: &[WindowHandle<Workspace>],
-        id: &str,
+        panels: &[Entity<crate::table::TableView>],
         store_meta: &StoreMeta,
         file_title: Option<String>,
         cx: &mut App,
     ) {
+        for panel in panels {
+            if let Some(ed) = crate::table::panel_editor(panel.read(cx)) {
+                ed.update(cx, |e, cx| { if let Some(t) = file_title.as_deref() { e.receive_file_title(t, cx); } e.apply_synced_meta(store_meta, false, cx); });
+            }
+        }
         for h in ws_handles {
             if h.is_active(cx).is_none() { continue; }
-            let id_owned = id.to_string();
             let meta_c = store_meta.clone();
             let title_c = file_title.clone();
             let _ = h.update(cx, |ws, window, cx| {
-                if ws.current.as_deref() != Some(id_owned.as_str()) { return; }
                 let in_preview = ws.preview.is_some();
                 if let Some(t) = title_c.as_deref() {
                     if let Some(p) = &mut ws.preview {
@@ -1046,11 +1095,19 @@ mod imp {
         clear_unsaved: bool,
         banner: Option<ConflictBanner>,
         ws_handles: &[WindowHandle<Workspace>],
+        panels: &[Entity<crate::table::TableView>],
         cx: &mut App,
     ) {
+        store.saved(id);
+        if !panels.is_empty() && let Ok(doc) = store.load(id) {
+            for p in panels {
+                if let Some(ed) = crate::table::panel_editor(p.read(cx)) {
+                    ed.update(cx, |e, cx| { e.receive_remote(doc.clone(), ext == "md", cx); e.apply_synced_meta(store_meta, false, cx); });
+                }
+            }
+        }
         for h in ws_handles {
             if h.is_active(cx).is_none() { continue; }
-            let id_owned = id.to_string();
             let meta_c = store_meta.clone();
             let title_c = file_title.map(str::to_string);
             let banner_clone = banner.clone();
@@ -1059,7 +1116,6 @@ mod imp {
                 let Ok(board) = Board::from_file(s) else { continue };
                 let board = Arc::new(board);
                 let _ = h.update(cx, |ws, _, cx| {
-                    if ws.current.as_deref() != Some(id_owned.as_str()) { return; }
                     if clear_unsaved {
                         ws.clear_unsaved_state();
                     }
@@ -1095,7 +1151,6 @@ mod imp {
                     continue;
                 };
                 let _ = h.update(cx, |ws, window, cx| {
-                    if ws.current.as_deref() != Some(id_owned.as_str()) { return; }
                     if clear_unsaved {
                         ws.clear_unsaved_state();
                     }
@@ -1128,7 +1183,7 @@ mod imp {
 
     pub fn apply_pending_remote_doc(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
         let Some(PendingRemoteDoc(p)) = ws.pending_remote_doc.take() else { return };
-        if ws.current.as_deref() != Some(p.id.as_str()) { return; }
+        if ws.store.sync_root().as_ref() != Some(&p.root) || !ws.current.as_ref().is_some_and(|c| ws.store.same_file(c, &p.id)) { return; }
         let Some(local_bytes) = extract_live_bytes(&ws.store, &p.id, &p.ext, ws, cx) else {
             ws.pending_remote_doc = Some(PendingRemoteDoc(p));
             return;
@@ -1152,7 +1207,7 @@ mod imp {
                     });
                     ws.sync_document(window, cx);
                 }
-                ws.entries = ws.store.list();
+                ws.entries.set(ws.store.list());
                 ws.sort();
                 if merged_bytes != p.bytes {
                     crate::sync::notify_upsert_doc(&p.id);
@@ -1175,7 +1230,7 @@ mod imp {
                     device_name: p.device_name.clone(),
                 });
                 ws.show_toast(&format!("{}: {} ({})", crate::settings::tr("发现同步冲突，已保留本地修改并创建副本", "Sync conflict resolved with a conflict copy"), title, p.device_name), cx);
-                ws.entries = ws.store.list();
+                ws.entries.set(ws.store.list());
                 ws.sort();
                 crate::sync::notify_hints(vec![hint_upsert_doc(&p.id), hint_upsert_doc(&conflict_id)]);
             }
@@ -1185,7 +1240,7 @@ mod imp {
 
     pub fn apply_pending_remote_board(ws: &mut Workspace, cx: &mut Context<Workspace>) -> bool {
         let Some(PendingRemoteBoard(p)) = ws.pending_remote_board.take() else { return false };
-        if ws.current.as_deref() != Some(p.doc_id.as_str()) {
+        if ws.store.sync_root().as_ref() != Some(&p.root) || !ws.current.as_ref().is_some_and(|c| ws.store.same_file(c, &p.doc_id)) {
             return false;
         }
         let Some(ed) = ws.editor.clone() else { return false };
@@ -1210,7 +1265,7 @@ mod imp {
                 e.apply_synced_meta(&store_meta, ws.preview.is_some(), cx);
             });
             ws.clear_unsaved_state();
-            ws.entries = ws.store.list();
+            ws.entries.set(ws.store.list());
             ws.sort();
             cx.notify();
             return false;
@@ -1233,7 +1288,7 @@ mod imp {
                     e.apply_synced_meta(&store_meta, ws.preview.is_some(), cx);
                 });
                 ws.clear_unsaved_state();
-                ws.entries = ws.store.list();
+                ws.entries.set(ws.store.list());
                 ws.sort();
                 if *merged != *p.remote {
                     crate::sync::notify_upsert_doc(&p.doc_id);
@@ -1267,7 +1322,7 @@ mod imp {
             device_name: p.device_name.clone(),
         });
         ws.show_toast(&format!("{}: {} ({})", crate::settings::tr("发现同步冲突，已保留本地修改并创建副本", "Sync conflict resolved with a conflict copy"), stem, p.device_name), cx);
-        ws.entries = ws.store.list();
+        ws.entries.set(ws.store.list());
         ws.sort();
         crate::sync::notify_hints(vec![hint_upsert_doc(&p.doc_id), hint_upsert_doc(&conflict_id)]);
         cx.notify();

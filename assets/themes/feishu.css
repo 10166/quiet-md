@@ -1,5 +1,5 @@
 /*
- * Quiet.md document theme: Feishu
+ * Quiet document theme: Feishu
  *
  * Each property shows its current value. Save edits to see them immediately.
  * See docs/THEMES.md for selectors and properties.
@@ -109,7 +109,6 @@
   --token-size-cell-disabled: #e0e9ff;
   --token-swatch-border: #1f232914;
   --token-block-bg-area: #646a730d;
-  --token-scrollbar-thumb: #1f23294d;
   --token-shadow: #1f23291a;
   --token-code-hover-ring: #c2d4ff;
   --token-pinned: #10a893;

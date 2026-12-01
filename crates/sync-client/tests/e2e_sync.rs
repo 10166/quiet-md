@@ -533,6 +533,9 @@ async fn initial_sync_deduplicates_identical_guides() {
     let id_a = a.store.lock().unwrap().create_from(&guide_doc).unwrap();
     let id_b = b.store.lock().unwrap().create_from(&guide_doc).unwrap();
     assert_ne!(id_a, id_b);
+    // The bundled guide also contains standalone SQLite databases.
+    let table = a.store.lock().unwrap().create_table_in("Reading list", &fdl_core::table::sample::demo(0), None).unwrap();
+    let table_bytes = std::fs::read(a.lib_dir.join("Reading list.sqlite")).unwrap();
 
     a.handle.register(&url, "dedup@example.com", "secret12", "Alice", "MacA", None).await.unwrap();
     let (vault, _) = a.handle.create_vault("Main", None).await.unwrap();
@@ -546,9 +549,11 @@ async fn initial_sync_deduplicates_identical_guides() {
     // Must deduplicate to exactly 1 document sharing id_a!
     let list_a = a.store.lock().unwrap().list();
     let list_b = b.store.lock().unwrap().list();
-    assert_eq!(list_a.len(), 1);
-    assert_eq!(list_b.len(), 1);
-    assert_eq!(list_b[0].id, id_a);
+    assert_eq!(list_a.len(), 2);
+    assert_eq!(list_b.len(), 2);
+    assert!(list_b.iter().any(|e| e.id == id_a));
+    assert!(list_b.iter().any(|e| e.id == table && e.meta.kind == fdl_core::store::DocKind::Table));
+    assert_eq!(std::fs::read(b.lib_dir.join("Reading list.sqlite")).unwrap(), table_bytes);
 
     a.cleanup().await;
     b.cleanup().await;

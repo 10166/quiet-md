@@ -18,6 +18,9 @@ use web_time::Instant;
 
 /// Width of the row bar / height of the column bar.
 const BAR: f32 = 10.;
+/// How far into a cell from its left border a press selects the cell: its
+/// left padding (8 in the Feishu style, 10 otherwise), so never on text.
+const CELL_EDGE: f32 = 8.;
 /// Outer corner radius of the cell grid.
 /// `top: 26px` for the pinned header row.
 const STICKY_TOP: f32 = 26.;
@@ -46,8 +49,8 @@ pub struct TableUi {
 pub type Stuck = Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>;
 
 pub enum Drag {
-    /// Dragging the right border of column `col`.
-    Resize { table: BlockId, col: usize, x0: f32, w0: f32, live: f32 },
+    /// Dragging the right border of column `col`, the table drawn in a text column `avail` wide.
+    Resize { table: BlockId, col: usize, x0: f32, w0: f32, live: f32, avail: f32 },
     /// Extending a row / column selection along its bar.
     Bars { table: BlockId, cols: bool },
     /// Moving the selected lines `a..=b`, pressed on line `line`. It starts
@@ -73,9 +76,10 @@ impl Drag {
 }
 
 impl Editor {
-    /// Column widths a table is drawn with (live while one is dragged).
-    pub(super) fn table_widths(&self, id: BlockId, t: &Table) -> Vec<f32> {
-        let mut w = t.col_widths.clone();
+    /// Column widths a table is drawn with in a text column `avail` wide (`Table::widths_in`;
+    /// live while one is dragged).
+    pub(super) fn table_widths(&self, id: BlockId, t: &Table, avail: f32) -> Vec<f32> {
+        let mut w = t.widths_in(avail);
         if let Some(Drag::Resize { table, col, live, .. }) = &self.tables.drag
             && *table == id
             && let Some(x) = w.get_mut(*col)
@@ -109,6 +113,28 @@ impl Editor {
             Some(if v < segs[0].0 { 0 } else { segs.len() - 1 })
         };
         Some((find(false, p.y)?, find(true, p.x)?))
+    }
+
+    /// The cell whose left edge is under `p`, from the cell holding block
+    /// `id` outwards (a table inside a cell is checked before the outer one):
+    /// a press within `CELL_EDGE` of a cell's left border, in its padding,
+    /// selects that one cell, as in Feishu. The column resizer keeps the
+    /// border's own 3px.
+    pub(super) fn cell_edge_at(&self, id: BlockId, p: Point<Pixels>) -> Option<CellSel> {
+        let mut at = self.core.cell_of(id);
+        while let Some((table, _, _)) = at {
+            if let Some((r, c)) = self.slot_at(table, p, false)
+                && let Some(t) = self.core.table(table)
+            {
+                let (r, c) = t.origin(r, c);
+                let left = self.tables.geo.borrow().get(&(table, true, c)).map(|b| b.left());
+                if left.is_some_and(|l| p.x >= l && p.x < l + px(CELL_EDGE)) {
+                    return Some(CellSel { table, anchor: (r, c), head: (r, c), kind: CellSelKind::Range });
+                }
+            }
+            at = self.core.cell_of(table);
+        }
+        None
     }
 
     /// A text drag that reaches another cell of its table selects cells
@@ -304,7 +330,7 @@ impl Editor {
         let Some(d) = self.tables.drag.take() else { return };
         self.tables.scrolled = None;
         match d {
-            Drag::Resize { table, col, live, .. } if self.core.table_set_width(table, col, live) => {
+            Drag::Resize { table, col, live, avail, .. } if self.core.table_set_width(table, col, live, avail) => {
                 self.changed_preserving_viewport(window, cx);
             }
             Drag::Move { started: true, drop, .. } => {
@@ -470,11 +496,12 @@ impl Element for Sticky {
 }
 
 impl R<'_> {
-    pub(super) fn table(&self, b: &Block, t: &Table, root: bool, cx: &mut Context<Editor>) -> AnyElement {
+    /// Table `t` in a text column `avail` wide.
+    pub(super) fn table(&self, b: &Block, t: &Table, root: bool, avail: f32, cx: &mut Context<Editor>) -> AnyElement {
         let ed = self.ed;
         let id = b.id;
         let env = Env { depth: 0, cell: true, color: None, in_callout: false, root: false, column: false, quote: false, width: 0. };
-        let widths = ed.table_widths(id, t);
+        let widths = ed.table_widths(id, t, avail);
         let n = widths.len();
         let nrows = t.rows.len();
         let total: f32 = widths.iter().sum();
@@ -741,7 +768,7 @@ impl R<'_> {
                         MouseButton::Left,
                         cx.listener(move |e, ev: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            e.tables.drag = Some(Drag::Resize { table: id, col: c, x0: f32::from(ev.position.x), w0, live: w0 });
+                            e.tables.drag = Some(Drag::Resize { table: id, col: c, x0: f32::from(ev.position.x), w0, live: w0, avail });
                             cx.notify();
                         }),
                     ),
@@ -775,7 +802,9 @@ impl R<'_> {
             let (top, bottom) = (t.top().max(b.top()), t.bottom().min(b.bottom()));
             if bottom <= top { return }
             let h = bottom - top;
-            let shade = |deg| linear_gradient(deg, linear_color_stop(theme::rgbaf(0, 0, 0, 0.05), 0.), linear_color_stop(theme::rgbaf(0, 0, 0, 0.), 1.));
+            // the edge shade deepens in the dark, as the other shadows do (5% black is lost on the dark page)
+            let edge = if crate::theme::dark() { 0.35 } else { 0.05 };
+            let shade = |deg| linear_gradient(deg, linear_color_stop(theme::rgbaf(0, 0, 0, edge), 0.), linear_color_stop(theme::rgbaf(0, 0, 0, 0.), 1.));
             if t.left() < b.left() - px(0.5) {
                 window.paint_quad(fill(Bounds::new(point(b.left() + px(1.), top), size(px(10.), h)), shade(90.)));
                 window.paint_quad(fill(Bounds::new(point(b.left(), top), size(px(1.), h)), Theme::table_line()));

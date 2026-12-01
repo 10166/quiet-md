@@ -64,19 +64,22 @@ pub fn palette(name: &str) -> Palette {
     }
     // A 100 tint with the 600 label, a shade deeper per state; the light
     // hues (orange, wathet) darken their label on hover and press.
+    // In the dark the 600 label keeps its lightness while the tint mirrors a step above the page
+    // (3.9:1 on its own chip): each label is raised until it reads 4.5:1 on the fill under it.
+    let on = |fg: Hsla, bg: Hsla| if crate::theme::dark() { crate::theme::lift_on(fg, bg, 4.5) } else { fg };
     let text = c(v[5]);
     let deeper = if matches!(h, "orange" | "wathet") { c(v[6]) } else { text };
-    Palette { text, bg: c(v[0]), hover_text: deeper, hover_bg: c(v[1]), active_text: deeper, active_bg: c(v[2]), disabled_bg: c(v[0]) }
+    Palette { text: on(text, c(v[0])), bg: c(v[0]), hover_text: on(deeper, c(v[1])), hover_bg: c(v[1]), active_text: on(deeper, c(v[2])), active_bg: c(v[2]), disabled_bg: c(v[0]) }
 }
 
-/// The button at rest: a white-button drop (1px, soft).
+/// The button at rest: level 1 (`shadow::rest`).
 pub fn shadow_s1() -> Vec<BoxShadow> {
-    crate::editor_theme::shadow_button()
+    crate::design::shadow::rest()
 }
 
-/// The button lifted (hovered, pressed, being edited): the menu drop.
+/// The button lifted (hovered, pressed, being edited): level 2 (`shadow::toast`).
 pub fn shadow_s4() -> Vec<BoxShadow> {
-    crate::editor_theme::shadow_menu()
+    crate::design::shadow::toast()
 }
 
 /// Font size, line height and weight of the button inside a paragraph
@@ -237,6 +240,9 @@ impl Editor {
         if let Some(f) = self.core.file_at(at) {
             return self.open_file(super::file::local_path(&f).as_deref(), cx);
         }
+        if let Some(id) = self.core.footnote_at(at) {
+            return self.jump_to_footnote(&id, cx);
+        }
         if let Some(l) = self.core.doc_link_at(at) {
             if super::text::DOC_TITLES.with(|t| t.borrow().contains_key(&l.id)) {
                 cx.emit(EditorEvent::OpenDoc(l.id));
@@ -251,14 +257,25 @@ impl Editor {
             ButtonAction::OpenLink => {
                 let src = b.src.trim();
                 if is_link_input(src) {
-                    crate::editor::link::open(cx, &normalize(src));
+                    if !crate::editor::link::open(cx, &normalize(src)) { self.toast_kind(ToastKind::Info, crate::editor::link::not_opened(), cx); }
                 } else {
-                    self.toast_kind(ToastKind::Error, crate::settings::text("超链接不合法，请重新输入"), cx);
+                    self.toast_kind(ToastKind::Error, crate::settings::tr("请输入有效的链接", "Enter a valid link"), cx);
                 }
             }
             ButtonAction::DuplicatePage => cx.emit(EditorEvent::Duplicate),
             ButtonAction::FollowPage => self.toast(crate::settings::text("当前位置暂不支持该功能"), cx),
         }
+    }
+
+    /// A footnote reference clicked: to its `[^id]: …` line, unfolding what hides it.
+    fn jump_to_footnote(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(b) = self.core.footnote_def(id) else { return };
+        self.core.unfold_to(b);
+        if self.core.dirty {
+            self.core.dirty = false;
+            cx.emit(EditorEvent::Changed);
+        }
+        self.scroll_to_block(b, cx);
     }
 
     // ---- popover
@@ -538,11 +555,13 @@ impl Editor {
                 }),
             );
 
+        let btn_scroll = crate::design::scroll::handle("btn-panel-content");
         let content = div()
             .id("btn-panel-content")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&btn_scroll)
             .pt(px(12.))
             .px(px(12.))
             .child(item(false).child(label(crate::settings::text("按钮文字"))).child(input("btn-text", &self.btn.text, p.text_err.is_some())).children(p.text_err.map(error)))
@@ -550,7 +569,8 @@ impl Editor {
             .child(item(!link).child(label(crate::settings::text("执行操作"))).child(select))
             .when(link, |d| {
                 d.child(item(true).child(label(crate::settings::text("超链接地址"))).child(input("btn-url", &self.btn.url, p.link_err)).when(p.link_err, |d| d.child(error(crate::settings::text("超链接不合法，请重新输入")))))
-            });
+            })
+            .child(crate::design::scroll::bar("btn-panel-content", &btn_scroll, 0.));
         let footer = div()
             .flex_none()
             .pt(px(16.))
@@ -628,7 +648,7 @@ impl Editor {
         // the size picker in the slash menu.
         let mut el = Popover::new("btn-type-menu")
             .menu()
-            .w(px(200.))
+            .w(px(crate::design::menu_w::SM))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(MenuLabel::new(crate::settings::text("选择按钮类型")));
         for (i, act) in ACTIONS.into_iter().enumerate() {

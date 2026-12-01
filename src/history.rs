@@ -244,7 +244,7 @@ impl Workspace {
             Ok(true) => self.show_toast_kind(crate::editor_ui::ToastKind::Success, crate::settings::tr("已保存当前版本", "Saved a version"), cx),
             // Identical text never adds a snapshot; say so rather than let the
             // click look broken.
-            Ok(false) => self.show_toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("内容与上一份相同，没有新增版本", "Same as the newest version; nothing added"), cx),
+            Ok(false) => self.show_toast_kind(crate::editor_ui::ToastKind::Info, crate::settings::tr("与最新版本相同", "Same as the newest version"), cx),
             Err(e) => return self.set_history_error(e.to_string(), cx),
         }
         self.refresh_history(window, cx);
@@ -289,10 +289,9 @@ impl Workspace {
 
     pub fn restore_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, name)) = self.history.as_ref().and_then(|h| h.selected.clone().map(|n| (h.id.clone(), n))) else { return };
-        // a 数据表 writes as it is edited: nothing of the present may be pending when its file is replaced
+        // a 数据库 writes as it is edited: nothing of the present may be pending when its file is replaced
         let table = self.is_table(&id);
-        // a build without 数据表 leaves its file as it is
-        if table && !crate::DATATABLE { return self.set_history_error(crate::settings::tr("此版本不支持数据表", "Data tables aren't supported in this version").to_string(), cx); }
+        // a build without 数据库 leaves its file as it is
         if table { if let Some(ed) = self.editor.clone() { ed.update(cx, |e, cx| e.commit_tables(cx)); } crate::table::flush_all(cx); }
         let doc = match self.store.restore_version(&id, &name) {
             Ok(d) => d,
@@ -303,7 +302,8 @@ impl Workspace {
         self.exit_preview(cx);
         self.history = None;
         if self.store.save(&id, &doc).is_err() {
-            self.show_toast_kind(crate::editor_ui::ToastKind::Error, crate::settings::tr("恢复失败：当前版本未被改动。", "Restore failed; the current version was left alone."), cx);
+            self.show_toast_with(crate::design::Toast::new(crate::editor_ui::ToastKind::Error, crate::settings::tr("恢复失败", "Restore failed"))
+                .description(crate::settings::tr("当前版本保持原样", "The current version stays as it was")), cx);
             return;
         }
         if table && let Some(p) = self.store.file_path(&id) { crate::table::reload(&p, cx); }
@@ -313,7 +313,7 @@ impl Workspace {
         self.unsaved = false;
         self.status = crate::app::SaveStatus::Saved;
         self.sync_document(window, cx);
-        self.entries = self.store.list();
+        self.entries.set(self.store.list());
         self.sort();
         self.show_toast_kind(crate::editor_ui::ToastKind::Success, crate::settings::tr("已恢复到所选版本", "Restored that version"), cx);
     }
@@ -328,7 +328,7 @@ impl Workspace {
             let title = if tag.is_empty() { base } else { crate::localized_format!("{}（{}）", "{} ({})", base, tag) };
             match self.store.copy_table_version(&id, &name, &title) {
                 Ok(new) => {
-                    self.entries = self.store.list();
+                    self.entries.set(self.store.list());
                     self.sort();
                     self.close_history(cx);
                     self.open(&new, window, cx);
@@ -348,7 +348,7 @@ impl Workspace {
                 doc.title = crate::model::RichText::plain(title);
                 match self.store.create_from(&doc) {
                     Ok(new) => {
-                        self.entries = self.store.list();
+                        self.entries.set(self.store.list());
                         self.sort();
                         self.close_history(cx);
                         self.open(&new, window, cx);
@@ -475,11 +475,11 @@ impl Workspace {
                 div().id(("history-row", i)).group(group.clone()).flex_none().mx(px(dmenu::PAD))
                     .h(px(if label.is_some() { 48. } else { 36. })).px(px(8.))
                     .flex().flex_row().items_center().gap(px(10.)).rounded(px(crate::design::G.menu_row_r))
-                    .when(on, |d| d.bg(Theme::primary_fill_1()))
+                    .when(on, |d| d.bg(crate::design::color::accent()))
                     .when(!editing && !on, |d| d.hover(|s| s.bg(Theme::fill_hover())))
                     .when(!editing, |d| d.cursor_pointer().on_click(cx.listener(move |w: &mut Workspace, _, window, cx| w.preview_version(&click_name, window, cx))))
                     .when(editing, |d| d.bg(Theme::fill_hover()))
-                    .child(div().flex_none().w(px(40.)).text_size(px(13.)).text_color(if on { Theme::primary() } else { Theme::text() })
+                    .child(div().flex_none().w(px(40.)).text_size(px(13.)).text_color(crate::design::color::foreground())
                         .when(on, |d| d.font_weight(FontWeight::MEDIUM)).child(hhmm(v.ms / 1000)))
                     .child(match field {
                         Some(field) => div().flex_1().min_w_0().child(field).into_any_element(),
@@ -522,7 +522,7 @@ impl Workspace {
                 empty(crate::settings::tr("还没有命名版本", "Nothing named yet"), crate::settings::tr("把鼠标移到某一版上，点铅笔给它起个名字。", "Hover a version and click the pencil to name it."))
             }.into_any_element()
         } else {
-            div().id("history-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&h.list_scroll).flex().flex_col().pb(px(6.)).children(rows).into_any_element()
+            crate::design::scroll::make_room(div().id("history-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&h.list_scroll).flex().flex_col().pb(px(6.)), "history-list", dmenu::PAD).children(rows).child(crate::design::scroll::bar_corners("history-list", &h.list_scroll, 0., crate::design::scroll::WINDOW_R)).into_any_element()
         };
         let act = |id: &'static str, text: &'static str| Button::ghost(id).label(text);
         let footer = div().flex_none().border_t_1().border_color(Theme::line_divider()).p(px(12.)).flex().items_center().gap(px(4.))

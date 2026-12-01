@@ -1,38 +1,83 @@
 use crate::app::Workspace;
 use crate::store::Entry;
+use crate::tree_writes::{PendingMove, TreeWrite};
 use crate::theme::{self, Theme};
 use crate::ui::{icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
-use std::{cell::Cell, collections::{HashMap, HashSet, VecDeque}, rc::Rc};
+use rustc_hash::FxHashMap;
+use std::{cell::Cell, collections::HashSet, rc::Rc};
 use web_time::Instant;
 
-const PITCH: f32 = 31.;
+const PITCH: f32 = crate::sidebar::ROW_H + crate::sidebar::ROW_GAP;
 /// Whether clicking a folder open or shut animates (the drawer below): 外观 ›
 /// 动画 › 丰富. Otherwise rows appear and go in the same frame. Lifting and
 /// dropping an open folder keep their drawers either way.
 fn animate_folding() -> bool { crate::settings::motion_high() }
-const INDENT: f32 = 18.;
+/// Where a row at tree depth `depth` is drawn: a top-level folder is a group heading at the left
+/// edge, and what it holds starts there too (no indent for the heading's level).
+fn vx(depth: usize) -> f32 { depth.saturating_sub(1) as f32 * crate::sidebar::INDENT }
+/// Room above every top-level folder's heading but the first, so the groups stand apart:
+/// `g[s]` is what the headings before slot `s` add, and row `i` sits `g[i + 1]` further down.
+fn group_gaps(rows: &[Row]) -> Vec<f32> {
+    let mut acc = 0.;
+    std::iter::once(0.).chain(rows.iter().enumerate().map(|(i, r)| { if i > 0 && r.depth == 0 { acc += crate::sidebar::TOP_GAP; } acc })).collect()
+}
 
+/// Where a top-level folder's heading dragged to `y` (its middle, in the list) goes among `rows`
+/// (the others'): before the heading whose top is nearest, or after the last group.
+fn top_slot(rows: &[Row], g: &[f32], y: f32) -> usize {
+    // how far slot `i`'s middle (row `i`'s, as it stands with no slot open) is from `y`
+    let off = |i: usize| (i as f32 * PITCH + g[(i + 1).min(rows.len())] + crate::sidebar::ROW_H / 2. - y).abs();
+    rows.iter().enumerate().filter(|(_, r)| r.depth == 0).map(|(i, _)| i).chain([rows.len()])
+        .min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap_or(rows.len())
+}
+
+/// A row of the tree; its entry is shared with the cached rows (`RowCache`).
 #[derive(Clone)]
-struct Row { entry: Entry, depth: usize }
+struct Row { entry: Rc<Entry>, depth: usize }
+
+/// The tree's rows, kept while the entries (`key`: their `generation`), order and
+/// expanded folders stay as they were: building them
+/// walks every entry, most of a frame in a vault of 15,000 notes.
+#[derive(Default)]
+struct RowCache { key: (u64, u64), order: Option<crate::folder_page::Order>, expanded: HashSet<String>, rows: Rc<Vec<Row>>, by_id: Rc<Vec<usize>>, parents: HashSet<String> }
+
+/// A row whose middle a drop goes into: a plain folder. A document, one with child pages (#357)
+/// too, only opens a slot before or after it (#418): dropping on a page reorders, never nests.
+fn takes_drop(e: &Entry) -> bool { e.meta.folder.is_some() && e.note.is_none() }
+
+/// How deep a slot between `prev` and `next` sits, `desired` by the pointer's x: one under `prev`
+/// only when it is a folder or its children are shown right below it (among a page's child pages).
+fn slot_depth(prev: Option<&Row>, next: Option<&Row>, desired: usize) -> usize {
+    let max = prev.map_or(0, |p| p.depth + usize::from(takes_drop(&p.entry) || next.is_some_and(|n| n.depth > p.depth)));
+    let min = next.map_or(0, |r| r.depth);
+    desired.clamp(min.min(max), max)
+}
 
 /// Seconds a dragged row must rest on a collapsed folder before it opens.
 const DWELL: f32 = 0.45;
 
 /// A damped spring per axis; the layout uses (x, y, width), the drop wash (x, y, width, height).
 #[derive(Clone, Copy)]
-pub(crate) struct Spring<const N: usize = 3> { pub p: [f32; N], pub v: [f32; N], pub target: [f32; N] }
+pub(crate) struct Spring<const N: usize = 3> { pub p: [f32; N], pub v: [f32; N], pub target: [f32; N], remainder: [f32; N] }
 impl<const N: usize> Spring<N> {
-    pub(crate) fn new(p: [f32; N]) -> Self { Self { p, v: [0.; N], target: p } }
+    pub(crate) fn new(p: [f32; N]) -> Self { Self::from_to(p, p) }
+    pub(crate) fn from_to(p: [f32; N], target: [f32; N]) -> Self { Self { p, v: [0.; N], target, remainder: [0.; N] } }
     pub(crate) fn step(&mut self, dt: f32) -> bool {
+        if self.p == self.target && self.v == [0.; N] { self.remainder = [0.; N]; return false; }
         let mut moving = false;
         for i in 0..N {
-            // Substeps keep the same damped spring stable at 60 and 120 Hz.
+            if self.p[i] == self.target[i] && self.v[i] == 0. { self.remainder[i] = 0.; continue; }
+            // Integrate relative to the target. At a deep row's absolute y a substep can be
+            // smaller than one float increment, leaving the spring requesting frames forever.
+            let mut distance = (self.p[i] - self.target[i]) + self.remainder[i];
             for _ in 0..4 {
-                self.v[i] += (420. * (self.target[i] - self.p[i]) - 31. * self.v[i]) * dt / 4.;
-                self.p[i] += self.v[i] * dt / 4.;
+                self.v[i] += (-420. * distance - 31. * self.v[i]) * dt / 4.;
+                distance += self.v[i] * dt / 4.;
             }
-            if (self.p[i] - self.target[i]).abs() < 0.05 && self.v[i].abs() < 0.1 { self.p[i] = self.target[i]; self.v[i] = 0.; }
+            self.p[i] = self.target[i] + distance;
+            self.remainder[i] = distance - (self.p[i] - self.target[i]);
+            if distance.abs() < 0.05 && self.v[i].abs() < 0.1 { self.p[i] = self.target[i]; self.v[i] = 0.; self.remainder[i] = 0.; }
             else { moving = true; }
         }
         moving
@@ -62,7 +107,7 @@ const HOVER_IN: (f32, f32) = (1100., 66.);
 const HOVER_OUT: (f32, f32) = (300., 35.);
 /// The row the pointer just left for another one: gone in about 80 ms.
 const HOVER_SWITCH: (f32, f32) = (2500., 100.);
-const QUICK: Fade = Fade::new(0., 520., 46.);
+pub(crate) const QUICK: Fade = Fade::new(0., 520., 46.);
 const VANISH: Fade = Fade::new(0., 900., 60.);
 
 /// Everything a row animates besides its place: entering, hover wash, the glow
@@ -88,7 +133,7 @@ struct Leaving { row: Row, pos: Spring, alpha: Fade }
 /// A folder opening or closing, as one drawer: a clip under the folder's row
 /// that grows or shrinks, its rows already in their final places inside, so
 /// the edge reveals them in reading order and nothing ever overlaps. The rows
-/// below ride on the edge. `folder: None` is 我的文档 itself unfolding;
+/// below ride on the edge. `folder: None`: the whole list as one drawer;
 /// `anchor`: a lifted folder has no row on screen, so its drawer closes at
 /// that row index instead (the slot the row left).
 ///
@@ -141,20 +186,18 @@ pub(crate) struct Drag {
     lift: Fade,
 }
 
-#[derive(Clone)]
-struct PendingMove { id: String, parent: Option<String>, before: Option<String>, history: u64 }
-
 #[derive(Default)]
 pub(crate) struct SidebarDrag {
     pub active: Option<Drag>,
     bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    springs: HashMap<String, Spring>,
+    measured_offset: Rc<Cell<Pixels>>,
+    springs: FxHashMap<String, Spring>,
     last_frame: Option<Instant>,
-    pending: VecDeque<PendingMove>,
-    saving: bool,
-    fx: HashMap<String, RowFx>,
-    shown: Vec<Row>,
-    leaving: HashMap<String, Leaving>,
+    fx: FxHashMap<String, RowFx>,
+    shown: Rc<Vec<Row>>,
+    /// Width and hovered row when every row spring reached rest in the ordinary tree layout.
+    settled: Option<(f32, Option<String>)>,
+    leaving: FxHashMap<String, Leaving>,
     hovered: Option<String>,
     primed: bool,
     pill: Option<Pill>,
@@ -163,7 +206,6 @@ pub(crate) struct SidebarDrag {
     drawers: Vec<Drawer>,
     /// The folders open last frame, to notice one opening or closing.
     was_open: HashSet<String>,
-    unfold: bool,
     /// A dropped folder whose rows should open back out under it.
     reopen: Option<String>,
     /// The rename field fading in over its row.
@@ -172,8 +214,10 @@ pub(crate) struct SidebarDrag {
     /// (its chevron), and whether ⌥ was down: that folds the whole subtree.
     pub icon_press: bool,
     pub icon_alt: bool,
-    /// Folders with something in them (they get a chevron), rebuilt each frame.
-    parents: HashSet<String>,
+    /// The tree's rows, and the folders with something in them (they get a chevron).
+    rows: std::cell::RefCell<RowCache>,
+    /// 置顶's rows, dragged into an order of their own (`pin_drag`).
+    pub pins: crate::pin_drag::PinRows,
 }
 
 impl SidebarDrag {
@@ -181,22 +225,17 @@ impl SidebarDrag {
     pub(crate) fn reveal(&self, id: &str) -> f32 { self.fx.get(id).map_or(0., |f| f.hover.unit()) }
     /// The folder icon's scale (rests at 1, bounces when kicked).
     pub(crate) fn pop(&self, id: &str) -> f32 { self.fx.get(id).map_or(1., |f| f.pop.p.max(0.5)) }
-    pub(crate) fn has_children(&self, id: &str) -> bool { self.parents.contains(id) }
+    pub(crate) fn has_children(&self, id: &str) -> bool { self.rows.borrow().parents.contains(id) }
     /// How far the rename field on `id` has faded in (0–1).
     pub(crate) fn rename_in(&self, id: &str) -> f32 { self.rename_fx.as_ref().filter(|(r, _)| r == id).map_or(1., |(_, f)| f.unit()) }
-    pub(crate) fn kick(&mut self, id: &str, v: f32) { if let Some(f) = self.fx.get_mut(id) { f.pop.v += v; } }
-    /// Forget every row so the next frame opens the whole list as one drawer (unfolding 我的文档).
-    pub(crate) fn reset(&mut self) {
-        self.springs.clear(); self.fx.clear(); self.shown.clear(); self.leaving.clear(); self.pill = None; self.drawers.clear();
-        self.unfold = true;
-    }
+    pub(crate) fn kick(&mut self, id: &str, v: f32) { if let Some(f) = self.fx.get_mut(id) { f.pop.v += v; self.settled = None; } }
 }
 
-/// A row's face without its controls: the drag ghost and rows on their way out.
-fn row_face(e: &Entry, open: bool) -> Div {
+/// A row's face without its controls: the drag ghost and rows on their way out. Folders keep one glyph, open or not.
+pub(crate) fn row_face(e: &Entry) -> Div {
     div().h(px(crate::sidebar::ROW_H)).w_full().pl(px(6.)).flex().items_center()
         .child(div().size(px(20.)).flex_none().flex().items_center().justify_center().map(|d| match &e.icon {
-            _ if e.meta.folder.is_some() && e.note.is_none() => d.child(icon(if open { "folder-open" } else { "folder" }, crate::sidebar::ROW_ICON, Theme::icon())),
+            _ if e.meta.folder.is_some() && e.note.is_none() => d.child(icon("folder", crate::sidebar::ROW_ICON, Theme::icon())),
             _ if e.meta.named_by_file() => d.child(icon(crate::search::file_glyph(&e.meta), crate::sidebar::ROW_ICON, Theme::icon())),
             Some(em) => d.text_size(px(13.)).line_height(px(20.)).child(em.clone()),
             None => d.child(icon("doc", crate::sidebar::ROW_ICON, Theme::icon())),
@@ -205,15 +244,27 @@ fn row_face(e: &Entry, open: bool) -> Div {
             .child(ui_text(crate::settings::display_title(&e.title))))
 }
 
-fn faded(shadows: Vec<BoxShadow>, a: f32) -> Vec<BoxShadow> {
+pub(crate) fn faded(shadows: Vec<BoxShadow>, a: f32) -> Vec<BoxShadow> {
     shadows.into_iter().map(|mut s| { s.color = s.color.opacity(a); s }).collect()
 }
 
+
 impl Workspace {
-    fn drag_rows(&self) -> Vec<Row> {
-        crate::tree::Tree::with_order(&self.entries, Some(self.home.order())).rows(|id| self.expanded.contains(id)).into_iter()
-            .filter(|(e, _)| self.folder_drag.active.as_ref().is_none_or(|d| !d.started || !d.excluded.contains(&e.id)))
-            .map(|(e, depth)| Row { entry: e.clone(), depth }).collect()
+    fn drag_rows(&self) -> Rc<Vec<Row>> {
+        let (key, order) = (self.list_key(), self.folder_page.order());
+        let mut c = self.folder_drag.rows.borrow_mut();
+        if c.key != key || c.order != Some(order) || c.expanded != self.expanded {
+            c.rows = crate::tree::Tree::with_order(&self.entries, Some(order)).rows(|id| self.expanded.contains(id)).into_iter()
+                .map(|(e, depth)| Row { entry: Rc::new(crate::tree::face(e)), depth }).collect::<Vec<_>>().into();
+            // A folder's 正文 is its own row, not something inside it.
+            let notes: HashSet<&str> = self.entries.iter().filter_map(|e| e.note.as_deref()).collect();
+            let parents = self.entries.iter().filter(|e| !notes.contains(e.id.as_str())).filter_map(|e| e.meta.parent.clone()).collect();
+            let mut by_id: Vec<usize> = (0..c.rows.len()).collect();
+            by_id.sort_by(|&a, &b| c.rows[a].entry.id.cmp(&c.rows[b].entry.id));
+            *c = RowCache { by_id: by_id.into(), key, order: Some(order), expanded: self.expanded.clone(), rows: std::mem::take(&mut c.rows), parents };
+        }
+        let Some(drag) = self.folder_drag.active.as_ref().filter(|d| d.started) else { return c.rows.clone() };
+        Rc::new(c.rows.iter().filter(|r| !drag.excluded.contains(&r.entry.id)).cloned().collect())
     }
 
     pub(crate) fn arm_folder_drag(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -235,8 +286,9 @@ impl Workspace {
     pub(crate) fn move_folder_drag(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.folder_drag.active.as_mut() else { return };
         d.at = at;
-        // A root's row is clicked, never dragged: roots don't move inside one another.
-        if !d.started && crate::shared_store::root_of_row(&d.id).is_none() && (f32::from(at.x - d.start.x).hypot(f32::from(at.y - d.start.y)) >= 4.) {
+        // A top-level folder's row moves among the others only (`project_folder_drop`), never into one; in 批量操作 not at all.
+        let top = crate::shared_store::top_of_row(&d.id).is_some();
+        if !d.started && (!top || (self.batch.is_none() && self.store.shown_tops().len() > 1)) && (f32::from(at.x - d.start.x).hypot(f32::from(at.y - d.start.y)) >= 4.) {
             d.started = true; d.lift.to = 1.;
             self.folder_drag.icon_press = false;
             self.folder_drag.icon_alt = false;
@@ -249,18 +301,28 @@ impl Workspace {
 
     fn project_folder_drop(&mut self) {
         let Some(bounds) = self.folder_drag.bounds.get() else { return };
+        // Each frame calls this: the rows are only built while a row is dragged.
+        if !self.folder_drag.active.as_ref().is_some_and(|d| d.started) { return }
         let rows = self.drag_rows();
+        let g = group_gaps(&rows);
         let Some(d) = self.folder_drag.active.as_mut().filter(|d| d.started) else { return };
-        let y = f32::from(d.at.y - d.offset.y - bounds.top()) + 15.;
-        let desired = (d.initial_depth as i32 + (f32::from(d.at.x - d.start.x) / INDENT).round() as i32).max(0) as usize;
+        let y = f32::from(d.at.y - d.offset.y - bounds.top()) + crate::sidebar::ROW_H / 2.;
+        if crate::shared_store::top_of_row(&d.id).is_some() {
+            // A top-level folder (its rows folded away under it): a slot before another's heading, or after the last.
+            d.index = top_slot(&rows, &g, y);
+            (d.depth, d.parent, d.hover) = (0, None, None);
+            return;
+        }
+        // never out to the top-level folders' own level: what is moved stays inside one
+        let desired = (d.initial_depth as i32 + (f32::from(d.at.x - d.start.x) / crate::sidebar::INDENT).round() as i32).max(1) as usize;
         // Hit the visible folder row with the pointer, including collapsed folders.
         // Accept immediately; the dwell timer only controls automatic expansion.
         let pointer_y = f32::from(d.at.y - bounds.top());
         let folder = rows.iter().enumerate().find(|(i, r)| {
             let top = self.folder_drag.springs.get(&r.entry.id).map_or(
-                (*i + usize::from(*i >= d.index)) as f32 * PITCH, |s| s.p[1]);
-            r.entry.meta.folder.is_some() && pointer_y > top + 5. && pointer_y < top + 26.
-                && f32::from(d.at.x - bounds.left()) >= r.depth as f32 * INDENT
+                (*i + usize::from(*i >= d.index)) as f32 * PITCH + g[*i + 1], |s| s.p[1]);
+            takes_drop(&r.entry) && pointer_y > top + 5. && pointer_y < top + 26.
+                && f32::from(d.at.x - bounds.left()) >= vx(r.depth)
         });
         if let Some((i, r)) = folder {
             if d.hover.as_ref().is_none_or(|(id, _)| *id != r.entry.id) {
@@ -276,39 +338,37 @@ impl Workspace {
                 && let Some(f) = self.folder_drag.fx.get_mut(&r.entry.id) { f.pop.v += 4.; }
             return;
         }
-        let slot_y = d.index as f32 * PITCH;
+        let slot_y = d.index as f32 * PITCH + g[d.index.min(rows.len())];
         let in_slot = y >= slot_y && y <= slot_y + PITCH;
         d.hover = None;
         let index = if in_slot { d.index } else {
-            rows.iter().enumerate().filter(|(i, _)| y > (*i + usize::from(*i >= d.index)) as f32 * PITCH + 15.).count()
+            rows.iter().enumerate().filter(|(i, _)| y > (*i + usize::from(*i >= d.index)) as f32 * PITCH + g[*i + 1] + crate::sidebar::ROW_H / 2.).count()
         };
-        let prev = index.checked_sub(1).and_then(|i| rows.get(i));
-        let max = prev.map_or(0, |r| r.depth + usize::from(r.entry.meta.folder.is_some()));
-        let min = rows.get(index).map_or(0, |r| r.depth);
-        let depth = desired.clamp(min.min(max), max);
+        let depth = slot_depth(index.checked_sub(1).and_then(|i| rows.get(i)), rows.get(index), desired);
         let parent = if depth == 0 { None } else { rows[..index].iter().rev().find(|r| r.depth + 1 == depth && r.entry.meta.folder.is_some()).map(|r| r.entry.id.clone()) };
         d.index = index; d.depth = depth; d.parent = parent;
     }
 
     /// Where something dragged in from outside the tree lands at `at`: into the
-    /// folder row under it, or a slot between rows (as a row being moved gets),
-    /// beside the row below it. `local`: a 本机文件 row, which lands only on the
+    /// folder row under it (`takes_drop`), or a slot between rows (as a row being moved gets),
+    /// beside the row below it.
     /// tree, not back in its own section.
-    pub(crate) fn sidebar_target(&self, at: Point<Pixels>, local: bool) -> Option<crate::sidebar_drop::SidebarDropAt> {
+    pub(crate) fn sidebar_target(&self, at: Point<Pixels>) -> Option<crate::sidebar_drop::SidebarDropAt> {
         use crate::sidebar_drop::SidebarDropAt;
         if !self.list_scroll.bounds().contains(&at) { return None; }
-        let Some(b) = self.folder_drag.bounds.get().filter(|_| !self.folded[1]) else { return (!local).then(SidebarDropAt::top) };
+        let Some(b) = self.folder_drag.bounds.get() else { return Some(SidebarDropAt::top()) };
         let rows = self.drag_rows();
         let y = f32::from(at.y - b.top());
-        // Below the tree: the end of 我的文档 (a 本机文件 row over its own section: nowhere).
-        if y > (rows.len() + 1) as f32 * PITCH + 6. { return (!local).then_some(SidebarDropAt { parent: None, slot: Some((rows.len(), 0)), before: None }); }
+        let g = group_gaps(&rows);
+        // Below the tree: the end of 我的文档.
+        if y > (rows.len() + 1) as f32 * PITCH + g[rows.len()] + 6. { return Some(SidebarDropAt { parent: None, slot: Some((rows.len(), 0)), before: None }); }
         // Rows where they stand with the open slot, as for a row being moved: the hit stays put while they make room.
         let cur = self.sidebar_drop.as_ref().and_then(|t| t.slot).map(|s| s.0);
-        let top_of = |i: usize| (i + usize::from(cur.is_some_and(|c| i >= c))) as f32 * PITCH;
-        if let Some((_, r)) = rows.iter().enumerate().find(|(i, r)| r.entry.meta.folder.is_some() && y > top_of(*i) + 5. && y < top_of(*i) + 26.) {
+        let top_of = |i: usize| (i + usize::from(cur.is_some_and(|c| i >= c))) as f32 * PITCH + g[i + 1];
+        if let Some((_, r)) = rows.iter().enumerate().find(|(i, r)| takes_drop(&r.entry) && y > top_of(*i) + 5. && y < top_of(*i) + 26.) {
             return Some(SidebarDropAt { parent: Some(r.entry.id.clone()), slot: None, before: None });
         }
-        let index = rows.iter().enumerate().filter(|(i, _)| y > top_of(*i) + 15.).count();
+        let index = rows.iter().enumerate().filter(|(i, _)| y > top_of(*i) + crate::sidebar::ROW_H / 2.).count();
         Some(match rows.get(index) {
             Some(r) => SidebarDropAt { parent: r.entry.meta.parent.clone(), slot: Some((index, r.depth)), before: Some(r.entry.id.clone()) },
             None => SidebarDropAt { parent: None, slot: Some((index, 0)), before: None },
@@ -324,18 +384,29 @@ impl Workspace {
     }
 
     pub(crate) fn end_folder_drag(&mut self, cancel: bool, cx: &mut Context<Self>) {
+        if self.folder_drag.pins.active.is_some() { return self.end_pin_drag(cancel, cx); }
         let rows = self.drag_rows();
         // 自动排序 decides the order among siblings: a drop that only reorders them springs back.
-        let sorted = self.home.order().field != crate::home::HomeSort::Manual;
+        let sorted = self.folder_page.order().field != crate::folder_page::PageSort::Manual;
         let held = self.folder_drag.active.as_ref().and_then(|d| self.entries.iter().find(|e| e.id == d.id)).map(|e| e.meta.parent.clone());
         let Some(d) = self.folder_drag.active.as_mut() else { return };
         if !d.started { self.folder_drag.active = None; cx.notify(); return; }
         let b = self.list_scroll.bounds();
         let cancel = cancel || d.at.x < b.left() || d.at.x > b.right() || d.at.y < b.top() || d.at.y > b.bottom();
-        let reorder = !cancel && sorted && held.as_ref() == Some(&d.parent);
-        let cancel = cancel || reorder;
+        let top = crate::shared_store::top_of_row(&d.id).map(str::to_string);
+        let reorder = !cancel && sorted && top.is_none() && held.as_ref() == Some(&d.parent);
         let before = rows.get(d.index).filter(|r| r.entry.meta.parent == d.parent).map(|r| r.entry.id.clone());
-        let mut movement = PendingMove { id: d.id.clone(), parent: d.parent.clone(), before, history: 0 };
+        // A top-level folder: the order of the headings, whatever the sort; put back where it was, nothing to write.
+        let tops = top.as_ref().map(|k| {
+            let was: Vec<String> = self.store.top_folders().into_iter().map(|t| t.0).collect();
+            let mut now: Vec<String> = was.iter().filter(|x| *x != k).cloned().collect();
+            let at = before.as_deref().and_then(crate::shared_store::top_of_row).and_then(|b| now.iter().position(|x| x == b)).unwrap_or(now.len());
+            now.insert(at, k.clone());
+            (was, now)
+        });
+        let cancel = cancel || reorder || tops.as_ref().is_some_and(|(was, now)| was == now);
+        let Some(d) = self.folder_drag.active.as_mut() else { return };
+        let mut movement = PendingMove { id: d.id.clone(), parent: d.parent.clone(), before, history: 0, joined: false };
         let depth = if cancel { d.original_depth } else { d.depth };
         let index = if cancel { d.original_index } else { d.index };
         // Drop the overlay immediately: normal row color and hit testing resume this frame.
@@ -346,7 +417,8 @@ impl Workspace {
         let mut spring = d.ghost;
         if let Some(b) = bounds { spring.p[0] -= f32::from(b.left()); spring.p[1] -= f32::from(b.top()); }
         spring.p[0] -= 3. * lift; spring.p[1] -= lift; spring.p[2] += 6. * lift;
-        spring.target = [depth as f32 * INDENT, index as f32 * PITCH, spring.p[2]];
+        spring.target = [vx(depth), index as f32 * PITCH + group_gaps(&rows).get(index).copied().unwrap_or(0.), spring.p[2]];
+        self.folder_drag.settled = None;
         self.folder_drag.springs.insert(movement.id.clone(), spring);
         let fx = self.folder_drag.fx.entry(movement.id.clone()).or_insert_with(RowFx::new);
         fx.show = SHOW;
@@ -358,95 +430,47 @@ impl Workspace {
         self.folder_drag.slot = None;
         // A folder carried open comes back open: its rows open out under it.
         if self.expanded.contains(&movement.id) { self.folder_drag.reopen = Some(movement.id.clone()); }
-        if !cancel {
+        if !cancel && let Some((was, now)) = tops {
+            match self.store.arrange_tops(&now) {
+                Ok(()) => self.remember_places(crate::file_history::Places { pins: vec![], tops: Some((was, now)) }, crate::settings::tr("拖拽移动", "Drag move")),
+                Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx),
+            }
+            self.tops_changed(cx);
+        } else if !cancel {
             if let Some(parent) = &movement.parent { self.expanded.insert(parent.clone()); }
-            let file_before = self.entries.clone();
+            let file_before = self.entries.to_vec();
             self.apply_tree_move(&movement);
             movement.history = self.remember_tree_move(file_before, crate::settings::tr("拖拽移动", "Drag move"));
-            self.folder_drag.pending.push_back(movement);
-            self.save_next_tree_move(cx);
+            self.queue_tree_write(TreeWrite::Move(movement), cx);
             self.sync_sub_pages(cx);
         }
-        if reorder { self.show_toast_kind(crate::ui::ToastKind::Info, crate::settings::tr("自动排序时不能拖动调整顺序，可在主页改为手动排序", "Pages are sorted automatically. Switch to Manual order on Home to rearrange them."), cx); }
+        if reorder { self.show_toast_with(crate::design::Toast::new(crate::ui::ToastKind::Info, crate::settings::tr("当前按自动顺序排列", "Pages are sorted automatically"))
+            .description(crate::settings::tr("在文件夹页的「显示」里选「手动排序」后可以拖动", "Choose Manual order in a folder's View menu to drag them")), cx); }
         cx.notify();
     }
 
-    /// Put `id` last in `folder` (a drop on 主页's folder card), saved like a sidebar drop.
+    /// Put `id` last in `folder` (a drop on a folder card), saved like a sidebar drop.
     pub(crate) fn move_into_folder(&mut self, id: &str, folder: &str, cx: &mut Context<Self>) {
-        let mut movement = PendingMove { id: id.to_string(), parent: Some(folder.to_string()), before: None, history: 0 };
-        let file_before = self.entries.clone();
+        let mut movement = PendingMove { id: id.to_string(), parent: Some(folder.to_string()), before: None, history: 0, joined: false };
+        let file_before = self.entries.to_vec();
         self.apply_tree_move(&movement);
         movement.history = self.remember_tree_move(file_before, crate::settings::tr("拖拽移动", "Drag move"));
-        self.folder_drag.pending.push_back(movement);
-        self.save_next_tree_move(cx);
+        self.queue_tree_write(TreeWrite::Move(movement), cx);
         self.sync_sub_pages(cx);
         cx.notify();
     }
 
-
-    pub(crate) fn reapply_pending_tree_moves(&mut self) {
-        for movement in self.folder_drag.pending.clone() { self.apply_tree_move(&movement); }
-    }
-
-    fn apply_tree_move(&mut self, movement: &PendingMove) {
-        let tree = crate::tree::Tree::new(&self.entries);
-        let mut siblings: Vec<String> = tree.children(movement.parent.as_deref()).iter()
-            .filter(|e| e.id != movement.id).map(|e| e.id.clone()).collect();
-        let pos = movement.before.as_ref().and_then(|id| siblings.iter().position(|key| key == id)).unwrap_or(siblings.len());
-        siblings.insert(pos, movement.id.clone());
-        for e in &mut self.entries {
-            if e.id == movement.id { e.meta.parent = movement.parent.clone(); }
-            if let Some(i) = siblings.iter().position(|id| *id == e.id) {
-                if movement.parent.is_none() { e.meta.root_order = Some(i as u64 + 1); }
-                else { e.meta.order = i as u64 + 1; e.meta.root_order = None; }
-            }
-        }
-    }
-
-    pub(crate) fn tree_writes_pending(&self) -> bool { self.folder_drag.saving || !self.folder_drag.pending.is_empty() }
-
-    fn save_next_tree_move(&mut self, cx: &mut Context<Self>) {
-        if self.folder_drag.saving { return; }
-        let Some(movement) = self.folder_drag.pending.front().cloned() else { return };
-        self.folder_drag.saving = true;
-        let history = movement.history;
-        let Some((key, mut writer)) = self.store.tree_writer(Some(&movement.id)) else { self.folder_drag.saving = false; self.folder_drag.pending.pop_front(); return; };
-        // Moves stay inside a root (W7); a root's row is its top level.
-        let allowed = self.store.same_root(&movement.id, movement.parent.as_deref());
-        let (parent, before) = (self.store.real_parent(movement.parent.as_deref()).map(str::to_string), self.store.real_parent(movement.before.as_deref()).map(str::to_string));
-        let task = cx.background_executor().spawn(async move {
-            let journal = writer.track_file_changes();
-            let result = allowed.and_then(|_| writer.move_in_tree(&movement.id, parent.as_deref(), before.as_deref()));
-            let restored = if result.is_err() { Some(writer.list()) } else { None };
-            (result, restored, journal.take())
-        });
-        cx.spawn(async move |this, cx| {
-            let (result, restored, changes) = task.await;
-            let _ = this.update(cx, |w, cx| {
-                let restored = restored.map(|r| w.store.merge_entries(&key, r));
-                w.folder_drag.pending.pop_front();
-                w.folder_drag.saving = false;
-                if let Err(ref e) = result {
-                    w.forget_file_change(history);
-                    // Restore only hierarchy, preserving edits made while the write was pending.
-                    if let Some(restored) = restored {
-                        for entry in &mut w.entries {
-                            if let Some(saved) = restored.iter().find(|e| e.id == entry.id) {
-                                entry.meta.parent = saved.meta.parent.clone();
-                                entry.meta.order = saved.meta.order;
-                                entry.meta.root_order = saved.meta.root_order;
-                            }
-                        }
-                    }
-                    for movement in w.folder_drag.pending.clone() { w.apply_tree_move(&movement); }
-                    w.sync_sub_pages(cx);
-                    w.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx);
-                }
-                if result.is_ok() { w.confirm_tree_history(history, changes); crate::sync::notify_scan(); }
-                w.save_next_tree_move(cx);
-                cx.notify();
-            });
-        }).detach();
+    /// 手动排序 on a folder's page: `id` put before `before` among its siblings (`None`: last),
+    /// saved and undone like a sidebar drop.
+    pub(crate) fn reorder_page_item(&mut self, id: &str, before: Option<String>, cx: &mut Context<Self>) {
+        let parent = self.entries.iter().find(|e| e.id == id).and_then(|e| e.meta.parent.clone());
+        let mut movement = PendingMove { id: id.to_string(), parent, before, history: 0, joined: false };
+        let file_before = self.entries.to_vec();
+        self.apply_tree_move(&movement);
+        movement.history = self.remember_tree_move(file_before, crate::settings::tr("拖拽移动", "Drag move"));
+        self.queue_tree_write(TreeWrite::Move(movement), cx);
+        self.sync_sub_pages(cx);
+        cx.notify();
     }
 
     /// The row the selection pill sits on: the open doc, or the open folder.
@@ -463,6 +487,7 @@ impl Workspace {
         let dt = self.folder_drag.last_frame.replace(now).map_or(1. / 120., |last| now.duration_since(last).as_secs_f32().min(0.032));
         self.project_folder_drop();
         let rows = self.drag_rows();
+        let g = group_gaps(&rows);
         let width = self.sidebar_w(window) - 2. * crate::sidebar::SB_X;
         let active = self.folder_drag.active.as_ref().filter(|d| d.started);
         // A row being moved, or something dragged in from outside, opens a slot.
@@ -470,31 +495,42 @@ impl Workspace {
         let dragged = active.map(|d| d.id.clone());
         let dwell = active.and_then(|d| d.hover.as_ref()).filter(|(id, _)| !self.expanded.contains(id))
             .map(|(id, t)| (id.clone(), (t.elapsed().as_secs_f32() / DWELL).min(1.)));
-        let receiving = rows.iter().position(|r| self.folder_drop_target(&r.entry.id));
+        let receiving = if active.is_some() || self.sidebar_drop.is_some() { rows.iter().position(|r| self.folder_drop_target(&r.entry.id)) } else { None };
         let receiving_end = receiving.map(|start| rows.iter().enumerate().skip(start + 1)
             .find(|(_, r)| r.depth <= rows[start].depth).map_or(rows.len(), |(i, _)| i));
         let pick = self.sidebar_pick();
         let mut moving = false;
 
         let renaming = self.rename.as_ref().map(|r| r.id.clone());
-        // A folder's 正文 is its own row, not something inside it.
-        let notes: std::collections::HashSet<&str> = self.entries.iter().filter_map(|e| e.note.as_deref()).collect();
-        self.folder_drag.parents = self.entries.iter().filter(|e| !notes.contains(e.id.as_str())).filter_map(|e| e.meta.parent.clone()).collect();
         let high = crate::settings::motion_high();
         // The visible band in this list's coordinates, from last frame's layout. Both edges are
         // measured against the list itself (sections above it scroll too), and padded so a
         // scroll since that frame doesn't uncover rows that were skipped.
-        let visible = self.folder_drag.bounds.get();
+        let visible = self.folder_drag.bounds.get().map(|mut bounds| {
+            bounds.origin.y += self.list_scroll.offset().y - self.folder_drag.measured_offset.get();
+            bounds
+        });
         let sb = self.list_scroll.bounds();
         let pad = f32::from(sb.size.height).max(200.);
-        let vis_bottom = visible.map_or(f32::MAX, |b| f32::from(sb.bottom() - b.top()) + pad);
+        // No frame laid out yet (a new window, or one opened on a folder of 15,000 pages): the list
+        // starts at or below the window's top, so nothing past the window's height, plus what is
+        // scrolled away, can show. Building every row instead left GPUI's element arena hundreds of MB large.
+        let unmeasured = f32::from(window.viewport_size().height - self.list_scroll.offset().y) + pad;
+        let vis_bottom = visible.map_or(unmeasured, |b| f32::from(sb.bottom() - b.top()) + pad);
         let vis_top = visible.map_or(f32::MIN, |b| f32::from(sb.top() - b.top()) - pad);
         // ---- Step every spring; nothing below this block mutates.
         let fd = &mut self.folder_drag;
-        let index: HashMap<&str, usize> = rows.iter().enumerate().map(|(i, r)| (r.entry.id.as_str(), i)).collect();
+        // A dragged subtree is filtered out. The ordinary tree uses the cached row positions.
+        let by_id = fd.rows.borrow().by_id.clone();
+        let filtered = dragged.as_ref().map(|_| rows.iter().enumerate().map(|(i, r)| (r.entry.id.as_str(), i)).collect::<FxHashMap<_, _>>());
+        let position = |id: &str| {
+            if let Some(filtered) = &filtered { return filtered.get(id).copied(); }
+            let end = by_id.partition_point(|&i| rows[i].entry.id.as_str() <= id);
+            end.checked_sub(1).map(|j| by_id[j]).filter(|&i| rows[i].entry.id == id)
+        };
         let targets: Vec<[f32; 3]> = rows.iter().enumerate().map(|(i, r)| {
-            let y = (i + usize::from(slot.is_some_and(|(index, _)| i >= index))) as f32 * PITCH;
-            let x = r.depth as f32 * INDENT;
+            let y = (i + usize::from(slot.is_some_and(|(index, _)| i >= index))) as f32 * PITCH + g[i + 1];
+            let x = vx(r.depth);
             let inset = if receiving.zip(receiving_end).is_some_and(|(start, end)| i >= start && i < end) { 8. } else { 0. };
             [x, y, width - x - inset]
         }).collect();
@@ -507,17 +543,12 @@ impl Workspace {
         let mut started = false;
         // Rows that appear at once, without fading in (folding is instant).
         let mut instant: HashSet<String> = HashSet::new();
-        if std::mem::take(&mut fd.unfold) && !rows.is_empty() {
-            if animate_folding() { fd.drawers.push(Drawer::new(None, vec![], true, None, 0.)); }
-            else { instant.extend(rows.iter().map(|r| r.entry.id.clone())); }
-            started = true;
-        }
         if primed {
             for f in open_now.difference(&fd.was_open) {
-                let Some(&i) = index.get(f.as_str()) else { continue };
+                let Some(i) = position(f.as_str()) else { continue };
                 if under(&rows, i).is_empty() { continue; }
                 if !animate_folding() {
-                    instant.extend(under(&rows, i).into_iter().map(|r| r.entry.id));
+                    instant.extend(under(&rows, i).into_iter().map(|r| r.entry.id.clone()));
                     started = true;
                     continue;
                 }
@@ -527,7 +558,7 @@ impl Workspace {
                 started = true;
             }
             for f in fd.was_open.difference(&open_now) {
-                if !index.contains_key(f.as_str()) { continue; }
+                if position(f.as_str()).is_none() { continue; }
                 let Some(i) = fd.shown.iter().position(|r| &r.entry.id == f) else { continue };
                 let gone = under(&fd.shown, i);
                 if gone.is_empty() { continue; }
@@ -544,9 +575,9 @@ impl Workspace {
         }
         fd.was_open = open_now;
         // Lifting an open folder closes its rows into the place it left ...
-        if let Some(id) = &dragged && let Some(i) = fd.shown.iter().position(|r| &r.entry.id == id) && !index.contains_key(id.as_str()) {
+        if let Some(id) = &dragged && let Some(i) = fd.shown.iter().position(|r| &r.entry.id == id) && position(id.as_str()).is_none() {
             let gone = under(&fd.shown, i);
-            if !gone.is_empty() && !gone.iter().any(|r| index.contains_key(r.entry.id.as_str())) {
+            if !gone.is_empty() && !gone.iter().any(|r| position(r.entry.id.as_str()).is_some()) {
                 for r in &gone { fd.springs.remove(&r.entry.id); fd.fx.remove(&r.entry.id); }
                 // Still opening when it was picked up: close from where it got to.
                 let full = fd.drawers.iter().position(|d| d.folder.as_ref() == Some(id)).map_or(gone.len() as f32 * PITCH, |k| fd.drawers.remove(k).h);
@@ -555,61 +586,69 @@ impl Workspace {
             }
         }
         // ... and dropping it opens them back out under it.
-        if let Some(id) = fd.reopen.take() && let Some(&i) = index.get(id.as_str()) && !under(&rows, i).is_empty() {
+        if let Some(id) = fd.reopen.take() && let Some(i) = position(id.as_str()) && !under(&rows, i).is_empty() {
             // One drawer per folder: the one it closed into (if still running) gives way.
             fd.drawers.retain(|d| d.folder.as_ref() != Some(&id));
             fd.drawers.push(Drawer::new(Some(id), vec![], true, None, 0.));
             started = true;
         }
         // Rows that vanished without their folder closing fade out where they were.
-        let present: HashSet<&str> = rows.iter().map(|r| r.entry.id.as_str()).collect();
-        for r in std::mem::take(&mut fd.shown) {
-            if present.contains(r.entry.id.as_str()) || dragged.as_ref() == Some(&r.entry.id) { continue; }
-            let Some(pos) = fd.springs.remove(&r.entry.id) else { continue };
-            let a = fd.fx.remove(&r.entry.id).map_or(1., |f| f.show.unit());
-            fd.leaving.insert(r.entry.id.clone(), Leaving { row: r, pos, alpha: VANISH.from(a, 0.) });
+        if !Rc::ptr_eq(&fd.shown, &rows) {
+            for r in fd.shown.iter() {
+                if position(r.entry.id.as_str()).is_some() || dragged.as_ref() == Some(&r.entry.id) { continue; }
+                let Some(pos) = fd.springs.remove(&r.entry.id) else { continue };
+                let a = fd.fx.remove(&r.entry.id).map_or(1., |f| f.show.unit());
+                fd.leaving.insert(r.entry.id.clone(), Leaving { row: r.clone(), pos, alpha: VANISH.from(a, 0.) });
+            }
         }
         // Opening drawers hold the rows under their folder, refreshed as those change.
         for d in &mut fd.drawers {
             if !d.opening { continue; }
-            d.rows = match &d.folder { None => rows.clone(), Some(f) => index.get(f.as_str()).map_or(vec![], |&i| under(&rows, i)) };
+            d.rows = match &d.folder { None => rows.to_vec(), Some(f) => position(f.as_str()).map_or(vec![], |i| under(&rows, i)) };
         }
         let in_drawer: HashSet<String> = fd.drawers.iter().filter(|d| d.opening).flat_map(|d| d.rows.iter().map(|r| r.entry.id.clone())).collect();
-        for (i, r) in rows.iter().enumerate() {
-            let target = targets[i];
-            let id = &r.entry.id;
-            if !fd.springs.contains_key(id) {
-                let mut s = Spring::new(target);
-                let mut fx = RowFx::new();
-                if let Some(l) = fd.leaving.remove(id) {
-                    // Came back before it finished leaving: carry on from where it is.
-                    s = l.pos; fx.show = SHOW.from(l.alpha.unit(), 1.);
-                } else if primed && !in_drawer.contains(id) && !instant.contains(id) {
-                    // A row that simply appears (a new page) settles in from just above.
-                    s.p[1] = target[1] - 6.;
-                    fx.show = SHOW.from(0., 1.);
+        let ordinary = dragged.is_none() && slot.is_none() && receiving.is_none() && fd.drawers.is_empty();
+        let at_rest = ordinary && Rc::ptr_eq(&fd.shown, &rows) && fd.settled.as_ref().is_some_and(|(w, h)| *w == width && *h == fd.hovered);
+        let mut drawn = if at_rest { targets.clone() } else { Vec::with_capacity(rows.len()) };
+        if !at_rest {
+            let hovered = fd.hovered.as_deref().filter(|id| dragged.is_none() && position(id).is_some());
+            for (i, r) in rows.iter().enumerate() {
+                let target = targets[i];
+                let id = &r.entry.id;
+                if !fd.springs.contains_key(id) {
+                    let mut s = Spring::new(target);
+                    let mut fx = RowFx::new();
+                    if let Some(l) = fd.leaving.remove(id) {
+                        // Came back before it finished leaving: carry on from where it is.
+                        s = l.pos; fx.show = SHOW.from(l.alpha.unit(), 1.);
+                    } else if primed && !in_drawer.contains(id) && !instant.contains(id) {
+                        // A row that simply appears (a new page) settles in from just above.
+                        s.p[1] = target[1] - 6.;
+                        fx.show = SHOW.from(0., 1.);
+                    }
+                    fd.springs.insert(id.clone(), s);
+                    fd.fx.insert(id.clone(), fx);
                 }
-                fd.springs.insert(id.clone(), s);
-                fd.fx.insert(id.clone(), fx);
+                let fx = fd.fx.get_mut(id).expect("created with the row spring");
+                // Hover: one row at a time. Sweeping the pointer down the list must not
+                // leave a trail, so a row the pointer moved on from clears at once (丰富:
+                // in a few frames); only leaving the list lets the last wash linger.
+                let hot = hovered == Some(id.as_str());
+                let elsewhere = hovered.is_some() && !hot;
+                fx.hover.to = if hot { 1. } else { 0. };
+                (fx.hover.k, fx.hover.c) = if hot { HOVER_IN } else if elsewhere { HOVER_SWITCH } else { HOVER_OUT };
+                if !high && fx.hover.p != fx.hover.to { fx.hover.p = fx.hover.to; fx.hover.v = 0.; }
+                let spring = fd.springs.get_mut(id).expect("inserted above");
+                spring.target = target;
+                // A drawer starting moves the rows below it itself: their places
+                // jump to the new layout and the drawer's edge carries them there.
+                if started && fx.lift.p < 0.005 { spring.p[1] = target[1]; spring.v[1] = 0.; }
+                moving |= spring.step(dt);
+                drawn.push(spring.p);
+                moving |= fx.step(dt);
             }
-            let fx = fd.fx.entry(id.clone()).or_insert_with(RowFx::new);
-            // Hover: one row at a time. Sweeping the pointer down the list must not
-            // leave a trail, so a row the pointer moved on from clears at once (丰富:
-            // in a few frames); only leaving the list lets the last wash linger.
-            let hot = dragged.is_none() && fd.hovered.as_ref() == Some(id);
-            let elsewhere = dragged.is_none() && fd.hovered.as_ref().is_some_and(|h| h != id && present.contains(h.as_str()));
-            fx.hover.to = if hot { 1. } else { 0. };
-            (fx.hover.k, fx.hover.c) = if hot { HOVER_IN } else if elsewhere { HOVER_SWITCH } else { HOVER_OUT };
-            if !high && fx.hover.p != fx.hover.to { fx.hover.p = fx.hover.to; fx.hover.v = 0.; }
-            let spring = fd.springs.get_mut(id).expect("inserted above");
-            spring.target = target;
-            // A drawer starting moves the rows below it itself: their places
-            // jump to the new layout and the drawer's edge carries them there.
-            if started && fx.lift.p < 0.005 { spring.p[1] = target[1]; spring.v[1] = 0.; }
-            moving |= spring.step(dt);
-            moving |= fx.step(dt);
+            fd.settled = (ordinary && !moving).then(|| (width, fd.hovered.clone()));
         }
-        fd.shown = rows.clone();
         match (&renaming, &mut fd.rename_fx) {
             (Some(id), Some((r, _))) if r == id => {}
             (Some(id), _) => fd.rename_fx = Some((id.clone(), Fade::new(0., 900., 60.).from(0., 1.))),
@@ -624,7 +663,7 @@ impl Workspace {
             fading && l.alpha.p > 0.01
         });
         // An opening drawer whose folder left the list (lifted, deleted) has nothing to hold.
-        fd.drawers.retain(|d| !(d.opening && d.folder.as_ref().is_some_and(|f| !index.contains_key(f.as_str()))));
+        fd.drawers.retain(|d| !(d.opening && d.folder.as_ref().is_some_and(|f| position(f.as_str()).is_none())));
         // Where every row is drawn this frame: its spring, moved by the drawers
         // above it, and clipped by the drawers it sits in. A drawer hangs from its
         // folder's place in the layout, not from where the row is drawn: a folder
@@ -636,25 +675,25 @@ impl Workspace {
         let mut closing: Vec<(Row, [f32; 3], (f32, f32), f32)> = vec![];
         // Outer drawers first, so an inner one's edge rides on the outer's.
         let mut order: Vec<usize> = (0..fd.drawers.len()).collect();
-        order.sort_by_key(|&k| if fd.drawers[k].anchor.is_some() { 0 } else { fd.drawers[k].folder.as_ref().and_then(|f| index.get(f.as_str())).map_or(0, |&i| rows[i].depth + 1) });
+        order.sort_by_key(|&k| if fd.drawers[k].anchor.is_some() { 0 } else { fd.drawers[k].folder.as_ref().and_then(|f| position(f.as_str())).map_or(0, |i| rows[i].depth + 1) });
         for k in order {
             let d = &mut fd.drawers[k];
             let full = d.rows.len() as f32 * PITCH;
             if let Some(at) = d.anchor {
                 // Closing at the slot a lifted folder left (one row tall, so the edge starts below it).
-                let top = (at as f32 + 1.) * PITCH + shift.get(at).copied().unwrap_or(0.);
+                let top = (at as f32 + 1.) * PITCH + g[(at + 1).min(rows.len())] + shift.get(at).copied().unwrap_or(0.);
                 d.step(dt, vis_bottom - top, full);
                 moving = true;
                 let edge = (top, top + d.h.max(0.));
                 for (n, r) in d.rows.iter().enumerate() {
-                    let x = r.depth as f32 * INDENT;
+                    let x = vx(r.depth);
                     let local = ((d.h - n as f32 * PITCH) / (PITCH * 0.7)).clamp(0., 1.);
                     closing.push((r.clone(), [x, top + n as f32 * PITCH, width - x], edge, local * local * (3. - 2. * local)));
                 }
                 for s in shift.iter_mut().skip(at) { *s += d.h; }
                 continue;
             }
-            let fi = match &d.folder { None => None, Some(f) => match index.get(f.as_str()) { Some(&i) => Some(i), None => { d.done = true; continue } } };
+            let fi = match &d.folder { None => None, Some(f) => match position(f.as_str()) { Some(i) => Some(i), None => { d.done = true; continue } } };
             let top = fi.map_or(0., |i| base_y(i) + shift[i] + PITCH);
             d.step(dt, vis_bottom - top, full);
             moving = true;
@@ -673,7 +712,7 @@ impl Workspace {
             } else {
                 let fi = fi.unwrap_or(0);
                 for (n, r) in d.rows.iter().enumerate() {
-                    let x = r.depth as f32 * INDENT;
+                    let x = vx(r.depth);
                     let local = ((d.h - n as f32 * PITCH) / (PITCH * 0.7)).clamp(0., 1.);
                     closing.push((r.clone(), [x, top + n as f32 * PITCH, width - x], edge, local * local * (3. - 2. * local)));
                 }
@@ -682,14 +721,14 @@ impl Workspace {
         }
         let extra: f32 = fd.drawers.iter().map(|d| if d.opening { d.h - d.rows.len() as f32 * PITCH } else { d.h }).sum();
         fd.drawers.retain(|d| !d.done);
-        let drawn: Vec<[f32; 3]> = (0..rows.len()).map(|i| { let p = fd.springs[&rows[i].entry.id].p; [p[0], p[1] + shift[i], p[2]] }).collect();
+        for (p, offset) in drawn.iter_mut().zip(shift) { p[1] += offset; }
         let on_screen = |y: f32| y + crate::sidebar::ROW_H >= vis_top && y <= vis_bottom;
         // The receiving folder's wash springs to its subtree's bounds and fades in and out.
         let zone = receiving.zip(receiving_end).map(|(start, end)| {
             let top = drawn[start][1];
             let mut bottom = (start..end).map(|i| drawn[i][1] + crate::sidebar::ROW_H).fold(top, f32::max);
-            if let Some((index, _)) = slot && index > start && index <= end { bottom = bottom.max(index as f32 * PITCH + crate::sidebar::ROW_H); }
-            let x = rows[start].depth as f32 * INDENT;
+            if let Some((index, _)) = slot && index > start && index <= end { bottom = bottom.max(index as f32 * PITCH + g[index.min(rows.len())] + crate::sidebar::ROW_H); }
+            let x = vx(rows[start].depth);
             [x - 3., top - 3., width - x + 3., bottom - top + 6.]
         });
         match (zone, &mut fd.zone) {
@@ -704,7 +743,7 @@ impl Workspace {
             if !m && a.to == 0. { fd.zone = None; }
         }
         // The slot the row will land in.
-        let slot_target = slot.map(|(index, depth)| [depth as f32 * INDENT, index as f32 * PITCH, width - depth as f32 * INDENT - if receiving.is_some() { 8. } else { 0. }]);
+        let slot_target = slot.map(|(index, depth)| [vx(depth), index as f32 * PITCH + g[index.min(rows.len())], width - vx(depth) - if receiving.is_some() { 8. } else { 0. }]);
         match (slot_target, &mut fd.slot) {
             (Some(t), Some((s, a))) => { if a.p < 0.02 { *s = Spring::new(t); } s.target = t; a.to = 1.; }
             (Some(t), None) => fd.slot = Some((Spring::new(t), QUICK.from(0., 1.))),
@@ -717,7 +756,7 @@ impl Workspace {
             if !m && a.to == 0. { fd.slot = None; }
         }
         // The selection sits on its row's drawn place; hidden or lifted rows have none.
-        let picked = pick.filter(|id| dragged.as_ref() != Some(id)).and_then(|id| index.get(id.as_str()).map(|&i| (id, drawn[i])));
+        let picked = pick.filter(|id| dragged.as_ref() != Some(id)).and_then(|id| position(id.as_str()).map(|i| (id, drawn[i])));
         match (picked, &mut fd.pill) {
             (Some((id, p)), Some(pill)) => {
                 if pill.id != id && high { pill.travel = true; }
@@ -747,18 +786,18 @@ impl Workspace {
                     .child(el.absolute().left_0().top(px(y - lo)).w(px(w))).into_any_element(),
             }
         };
-        let mut container = div().relative().w_full().h(px(((rows.len() + usize::from(slot.is_some())) as f32 * PITCH + extra).max(0.)))
-            .child({ let b = fd.bounds.clone(); canvas(move |bounds, _, _| b.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0() });
+        let mut container = div().relative().w_full().h(px(((rows.len() + usize::from(slot.is_some())) as f32 * PITCH + g[rows.len()] + extra).max(0.)))
+            .child({ let b = fd.bounds.clone(); let offset = fd.measured_offset.clone(); let list = self.list_scroll.clone(); canvas(move |bounds, _, _| { b.set(Some(bounds)); offset.set(list.offset().y); }, |_, _, _, _| {}).absolute().inset_0() });
         for l in fd.leaving.values() {
             let [x, y, w] = l.pos.p;
             container = container.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).opacity(l.alpha.unit())
-                .text_color(Theme::sidebar_text()).child(row_face(&l.row.entry, false)));
+                .text_color(Theme::sidebar_text()).child(row_face(&l.row.entry)));
         }
         for (r, [x, y, w], band, a) in &closing {
             if band.1 - band.0 < 0.5 { continue; }
             if !on_screen(*y) { continue; }
             let el = div().id(SharedString::from(format!("fclose-{}", r.entry.id))).h(row_h).opacity(*a).text_color(Theme::sidebar_text())
-                .child(row_face(&r.entry, self.expanded.contains(&r.entry.id)));
+                .child(row_face(&r.entry));
             container = container.child(clipped(el, *x, *y - 4. * (1. - a), *w, Some(*band)));
         }
         if let Some((s, a)) = &fd.zone {
@@ -767,7 +806,7 @@ impl Workspace {
             container = container.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).rounded(px(crate::sidebar::ROW_R + 3.))
                 .bg(Theme::sidebar_drop().opacity(a)));
         }
-        if let Some((id, t)) = &dwell && let Some(&i) = index.get(id.as_str()) {
+        if let Some((id, t)) = &dwell && let Some(i) = position(id.as_str()) {
             // Pressure building on a closed folder: a wash sweeps across it until it opens.
             let e = 1. - (1. - t) * (1. - t);
             let [x, y, w] = drawn[i];
@@ -776,7 +815,7 @@ impl Workspace {
         if let Some(pill) = &fd.pill {
             let [x, y, w] = pill.pos.p;
             if on_screen(y) {
-            let i = index.get(pill.id.as_str()).copied();
+            let i = position(pill.id.as_str());
             let show = fd.fx.get(&pill.id).map_or(1., |f| f.show.unit()) * i.map_or(1., |i| reveal[i]);
             let el = div().id("sidebar-pill").h(row_h).rounded(radius).bg(Theme::sidebar_selected().opacity(show));
             container = container.child(clipped(el, x, y, w, i.and_then(|i| clip[i]).filter(|_| !pill.travel)));
@@ -788,7 +827,7 @@ impl Workspace {
         }
         let batch = self.batch.clone();
         // Landing cards last, so a dropped folder sinks over the rows opening under it.
-        let mut order: Vec<usize> = (0..rows.len()).collect();
+        let mut order: Vec<usize> = (0..rows.len()).filter(|&i| on_screen(drawn[i][1])).collect();
         order.sort_by_key(|&i| fd.fx[&rows[i].entry.id].lift.p > 0.005);
         for i in order {
             let r = &rows[i];
@@ -801,7 +840,6 @@ impl Workspace {
             // A landing card is never clipped: it is still above the list.
             let band = clip[i].filter(|_| lift < 0.005);
             if band.is_some_and(|(lo, hi)| hi - lo < 0.5 || y >= hi || y + PITCH <= lo) { continue; }
-            if !on_screen(y) { continue; }
             let a = reveal[i];
             let hid = id.clone();
             let el = div().id(SharedString::from(format!("frow-{id}"))).h(row_h)
@@ -812,7 +850,7 @@ impl Workspace {
                     cx.notify();
                 }))
                 .when(lift > 0.005, |d| d.child(div().absolute().inset_0().rounded(radius)
-                    .bg(theme::raised(Theme::bg_body()).opacity(lift)).shadow(faded(theme::shadow_panel(), lift))))
+                    .bg(theme::raised(Theme::bg_body()).opacity(lift)).shadow(faded(crate::design::shadow::toast(), lift))))
                 .when(fx.glow.unit() > 0.005, |d| d.child(div().absolute().inset_0().rounded(radius).bg(Theme::sidebar_landed().opacity(fx.glow.unit()))))
                 .when(hover > 0.005, |d| d.child(div().absolute().inset_0().rounded(radius).bg(Theme::sidebar_hover().opacity(hover))))
                 .child(self.doc_row(&r.entry, "doc", 0, r.entry.meta.folder.is_some(), cx));
@@ -826,6 +864,7 @@ impl Workspace {
                 let mut offset = self.list_scroll.offset(); offset.y += px(delta * dt * 420.); self.list_scroll.set_offset(offset); moving = true;
             }
         }
+        self.folder_drag.shown = rows;
         if moving { window.request_animation_frame(); }
         container.into_any_element()
     }
@@ -852,7 +891,8 @@ impl Workspace {
                     crate::tree::Tree::new(&self.entries).subtree(id).into_iter()
                         .filter(|k| self.entries.iter().any(|e| &e.id == k && e.meta.folder.is_some())).collect()
                 } else { vec![id.to_string()] };
-                for f in folders { if opening { self.expanded.insert(f); } else { self.expanded.remove(&f); } }
+                // Unfolded again: what was opened in it moves to its latest visit (`HELD`).
+                for f in folders { if opening { crate::folder_page::release_visits(Some(&f)); self.expanded.insert(f); } else { self.expanded.remove(&f); } }
             } else if !self.open_folder(id, window, cx) { return; }
             self.folder_drag.kick(id, 3.5);
             cx.notify();
@@ -871,6 +911,7 @@ impl Workspace {
     }
 
     pub(crate) fn render_folder_drag_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(pin) = self.render_pin_drag_overlay(cx) { return Some(pin); }
         let d = self.folder_drag.active.as_ref().filter(|d| d.started)?;
         let mut layer = div().id("folder-drag-overlay").absolute().inset_0().occlude()
             .on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, window, cx| {
@@ -888,12 +929,90 @@ impl Workspace {
             let l = d.lift.p.max(0.);
             let inside = d.excluded.len().saturating_sub(1);
             layer = layer.child(div().absolute().left(px(x - 3. * l)).top(px(y - l)).w(px(width + 6. * l)).h(px(crate::sidebar::ROW_H)).pr(px(6.)).rounded(px(crate::sidebar::ROW_R))
-                .bg(theme::raised(Theme::bg_body())).shadow(faded(theme::shadow_panel(), l.min(1.))).flex().items_center().text_color(Theme::text())
-                .child(row_face(e, self.expanded.contains(&e.id)).flex_1().min_w_0().pl(px(6. + 3. * l)))
+                .bg(theme::raised(Theme::bg_body())).shadow(faded(crate::design::shadow::toast(), l.min(1.))).flex().items_center().text_color(Theme::text())
+                .child(row_face(e).flex_1().min_w_0().pl(px(6. + 3. * l)))
                 .when(inside > 0, |g| g.child(div().flex_none().h(px(18.)).min_w(px(18.)).px(px(5.)).rounded(px(9.)).flex().items_center().justify_center()
                     .bg(Theme::sidebar_drop_slot()).text_size(px(11.)).text_color(Theme::sidebar_text()).font_weight(FontWeight::MEDIUM)
                     .opacity(d.lift.unit()).child(inside.to_string()))));
         }
         Some(deferred(layer).with_priority(5).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, PITCH, Row, Spring, group_gaps, slot_depth, takes_drop, top_slot};
+
+    /// A row thousands of rows down settles as one at the top does, in the same frames: its last
+    /// substeps used to be smaller than one float step at that y, and it asked for frames forever.
+    #[test]
+    fn a_deep_row_settles_like_a_shallow_one() {
+        let frames = |y: f32| {
+            let mut s = Spring::<1>::from_to([y - 6.], [y]);
+            let mut path = vec![];
+            while s.step(1. / 120.) { path.push(s.p[0] - y); assert!(path.len() < 400, "still moving at y {y}"); }
+            path
+        };
+        let top = frames(0.);
+        for y in [100., 5_000., 50_000., 100_000., 450_000.] {
+            let deep = frames(y);
+            assert!(deep.len().abs_diff(top.len()) <= 1, "y {y}: {} frames, at the top {}", deep.len(), top.len());
+        }
+        // The motion near the origin is the old absolute integration's.
+        let (mut p, mut v, mut old) = (-6f32, 0f32, vec![]);
+        loop {
+            for _ in 0..4 { v += (420. * (0. - p) - 31. * v) / 120. / 4.; p += v / 120. / 4.; }
+            if p.abs() < 0.05 && v.abs() < 0.1 { break }
+            old.push(p);
+        }
+        assert_eq!(old.len(), top.len());
+        for (a, b) in old.iter().zip(&top) { assert!((a - b).abs() < 1e-4, "{a} vs {b}"); }
+    }
+
+    fn row(kind: &str, depth: usize) -> Row {
+        let meta = crate::store::Meta { folder: (kind != "doc").then(String::new), ..Default::default() };
+        let note = (kind == "page").then(|| "note".to_string());
+        Row { entry: Entry { id: kind.into(), meta, title: String::new(), icon: None, body: "".into(), reminders: vec![], links: vec![], note, top: String::new() }.into(), depth }
+    }
+
+    /// A top-level folder's heading lands before another's heading or after the last group, never inside one.
+    #[test]
+    fn a_top_level_folder_lands_between_the_others() {
+        // the other two: A (two rows open under it) and B (one)
+        let rows = [row("folder", 0), row("doc", 1), row("doc", 1), row("folder", 0), row("doc", 1)];
+        let g = group_gaps(&rows);
+        let mid = |i: usize| i as f32 * PITCH + g[i + 1] + crate::sidebar::ROW_H / 2.;
+        assert_eq!(top_slot(&rows, &g, mid(0) - 20.), 0);
+        assert_eq!(top_slot(&rows, &g, mid(1)), 0, "nearer A's heading than B's");
+        assert_eq!(top_slot(&rows, &g, mid(2) + 10.), 3);
+        assert_eq!(top_slot(&rows, &g, mid(4) + 20.), 5, "after the last group");
+    }
+
+    /// #418: a drop on a document, one with child pages too, reorders; only a folder takes it in.
+    #[test]
+    fn only_folders_take_a_drop_into_them() {
+        assert!(takes_drop(&row("folder", 0).entry));
+        assert!(!takes_drop(&row("doc", 0).entry));
+        assert!(!takes_drop(&row("page", 0).entry), "a document with child pages is not a drop target");
+    }
+
+    /// A slot's depth: pulled right under a document it stays beside it; under a folder it goes in.
+    #[test]
+    fn a_slot_nests_only_under_folders_and_among_shown_child_pages() {
+        let (doc, page, folder) = (row("doc", 0), row("page", 0), row("folder", 0));
+        assert_eq!(slot_depth(Some(&doc), None, 3), 0);
+        assert_eq!(slot_depth(Some(&page), None, 3), 0, "a collapsed page does not take the row as a child");
+        assert_eq!(slot_depth(Some(&folder), None, 3), 1);
+        assert_eq!(slot_depth(Some(&folder), None, 0), 0);
+        // An expanded page: the slot before its first child page is among them (reordering child pages).
+        let kid = row("doc", 1);
+        assert_eq!(slot_depth(Some(&page), Some(&kid), 0), 1);
+        // Between two child pages, or dragged out past the last one.
+        assert_eq!(slot_depth(Some(&kid), Some(&row("doc", 1)), 0), 1);
+        assert_eq!(slot_depth(Some(&kid), Some(&doc), 1), 1, "after the last child page, kept among them");
+        assert_eq!(slot_depth(Some(&kid), Some(&doc), 0), 0, "or pulled left, out of them");
+        assert_eq!(slot_depth(Some(&kid), None, 0), 0, "out of the child pages");
+        assert_eq!(slot_depth(Some(&kid), None, 1), 1);
+        assert_eq!(slot_depth(None, Some(&doc), 2), 0);
     }
 }

@@ -172,8 +172,8 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
         group: 1,
         keywords: &["gongshi", "gs", "latex", "formula", "equation", "math"],
     },
-    SlashItem { kind: SlashKind::DataTable, label: "数据表", icon: "table", color: TEAL, group: 1, keywords: &["数据表", "多维表格", "shujubiao", "sjb", "duoweibiaoge", "database", "bitable", "datatable", "base"] },
-    SlashItem { kind: SlashKind::Board, label: "画板", icon: "palette", color: GREEN, group: 1, keywords: &["画板", "huaban", "hb", "board", "whiteboard", "excalidraw", "draw"] },
+    SlashItem { kind: SlashKind::DataTable, label: "数据库", icon: "doc-table", color: TEAL, group: 1, keywords: &["数据库", "数据表", "多维表格", "shujuku", "sjk", "shujubiao", "sjb", "duoweibiaoge", "database", "bitable", "datatable", "base"] },
+    SlashItem { kind: SlashKind::Board, label: "画板", icon: "board", color: GREEN, group: 1, keywords: &["画板", "huaban", "hb", "board", "whiteboard", "excalidraw", "draw"] },
     SlashItem { kind: SlashKind::Button, label: "按钮", icon: "button", color: BLUE, group: 1, keywords: &["按钮", "anniu", "an", "button"] },
     SlashItem {
         kind: SlashKind::Reminder,
@@ -221,6 +221,25 @@ pub fn basic_tip(kind: SlashKind) -> (Option<&'static str>, Option<&'static str>
 }
 /// Rank: item prefix > group prefix > item contains > group contains; ties
 /// keep table order. Returns indices into `SLASH_ITEMS`.
+/// 拼音 of the characters the menu's labels use, and only those (hand-written: no table of every
+/// character in the app): a label reads as one word, 表格 as `biaoge`, so `biao` and `biaog` find it
+/// while an input method still composes them. A new label's characters go here (a test checks).
+const PINYIN: &[(char, &str)] = &[
+    ('一', "yi"), ('三', "san"), ('二', "er"), ('五', "wu"), ('亮', "liang"), ('代', "dai"), ('件', "jian"),
+    ('任', "ren"), ('倒', "dao"), ('公', "gong"), ('分', "fen"), ('列', "lie"), ('务', "wu"), ('四', "si"),
+    ('图', "tu"), ('块', "kuai"), ('序', "xu"), ('库', "ku"), ('式', "shi"), ('引', "yin"), ('或', "huo"),
+    ('按', "an"), ('据', "ju"), ('接', "jie"), ('提', "ti"), ('数', "shu"), ('文', "wen"), ('无', "wu"),
+    ('日', "ri"), ('时', "shi"), ('有', "you"), ('期', "qi"), ('本', "ben"), ('板', "ban"), ('标', "biao"),
+    ('栏', "lan"), ('格', "ge"), ('片', "pian"), ('用', "yong"), ('画', "hua"), ('码', "ma"), ('级', "ji"),
+    ('线', "xian"), ('表', "biao"), ('视', "shi"), ('计', "ji"), ('醒', "xing"), ('钮', "niu"), ('链', "lian"),
+    ('隔', "ge"), ('频', "pin"), ('题', "ti"), ('高', "gao"),
+];
+
+/// A label in 拼音, lowercase (`表格` → `biaoge`); None when a character isn't in `PINYIN`.
+fn pinyin(label: &str) -> Option<String> {
+    label.chars().map(|c| if c.is_ascii() { Some(c.to_ascii_lowercase().to_string()) } else { PINYIN.iter().find(|(k, _)| *k == c).map(|(_, p)| p.to_string()) }).collect()
+}
+
 pub fn filter_slash(query: &str) -> Vec<usize> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
@@ -232,7 +251,7 @@ pub fn filter_slash(query: &str) -> Vec<usize> {
     for (i, it) in SLASH_ITEMS.iter().enumerate() {
         let item_words: Vec<&str> = [it.label, crate::settings::localize(it.label, true)].into_iter().chain(it.keywords.iter().copied()).collect();
         let group_words = GROUPS[it.group].keywords;
-        let rank = if prefix(&item_words) {
+        let rank = if prefix(&item_words) || pinyin(it.label).is_some_and(|p| p.starts_with(&q)) {
             0
         } else if prefix(group_words) {
             1
@@ -330,6 +349,7 @@ pub fn callout(emoji: Option<&str>) -> BlockKind {
         bg: Some(crate::model::ColorName("light-orange".into())),
         border: Some(crate::model::ColorName("orange".into())),
         text_color: None,
+        md: None,
     }
 }
 
@@ -372,6 +392,21 @@ pub fn filter_languages(q: &str) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every label reads in 拼音 (a new label's characters are in `PINYIN`), and a prefix of it finds
+    /// the item as the input method composes it: `biao`, `biaog` → 表格, `fenl` → 分栏, `daoji` → 倒计时.
+    #[test]
+    fn slash_pinyin_prefix() {
+        for it in SLASH_ITEMS {
+            assert!(pinyin(it.label).is_some(), "{} has a character PINYIN lacks", it.label);
+        }
+        assert_eq!(pinyin("表格").as_deref(), Some("biaoge"));
+        for (q, want) in [("biao", "表格"), ("biaog", "表格"), ("fenl", "分栏"), ("daoji", "倒计时"), ("gaoliang", "高亮块"), ("shujuk", "数据库")] {
+            let r = filter_slash(q);
+            assert!(r.iter().any(|i| SLASH_ITEMS[*i].label == want), "{q} should find {want}");
+        }
+        assert_eq!(SLASH_ITEMS[filter_slash("biaog")[0]].label, "表格");
+    }
 
     #[test]
     fn slash_ranking() {

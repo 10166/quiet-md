@@ -124,13 +124,13 @@ fn find_open_doc(doc_id: &str, cx: &App) -> Option<Document> {
     for h in workspaces(cx) {
         let Ok(ent) = h.entity(cx) else { continue };
         let ws = ent.read(cx);
-        if ws.current.as_deref() == Some(doc_id) && ws.preview.is_none()
+        if ws.current.as_deref().is_some_and(|c| ws.store.same_file(c, doc_id)) && ws.preview.is_none()
             && let Some(ed) = &ws.editor
         {
             return Some(ed.read(cx).core.doc.clone());
         }
     }
-    None
+    crate::table::note_panels(cx.global::<SharedStore>(), doc_id, cx).into_iter().find_map(|p| crate::table::panel_editor(p.read(cx)).map(|e| e.read(cx).core.doc.clone()))
 }
 
 fn load_doc_live_or_disk(store: &SharedStore, doc_id: &str, cx: &App) -> Result<(Document, bool, String), AgentError> {
@@ -450,7 +450,7 @@ fn mutate_doc(
     for h in &ws_handles {
         let Ok(ent) = h.entity(cx) else { continue };
         let ws = ent.read(cx);
-        if ws.current.as_deref() == Some(doc_id) {
+        if ws.current.as_deref().is_some_and(|c| store.same_file(c, doc_id)) {
             if ws.preview.is_some() {
                 return Err(AgentError::new("DOC_IN_PREVIEW", "document is currently in version history preview; exit preview before editing"));
             }
@@ -467,7 +467,15 @@ fn mutate_doc(
         }
     }
 
-    if !open_windows.is_empty() {
+    let panels = crate::table::note_panels(store, doc_id, cx);
+    let mut editors: Vec<_> = open_windows.iter().filter_map(|h| h.entity(cx).ok()?.read(cx).editor.clone()).collect();
+    for panel in panels {
+        if !panel.update(cx, crate::table::flush_panel) {
+            return Err(AgentError::new("EDITOR_BUSY", "the record panel has pending edits; retry after they are saved"));
+        }
+        if let Some(ed) = crate::table::panel_editor(panel.read(cx)) { editors.push(ed); }
+    }
+    if let Some(primary_ed) = editors.first() {
         // Flush any pending unsaved typing first so disk and pre-edit snapshot reflect user edits.
         for h in &open_windows {
             let ok = h
@@ -478,11 +486,6 @@ fn mutate_doc(
             }
         }
         // Validate revision & dry-run mutation on a clone first so failed ops never pollute undo or UI.
-        let primary_ed = open_windows[0]
-            .entity(cx)
-            .ok()
-            .and_then(|e| e.read(cx).editor.clone())
-            .ok_or_else(|| AgentError::new("EDITOR_UNAVAILABLE", "open editor disappeared"))?;
         let mut dry_core = primary_ed.read(cx).core.clone();
         check_revision(&dry_core.doc, is_md, &front, expected_revision)?;
         let mut extra = mutate(&mut dry_core, is_md)?;
@@ -529,14 +532,8 @@ fn mutate_doc(
         });
         let updated_core = new_core.ok_or_else(|| AgentError::new("EDIT_FAILED", "failed to apply mutation to open editor"))?;
 
-        // Sync sibling windows showing the same document.
-        for h in open_windows.iter().skip(1) {
-            let _ = h.update(cx, |ws, _, cx| {
-                if let Some(ed) = &ws.editor {
-                    ed.update(cx, |e, cx| e.receive_document(&updated_core, cx));
-                }
-            });
-        }
+        store.saved(doc_id);
+        for ed in editors.iter().skip(1) { ed.update(cx, |e, cx| e.receive_document(&updated_core, cx)); }
 
         let (title, icon, body, reminders, links) = (
             updated_core.doc.title.text.clone(),
@@ -549,9 +546,9 @@ fn mutate_doc(
         for h in &ws_handles {
             let _ = h.update(cx, |ws, _, cx| {
                 if let Some(ref all) = refreshed_entries {
-                    ws.entries = all.clone();
+                    ws.entries.set(all.clone());
                     ws.sort();
-                } else if let Some(e) = ws.entries.iter_mut().find(|e| e.id == doc_id) {
+                } else if let Some(e) = ws.entries.edit().iter_mut().find(|e| e.id == doc_id) {
                     e.title = title.clone();
                     e.icon = icon.clone();
                     e.body = body.clone().into();
@@ -559,7 +556,7 @@ fn mutate_doc(
                     e.links = links.clone();
                     e.meta = meta.clone();
                 }
-                if ws.current.as_deref() == Some(doc_id) {
+                if ws.current.as_deref().is_some_and(|c| store.same_file(c, doc_id)) {
                     ws.clear_unsaved_state();
                     ws.status = SaveStatus::Saved;
                 }
@@ -621,7 +618,7 @@ fn refresh_all_sidebars(store: &mut SharedStore, cx: &mut App) {
     for h in workspaces(cx) {
         let _ = h.update(cx, |ws, _, cx| {
             if ws.rename.is_some() || ws.move_dlg.is_some() { return; }
-            ws.entries = entries.clone();
+            ws.entries.set(entries.clone());
             ws.sort();
             cx.notify();
         });
