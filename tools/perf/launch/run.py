@@ -223,6 +223,11 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
             elif word == 'violation':
                 seen['violation'] = [float(x) for x in v]
     t = threading.Thread(target=watch); t.start()
+    sampler = None
+    if args.sample:
+        # A call-stack profile from launch (macOS `sample`, 1 ms interval): use a build with symbols.
+        sampler = subprocess.Popen(['sample', str(p.pid), str(args.sample), '1', '-mayDie', '-file', str(work / 'sample.txt')],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     samples = []
     end = time.monotonic() + sc['seconds']
     while time.monotonic() < end and p.poll() is None:
@@ -234,6 +239,7 @@ def one(args, label, app, name, sc, lib, work, tools, usage, keep_png):
     try: p.wait(timeout=10)
     except subprocess.TimeoutExpired: p.kill(); p.wait()
     guard.wait(); t.join()
+    if sampler: sampler.wait()
     if 'violation' in seen:
         raise Violation(f'{label} {name}: a window showed at {seen["violation"]} (x y w h), outside the outer screen edges; app killed')
     ev = parse(work / 'qperf.log')
@@ -267,6 +273,7 @@ def main():
     ap.add_argument('--idle-seconds', type=float, default=3, help='CPU is averaged over the last seconds of each run')
     ap.add_argument('--pause', type=float, default=1.5, help='seconds between runs')
     ap.add_argument('--park', choices=['edge', 'sliver'], default='sliver', help='sliver (default): past the outer edge, 24 pt showing; edge: the whole window against it')
+    ap.add_argument('--sample', type=int, default=0, help='seconds of `sample` profile from launch, to <run>/sample.txt')
     ap.add_argument('--check', action='store_true', help='launch the first build once on an empty library and print where its window is')
     ap.add_argument('scenarios', nargs='*', choices=sorted(SCENARIOS))
     args = ap.parse_args()

@@ -852,6 +852,7 @@ pub fn has_math(text: &str) -> bool {
 
 /// Runs of tabs become one space.
 fn tabs(s: &str) -> String {
+    if !s.contains('\t') { return s.to_string() }
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if c != '\t' {
@@ -942,9 +943,18 @@ fn list_item(line: &str) -> Option<(Marker, usize, &str)> {
     Some((marker, ind + mlen + usize::from(!tight), content))
 }
 
+/// `---`, `***` or `___`, or four or five `-`, spaces anywhere. Asked of every line, so it
+/// looks without building a string.
 fn divider(line: &str) -> bool {
-    let t: String = line.trim().chars().filter(|c| *c != ' ').collect();
-    matches!(t.as_str(), "---" | "***" | "___") || (t.len() > 3 && t.len() < 6 && t.chars().all(|c| c == '-'))
+    let mut chars = line.trim().chars().filter(|c| *c != ' ');
+    let Some(first) = chars.next() else { return false };
+    if !matches!(first, '-' | '*' | '_') { return false }
+    let mut n = 1;
+    for c in chars {
+        if c != first || n == 5 { return false }
+        n += 1;
+    }
+    n == 3 || (first == '-' && n > 3)
 }
 
 fn fence(line: &str) -> Option<(char, usize, &str)> {
@@ -1209,7 +1219,7 @@ fn md_callout(lines: &[&str], off: Off) -> Option<Block> {
     } else {
         // Our export: `> 💡 body`, first line only. Colours aren't exported: a new callout's.
         let (e, body) = first.split_once(' ')?;
-        if !crate::emoji::TSV.lines().any(|l| l.split('\t').nth(2) == Some(e)) { return None; }
+        if !crate::emoji::is_emoji(e) { return None; }
         let mut rest = lines.to_vec();
         rest[0] = body;
         (e.to_string(), "orange", None, rest, None)
@@ -1724,6 +1734,20 @@ fn cjk_link_at(s: &str) -> Option<(&str, &str, usize)> {
 #[cfg(test)]
 mod tests {
     use super::html_to_blocks;
+
+    #[test]
+    fn divider_as_before() {
+        // The rule `divider` had when it built a string per line.
+        let old = |line: &str| {
+            let t: String = line.trim().chars().filter(|c| *c != ' ').collect();
+            matches!(t.as_str(), "---" | "***" | "___") || (t.len() > 3 && t.len() < 6 && t.chars().all(|c| c == '-'))
+        };
+        for line in ["---", "***", "___", "----", "-----", "------", "- - -", " * * * ", "__", "--", "-", "", "  ", "****", "____",
+                     "-*-", "--- x", "—", "-\t--", "\t---\t", "- -- --", "──", "***_", "_ _ _ _"] {
+            assert_eq!(super::divider(line), old(line), "{line:?}");
+        }
+        assert!(crate::emoji::is_emoji("💡") && !crate::emoji::is_emoji("x") && !crate::emoji::is_emoji(""));
+    }
     use crate::docxml;
     use crate::model::{Document, RichText};
 

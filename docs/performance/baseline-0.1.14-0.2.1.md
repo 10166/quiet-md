@@ -34,7 +34,7 @@ That overhead is part of the setup, the same for both builds.
 
 The baseline ran with the whole window against the edge. Later runs park it past the edge with 24 pt showing, as devtools does. Seven interleaved runs of each placement on 0.2.1 gave the same launch-to-content within noise: +3, −8 and 0 ms on the guides, 1,000 notes and a note. Typing and scrolling also matched. The OS file cache is warm throughout: a cold launch (after `sudo purge`) was not measured.
 
-Raw results, one JSON line per run: [data/2026-12-01/](data/2026-12-01/) (`baseline.jsonl`; `scroll.jsonl` for the repeated scroll runs, whose discarded first versions are in `baseline.jsonl`; `park-*.jsonl` for the placement comparison). Tables: `python3 tools/perf/launch/summarize.py <file>`.
+Raw results, one JSON line per run: [data/2026-12-01/](data/2026-12-01/) (`baseline.jsonl`; `scroll.jsonl` for the repeated scroll runs, whose discarded first versions are in `baseline.jsonl`; `park-*.jsonl` for the placement comparison; `fix-*.jsonl` for the changes since). Tables: `python3 tools/perf/launch/summarize.py <file>`.
 
 ## Results
 
@@ -137,6 +137,28 @@ Not targets now:
 - **Launch on small libraries** is already slightly faster in 0.2.1: 390–415 ms to content, against 413 ms.
 - **The 10,000-row sidebar** improved: 546 against 900 ms to content, scrolling at full rate.
 - **Typing** is unchanged and dominated by the display pipeline.
+
+## Changes since the baseline
+
+Each change was measured with the same harness, the shipped 0.2.1 binary interleaved run by run with a dist build of the change.
+
+### Markdown files parse at 0.1.14's speed again (target 1, first step)
+
+- **Cause.** 0.2.1 reads Obsidian callouts (`> [!note]`) in Markdown files, so every quote in a file now goes through `md_callout`. 0.1.14 skipped it for files. For a quote that is not `[!…]`, `md_callout` checks whether the first word is an emoji (the `> 💡 body` our export writes) by scanning the 1,578-line emoji table line by line.
+- **Fix.** A set built once, `emoji::is_emoji`, answers that instead. Two per-line costs both versions had are also gone: `divider` built a string for every line, and `tabs` rebuilt every text that had no tab.
+- **Parsing the 100 MB file** (`markdown::parse_file`, `crates/core/examples/md_parse_bench.rs`, three passes, two rounds): 0.1.14 817–859 ms, 0.2.1 1408–1436 ms, now 795–827 ms.
+
+| Scenario | 0.2.1 | With the change |
+|---|---:|---:|
+| 100 MB file, window | 2218 (2193–2243) ms | 1563 (1537–1584) ms |
+| 100 MB file, content | 2415 (2390–2442) ms | **1758** (1732–1777) ms |
+| 3,000-word note, content | 448 (404–449) ms | 418 (404–437) ms |
+
+Four runs each for the 100 MB file, five for the note. The 100 MB file now opens 0.66 s sooner, ahead of 0.1.14's 1879 ms. The note is unchanged within noise. Memory is unchanged (1526 MiB).
+
+What is left of target 1:
+- The file is still parsed on the main thread before the window opens.
+- It still takes 15 times its size in memory.
 
 ## Not measured yet
 
