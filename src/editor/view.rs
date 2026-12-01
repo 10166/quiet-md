@@ -2133,6 +2133,8 @@ impl Editor {
             self.core.table_clear_cells();
         } else if self.core.in_block_mode() {
             self.core.delete_selected_blocks();
+        } else if self.core.caret_on_atomic() {
+            self.core.backspace();
         } else {
             self.core.delete_selection();
         }

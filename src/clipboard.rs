@@ -50,18 +50,21 @@ pub fn clipboard_html(item: Option<&gpui::ClipboardItem>) -> Option<String> {
 /// Our copy for the clipboard: the text, the blocks as DocxXML for pasting
 /// back here and as HTML for Word, browsers and online documents (Feishu
 /// pastes the HTML): CF_HTML on Windows, a page elsewhere (`public.html`,
-/// `text/html`).
+/// `text/html`). A copy of pictures alone is the picture itself instead of
+/// HTML: chat inputs (豆包, WorkBuddy) paste images, not HTML, and Feishu's
+/// chat input takes an HTML picture as nothing. Not with text: WeChat would
+/// send the picture and drop the text.
 pub fn copied(text: String, xml: String, blocks: &[fdl_core::model::Block]) -> gpui::ClipboardItem {
     use fdl_core::clip_html::{blocks_to_html, cf_html, html_page};
-    let html = blocks_to_html(blocks, &crate::store::Store::active_dir());
-    let html = if cfg!(target_os = "windows") { cf_html(&html) } else { html_page(&html) };
-    let s = gpui::ClipboardString::new(text).with_json_metadata(xml).with_html(html);
-    let mut entries = vec![gpui::ClipboardEntry::String(s)];
-    // A copy of pictures alone is also the picture itself: chat inputs (豆包, WorkBuddy) paste
-    // images, not HTML. Not with text: WeChat would send the picture and drop the text.
-    if let Some((bytes, mime)) = fdl_core::clip_html::picture_only(blocks, &crate::store::Store::active_dir()) {
+    let dir = crate::store::Store::active_dir();
+    let s = gpui::ClipboardString::new(text).with_json_metadata(xml);
+    if let Some((bytes, mime)) = fdl_core::clip_html::picture_only(blocks, &dir) {
         let format = match mime { "image/png" => gpui::ImageFormat::Png, "image/jpeg" => gpui::ImageFormat::Jpeg, "image/gif" => gpui::ImageFormat::Gif, "image/webp" => gpui::ImageFormat::Webp, _ => gpui::ImageFormat::Bmp };
-        entries.push(gpui::ClipboardEntry::Image(gpui::Image::from_bytes(format, bytes)));
+        let entries = vec![gpui::ClipboardEntry::String(s), gpui::ClipboardEntry::Image(gpui::Image::from_bytes(format, bytes))];
+        return gpui::ClipboardItem { entries };
     }
+    let html = blocks_to_html(blocks, &dir);
+    let html = if cfg!(target_os = "windows") { cf_html(&html) } else { html_page(&html) };
+    let entries = vec![gpui::ClipboardEntry::String(s.with_html(html))];
     gpui::ClipboardItem { entries }
 }

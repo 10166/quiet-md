@@ -641,10 +641,16 @@ impl Core {
     /// the user's text as written, no Markdown marks (「复制为 Markdown」 is
     /// its own command): whole blocks and cells as the document's plain text,
     /// a selection inside the text as it reads.
+    /// A caret on a picture or other textless block selects it (`atomic_selected`): ⌘C copies
+    /// it and ⌘X removes it.
+    pub fn caret_on_atomic(&self) -> bool {
+        self.cell_sel.is_none() && !self.in_block_mode() && self.sel.is_collapsed() && self.sel.head.block != TITLE && self.text_of(self.sel.head.block).is_none()
+    }
+
     pub fn copied(&self) -> Option<(String, Vec<Block>)> {
         let cells = self.cell_sel.is_some();
         let blocks = if cells { self.selected_cells_content() } else { self.selected_blocks_content() };
-        let text = if self.in_block_mode() || cells {
+        let text = if self.in_block_mode() || cells || self.caret_on_atomic() {
             Document { blocks: blocks.clone(), ..Default::default() }.plain_text()
         } else if self.sel.is_collapsed() {
             return None;
@@ -4145,6 +4151,20 @@ mod tests {
         let (t, blocks) = c.copied().unwrap();
         assert!(!marks(&t) && t.contains("Head") && t.contains("a b") && t.contains("one"), "{t:?}");
         assert_eq!(blocks.len(), 3);
+    }
+
+    #[test]
+    fn caret_on_picture_copies_and_cuts_it() {
+        let mut c = doc("<title>T</title><p>a</p><img href=\"x.png\"/><p>b</p>");
+        let us = c.units();
+        c.sel = Selection::caret(Pos::new(us[2].id, 0));
+        let (_, blocks) = c.copied().expect("a clicked picture is selected");
+        assert!(matches!(blocks[..], [Block { kind: BlockKind::Image { .. }, .. }]));
+        assert!(c.caret_on_atomic());
+        c.backspace();
+        assert_eq!(c.doc.blocks.len(), 2);
+        c.sel = Selection::caret(Pos::new(us[1].id, 1));
+        assert!(!c.caret_on_atomic() && c.copied().is_none());
     }
 
     #[test]
