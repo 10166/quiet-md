@@ -36,7 +36,7 @@ For refactors that only move code, compare before-and-after screenshots with `to
 
 To check every commit automatically, run `git config core.hooksPath scripts/hooks`.
 
-Update both Cargo.toml version numbers together when releasing. Create commits only when the user explicitly requests one.
+Update all three Cargo.toml version numbers together when releasing (root, crates/core, crates/cli). Create commits only when the user explicitly requests one.
 
 ## CI
 
