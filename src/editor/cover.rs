@@ -142,6 +142,7 @@ impl Editor {
 
     /// 添加图标: a random emoji at once, then its picker opens on it.
     fn add_doc_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        emoji::detect(window);
         self.set_doc_icon(Some(emoji::random_pick().char.to_string()), cx);
         self.cover_ui.task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(200)).await;

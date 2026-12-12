@@ -79,7 +79,7 @@ fn sections(query: &str) -> Vec<Section> {
     if query.is_empty() {
         let mut g = vec![(crate::settings::text("最近"), emoji::frequent(), TITLE_H)];
         for (i, t) in emoji::CATEGORIES.iter().enumerate() {
-            g.push((*t, emoji::category(i).iter().collect(), TITLE_H));
+            g.push((*t, emoji::category(i).collect(), TITLE_H));
         }
         layout(g)
     } else {
@@ -109,6 +109,7 @@ impl Editor {
         if matches!(self.menu, Some(Menu::Emoji { target: t, .. }) if t == target) {
             return self.close_menu_focus(window, cx);
         }
+        emoji::detect(window);
         // A 13pt search field (it is made at 16pt).
         self.emoji_field.update(cx, |f, cx| {
             f.size = 13.;
