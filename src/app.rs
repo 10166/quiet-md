@@ -808,7 +808,7 @@ impl Workspace {
             // go through `save_before` and ask when the save fails.
             cx.on_app_quit(|this, cx| {
                 crate::quick_note::persist(cx);
-                this.remember_scrolls(cx); this.flush_view_state();
+                this.remember_scrolls(cx); this.flush_view_state(); this.save_tabs();
                 // A rename or move still on its way is made before the app goes.
                 if !this.store.file_task_busy() { this.settle_tree_writes(cx); }
                 if !this.store.file_task_busy() && !this.flush(cx) && let Some(ed) = &this.editor
@@ -1474,17 +1474,17 @@ impl Workspace {
     /// ⌘W: the window goes once its note is saved (an empty 快速笔记 to the 回收站 first).
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::quick_note::persist(cx);
-        self.save_tabs();
         if self.save_before(cx, |w, window, cx| { w.drop_blank_quick_note(cx); w.forget_on_close(window, cx); window.remove_window() }) { self.drop_blank_quick_note(cx); self.forget_on_close(window, cx); window.remove_window(); }
     }
 
-    /// The window is going, saved: the text of its page as last read or written (kept to tell
-    /// this app's writes from another program's) goes too, unless another window shows the
-    /// page, as when a page is left. A window closed on a 100 MB file kept its 100 MB.
+    /// The window is going, saved: its tabs are written down before the layout is cleared, and the
+    /// text of its page as last read or written (kept to tell this app's writes from another
+    /// program's) goes too, unless another window shows the page, as when a page is left. A window
+    /// closed on a 100 MB file kept its 100 MB.
     fn forget_on_close(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.save_tabs();
         // the tabs behind go first, so they don't count as other views of their pages (tabs.rs)
-        let parked = self.tabs.parked_pages();
-        self.tabs = Default::default();
+        let parked = self.tabs.close();
         if !self.unsaved && let Some(id) = self.current.clone() && self.document_peers(&id, window, cx).is_empty() { self.store.forget_loaded(&id); }
         for id in parked { if self.document_peers(&id, window, cx).is_empty() { self.store.forget_loaded(&id); } }
     }
