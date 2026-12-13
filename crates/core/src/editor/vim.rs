@@ -274,6 +274,37 @@ impl VimState {
         Some(ra..rb)
     }
 
+    /// What ⌘B and the other format keys work on outside Insert: the Visual selection with the character under the
+    /// caret (whole lines in `V`), else the word the caret is on. None in Insert, and on a blank.
+    pub fn format_range(&self, core: &Core) -> Option<Selection> {
+        let (a, b) = match self.mode {
+            VimMode::Insert => return None,
+            VimMode::Normal => resolve_text_object(core, 'w', true).filter(|(a, b)| core.text_of(a.block).is_some_and(|t| !t.text[a.offset..b.offset].trim().is_empty()))?,
+            VimMode::VisualChar | VimMode::VisualLine => {
+                let (a, b) = order_pair(core, core.sel.anchor, core.sel.head);
+                if self.mode == VimMode::VisualLine { (line_start_pos(core, a), line_end_pos(core, b)) } else { (a, inclusive_visual_end(core, a, b)) }
+            }
+        };
+        (a != b).then_some(Selection { anchor: a, head: b })
+    }
+
+    /// `f` with the selection on [`format_range`](Self::format_range), which goes back to what it was after: Visual stays
+    /// up, so ⌘B then ⌘I make it both. In Insert `f` as it is; with nothing to format, nothing.
+    pub fn format(&mut self, core: &mut Core, f: impl FnOnce(&mut Core)) {
+        if self.mode == VimMode::Insert { return f(core) }
+        self.clear_pending();
+        let Some(range) = self.format_range(core) else { return };
+        let was = std::mem::replace(&mut core.sel, range);
+        f(core);
+        core.sel = was;
+    }
+
+    /// After an undo or redo by ⌘Z / ⌘⇧Z: Normal has no selection, so the caret is where the change starts, as after `u`.
+    pub fn after_undo(&self, core: &mut Core) {
+        if self.mode == VimMode::Normal && !core.sel.is_collapsed() && core.block_sel.is_none() && core.cell_sel.is_none() { core.sel = Selection::caret(core.ordered().0); }
+        if self.mode == VimMode::Normal { self.clamp_normal_caret(core); }
+    }
+
     pub fn clear_pending(&mut self) {
         self.count = None;
         self.op_count = None;

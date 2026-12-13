@@ -75,8 +75,8 @@ fn yield_to_custom(base: &[KeyBinding], mut custom: BTreeMap<String, String>) ->
 
 #[cfg(any(test, not(target_os = "macos")))]
 fn pc_binding(binding: KeyBinding) -> Option<KeyBinding> {
-    // Vim's Ctrl keys (and its Ctrl+[ Esc) are Vim's on every platform.
-    if binding.predicate().is_some_and(|p| p.to_string().contains("EditorVim")) && !binding.keystrokes().iter().any(|k| k.modifiers().platform) { return Some(binding) }
+    // Vim's Ctrl keys (and its Ctrl+[ Esc) are Vim's on every platform; 我的配色's are the editor's, moved below.
+    if !binding.action().name().contains("::ApplyColorPreset") && binding.predicate().is_some_and(|p| p.to_string().contains("EditorVim")) && !binding.keystrokes().iter().any(|k| k.modifiers().platform) { return Some(binding) }
     let keys = binding.keystrokes().iter().map(|k| unparse(k).replace("win-", "cmd-").replace("super-", "cmd-")).collect::<Vec<_>>().join(" ");
     // Cocoa's control-key navigation conflicts with PC editing shortcuts.
     if matches!(keys.as_str(), "ctrl-a" | "ctrl-b" | "ctrl-d" | "ctrl-e" | "ctrl-f" | "ctrl-h" | "ctrl-n" | "ctrl-p" | "ctrl-backspace") { return None; }
@@ -241,6 +241,13 @@ mod tests {
         assert_eq!(keys(KeyBinding::new("ctrl-o", VimCtrlO, v)), ["ctrl-o"]);
         assert_eq!(keys(KeyBinding::new("ctrl-[", Escape, v)), ["ctrl-["]);
         assert_eq!(keys(KeyBinding::new("cmd-z", Undo, v)), ["ctrl-z"]);
+        // its formats are the editor's keys there (#719)
+        use crate::editor::keymap::{ApplyColorPreset1, Bold, InlineCode};
+        for v in [v, Some("Editor")] {
+            assert_eq!(keys(KeyBinding::new("cmd-b", Bold, v)), ["ctrl-b"]);
+            assert_eq!(keys(KeyBinding::new("cmd-ctrl-c", InlineCode, v)), ["ctrl-shift-c"]);
+            assert_eq!(keys(KeyBinding::new("ctrl-alt-1", ApplyColorPreset1, v)), ["alt-shift-1"]);
+        }
         // The Editor's own Ctrl+D (Cocoa's delete) still goes off the Mac.
         assert!(pc_binding(KeyBinding::new("ctrl-d", crate::editor::keymap::Delete, Some("Editor"))).is_none());
     }

@@ -1026,3 +1026,67 @@ fn a_click_in_insert_begins_a_new_step() {
     keys(&mut c, &mut v, "j.");
     let _ = &c;
 }
+
+/// #719: ⌘B and the other format keys outside Insert.
+#[test]
+fn formats_take_the_selection_or_the_word() {
+    let bold = |c: &mut Core, v: &mut VimState| v.format(c, |c| c.toggle_mark(|m| m.bold, |m, on| m.bold = on));
+    let body = |c: &Core| { let s = crate::docxml::serialize(&c.doc); s.split_once("</title>\n").unwrap().1.trim_end().to_string() };
+    // Normal: the word under the caret, wherever in it; again takes it off; the caret stays
+    let (mut c, mut v) = paras(&["one tw|o three"]);
+    let at = c.sel;
+    bold(&mut c, &mut v);
+    assert_eq!((body(&c).as_str(), c.sel), ("<p>one <b>two</b> three</p>", at));
+    bold(&mut c, &mut v);
+    assert_eq!((body(&c).as_str(), c.sel), ("<p>one two three</p>", at));
+    // one step to undo, the caret at the word and no selection left, by `u` or ⌘Z
+    bold(&mut c, &mut v);
+    c.undo();
+    v.after_undo(&mut c);
+    assert_eq!(body(&c), "<p>one two three</p>");
+    assert_eq!(c.sel, Selection::caret(Pos::new(at.head.block, 4)));
+    // on a blank, or an empty line: nothing, and nothing to undo
+    for line in ["one| two", "|"] {
+        let (mut c, mut v) = paras(&[line]);
+        let was = body(&c);
+        bold(&mut c, &mut v);
+        assert_eq!(body(&c), was);
+        assert!(c.pending_marks.is_none() && !c.undo());
+    }
+    // Visual: the character under the caret too, either way round, and it stays up for the next format
+    let (mut c, mut v) = paras(&["one |two three"]);
+    keys(&mut c, &mut v, "ve");
+    let sel = c.sel;
+    bold(&mut c, &mut v);
+    v.format(&mut c, |c| c.toggle_mark(|m| m.italic, |m, on| m.italic = on));
+    assert_eq!((body(&c).as_str(), v.mode, c.sel), ("<p>one <b><em>two</em></b> three</p>", VimMode::VisualChar, sel));
+    let (mut c, mut v) = paras(&["one tw|o three"]);
+    keys(&mut c, &mut v, "vhh");
+    bold(&mut c, &mut v);
+    assert_eq!(body(&c), "<p>one <b>two</b> three</p>");
+    // across paragraphs; whole lines in V, the caret's column kept
+    let (mut c, mut v) = paras(&["one |two", "three"]);
+    keys(&mut c, &mut v, "vj0");
+    bold(&mut c, &mut v);
+    assert_eq!(body(&c), "<p>one <b>two</b></p>\n<p><b>t</b>hree</p>");
+    let (mut c, mut v) = paras(&["one |two", "three"]);
+    keys(&mut c, &mut v, "V");
+    bold(&mut c, &mut v);
+    assert_eq!((body(&c).as_str(), c.sel.head.offset), ("<p><b>one two</b></p>\n<p>three</p>", 4));
+    // a command half typed is dropped, not finished by the next key
+    let (mut c, mut v) = paras(&["one tw|o three"]);
+    keys(&mut c, &mut v, "d");
+    bold(&mut c, &mut v);
+    keys(&mut c, &mut v, "w");
+    assert_eq!(body(&c), "<p>one <b>two</b> three</p>");
+    // Insert: as without Vim, what is typed next
+    let (mut c, mut v) = paras(&["one tw|o"]);
+    keys(&mut c, &mut v, "i");
+    bold(&mut c, &mut v);
+    assert!(c.pending_marks.as_ref().is_some_and(|m| m.bold) && body(&c) == "<p>one two</p>");
+    // code has no marks
+    let (mut c, mut v) = doc("<pre lang=\"rust\"><code>let |x</code></pre>");
+    let was = body(&c);
+    bold(&mut c, &mut v);
+    assert_eq!(body(&c), was);
+}

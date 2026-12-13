@@ -1623,6 +1623,7 @@ impl Editor {
         };
         match self.whole_blocks() {
             Some(ids) => self.core.apply_marks_to_blocks(&ids, f),
+            None if self.vim_enabled() => self.vim.format(&mut self.core, |core| core.apply_marks(f)),
             None => self.core.apply_marks(f),
         }
         self.changed(window, cx);
@@ -1702,6 +1703,8 @@ impl Editor {
             } else {
                 self.core.apply_marks_to_blocks(&ids, move |m| set(m, true));
             }
+        } else if self.vim_enabled() {
+            self.vim.format(&mut self.core, |core| core.toggle_mark(get, set));
         } else {
             self.core.toggle_mark(get, set);
         }
@@ -2746,6 +2749,7 @@ impl Editor {
         self.slash = None;
         self.marked = None;
         self.core.undo();
+        if self.vim_enabled() { self.vim.after_undo(&mut self.core); }
         self.changed(window, cx);
     }
 
@@ -2757,6 +2761,7 @@ impl Editor {
         self.slash = None;
         self.marked = None;
         self.core.redo();
+        if self.vim_enabled() { self.vim.after_undo(&mut self.core); }
         self.changed(window, cx);
     }
 
@@ -2982,7 +2987,10 @@ impl Editor {
             .on_action(guard(cx, |e, _: &k::VimCtrlD, w, cx| e.vim_ctrl('d', w, cx)))
             .on_action(guard(cx, |e, _: &k::VimCtrlU, w, cx| e.vim_ctrl('u', w, cx)))
             .on_action(guard(cx, |e, _: &k::VimCtrlO, w, cx| e.vim_ctrl('o', w, cx)))
-            .on_action(guard(cx, |e, _: &k::VimCtrlI, w, cx| e.vim_ctrl('i', w, cx)))
+            .on_action(guard(cx, |e, _: &k::VimCtrlI, w, cx| {
+                // off the Mac 斜体 is Ctrl+I too: in Visual, where there is nowhere to jump, it is that
+                if !cfg!(target_os = "macos") && e.vim_in_visual() { e.on_italic(&k::Italic, w, cx) } else { e.vim_ctrl('i', w, cx) }
+            }))
             .on_action(guard(cx, Self::on_backspace))
             .on_action(guard(cx, Self::on_delete))
             .on_action(guard(cx, Self::on_delete_word_back))
