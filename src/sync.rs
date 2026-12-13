@@ -26,6 +26,7 @@ pub fn hint_delete_trash(id: &str) -> Hint { Hint::DeleteTrash(id.to_string()) }
 pub fn hint_scan() -> Hint { Hint::Scan }
 
 pub fn notify_hints(hints: Vec<Hint>) { imp::notify_hints(hints); }
+pub fn syncs_history() -> bool { imp::syncs_history() }
 pub fn notify_user_activity() { imp::notify_user_activity(); }
 pub fn notify_config(key: &str) { imp::notify_hints(vec![Hint::Config(key.to_string())]); }
 pub fn notify_scan() { imp::notify_hints(vec![Hint::Scan]); }
@@ -54,9 +55,50 @@ pub fn notify_purged_trash(ids: &[String]) {
     imp::notify_hints(hints);
 }
 
-pub fn init(cx: &mut App) { imp::init(cx); }
-pub fn roots_changed(cx: &mut App) { imp::roots_changed(cx); }
-pub fn flush_before_quit(cx: &mut App) { imp::flush_before_quit(cx); }
+// Pick one runtime before either starts. Changing it takes effect on restart, after
+// the current runtime has flushed its writes and released the library.
+struct Backend { vault: bool, next: bool }
+impl Global for Backend {}
+
+fn backend_path() -> std::path::PathBuf { crate::store::Store::settings_dir().join("sync-backend") }
+
+fn choose(saved: Option<&str>, configured: bool) -> bool {
+    match saved { Some("vault") => true, Some("quiet") => false, _ => configured }
+}
+
+pub fn vault_active(cx: &App) -> bool { cx.try_global::<Backend>().is_some_and(|b| b.vault) }
+pub fn next_vault(cx: &App) -> bool { cx.try_global::<Backend>().is_some_and(|b| b.next) }
+
+pub fn select_vault(vault: bool, cx: &mut App) -> anyhow::Result<()> {
+    let file = backend_path();
+    let tmp = file.with_extension(uuid::Uuid::new_v4().simple().to_string());
+    fdl_core::vfs::write(&tmp, if vault { "vault" } else { "quiet" })?;
+    fdl_core::vfs::rename(tmp, file)?;
+    cx.global_mut::<Backend>().next = vault;
+    cx.refresh_windows();
+    Ok(())
+}
+
+pub fn init(cx: &mut App) {
+    let vault = !cfg!(any(mobile, target_family = "wasm")) && {
+        let saved = fdl_core::vfs::read_to_string(backend_path()).ok();
+        let configured = cx.global::<crate::shared_store::SharedStore>().sync_local_dir()
+            .is_some_and(|d| d.join("credentials.json").exists());
+        choose(saved.as_deref(), configured)
+    };
+    cx.set_global(Backend { vault, next: vault });
+    if vault { imp::init(cx); }
+}
+
+#[::core::prelude::v1::test]
+fn vault_credentials_select_the_existing_service_unless_overridden() {
+    assert!(choose(None, true));
+    assert!(!choose(None, false));
+    assert!(!choose(Some("quiet"), true));
+    assert!(choose(Some("vault"), false));
+}
+pub fn roots_changed(cx: &mut App) { if vault_active(cx) { imp::roots_changed(cx); } }
+pub fn flush_before_quit(cx: &mut App) { if vault_active(cx) { imp::flush_before_quit(cx); } }
 pub fn set_active_doc(doc_id: Option<String>, cx: &App) { imp::set_active_doc(doc_id, cx); }
 pub fn status_pill(cx: &mut Context<Workspace>) -> Option<AnyElement> { imp::status_pill(cx) }
 pub fn other_device_viewing(doc_id: &str, cx: &App) -> Vec<String> { imp::other_device_viewing(doc_id, cx) }
@@ -65,15 +107,16 @@ pub struct PendingRemoteBoard(imp::PendingRemoteBoardInner);
 pub fn apply_pending_remote_doc(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { imp::apply_pending_remote_doc(ws, window, cx); }
 pub fn apply_pending_remote_board(ws: &mut Workspace, cx: &mut Context<Workspace>) -> bool { imp::apply_pending_remote_board(ws, cx) }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(mobile, target_family = "wasm")))]
 pub use imp::{ensure_handle, handle, online_devices, status};
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(mobile, target_family = "wasm"))]
 mod imp {
     use super::*;
     pub struct PendingRemoteDocInner;
     pub struct PendingRemoteBoardInner;
     pub fn notify_hints(_: Vec<Hint>) {}
+    pub fn syncs_history() -> bool { false }
     pub fn notify_user_activity() {}
     pub fn init(_: &mut App) {}
     pub fn roots_changed(_: &mut App) {}
@@ -85,7 +128,7 @@ mod imp {
     pub fn apply_pending_remote_board(_: &mut Workspace, _: &mut Context<Workspace>) -> bool { false }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(mobile, target_family = "wasm")))]
 mod imp {
     use super::*;
     use crate::app::View;
@@ -150,12 +193,12 @@ mod imp {
     }
 
     impl LocalLibraryAdapter for GpuiLibraryAdapter {
-        fn read_inventory(&self) -> BoxFuture<'_, Result<SyncInventory>> {
+        fn read_inventory(&self, history: bool) -> BoxFuture<'_, Result<SyncInventory>> {
             let (tx, rx) = oneshot::channel();
             let _ = self.tx.send(AdapterReq::GetStoreSnapshot(tx));
             Box::pin(async move {
                 let mut store = rx.await.map_err(|_| anyhow::anyhow!("sync adapter closed"))?;
-                tokio::task::spawn_blocking(move || store.sync_inventory())
+                tokio::task::spawn_blocking(move || store.sync_inventory(history))
                     .await
                     .map_err(|e| anyhow::anyhow!("inventory task failed: {e}"))?
             })
@@ -244,6 +287,10 @@ mod imp {
         }
     }
 
+    pub fn syncs_history() -> bool {
+        ACTIVE_HANDLE.lock().unwrap().as_ref().is_some_and(|h| h.scope().history)
+    }
+
     pub fn notify_hints(hints: Vec<Hint>) {
         if hints.is_empty() { return; }
         if let Some(h) = ACTIVE_HANDLE.lock().unwrap().as_ref() {
@@ -273,6 +320,7 @@ mod imp {
     }
 
     pub fn ensure_handle(cx: &mut App) -> Option<SyncHandle> {
+        if !super::vault_active(cx) { return None }
         if !cx.has_global::<SyncManager>() {
             init(cx);
         }
@@ -620,10 +668,19 @@ mod imp {
                     base_bytes,
                     device_name,
                 } => {
+                    // Capture peers before a rename changes which nested paths alias this file.
+                    let windows: Vec<_> = cx.windows().into_iter().filter_map(|w| w.downcast::<Workspace>()?.entity(cx).ok()).collect();
+                    if windows.iter().any(|w| w.read(cx).parked_busy(&id, cx)) {
+                        report.skipped_raced_ids.push((EntityKind::Document, id));
+                        continue;
+                    }
+                    let parked: Vec<_> = windows.iter().flat_map(|w| w.read(cx).parked_editors(&id)).collect();
+                    let before = (report.updated_docs.len(), report.renamed_docs.len(), report.meta_docs.len());
+                    let parked_meta = store_meta_from_sync(&meta);
                     apply_remote_document_op(
                         store,
                         &mut report,
-                        id,
+                        id.clone(),
                         file_name,
                         parent_id,
                         ext,
@@ -636,6 +693,16 @@ mod imp {
                         device_name,
                         cx,
                     )?;
+                    if !parked.is_empty() && before != (report.updated_docs.len(), report.renamed_docs.len(), report.meta_docs.len()) {
+                        let doc = store.load(&id)?;
+                        let markdown = store.is_markdown(&id);
+                        for ed in parked {
+                            ed.update(cx, |e, cx| {
+                                e.receive_remote(doc.clone(), markdown, cx);
+                                e.apply_synced_meta(&parked_meta, false, cx);
+                            });
+                        }
+                    }
                 }
                 other => {
                     let sub = store.sync_with(|s| apply_remote_sync(s, &[other])).ok_or_else(crate::shared_store::no_folder)??;
@@ -670,16 +737,12 @@ mod imp {
                 {
                     let entries_c = entries.clone();
                     let trash_c = trash.clone();
-                    let updated_c = report.updated_docs.clone();
-                    let _ = h.update(cx, |ws, window, cx| {
+                    let _ = h.update(cx, |ws, _, cx| {
                         if let Some(ent) = entries_c { ws.entries.set(ent); }
                         if let Some(tr) = trash_c { ws.trash = tr; }
                         if report.tree_changed {
                             ws.sort();
                             ws.sync_sub_pages(cx);
-                        }
-                        if ws.current.as_ref().is_some_and(|c| updated_c.contains(c)) {
-                            ws.sync_document(window, cx);
                         }
                         cx.notify();
                     });
@@ -735,13 +798,19 @@ mod imp {
                 report.skipped_raced_ids.push((EntityKind::Document, id));
                 return Ok(());
             }
-            let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, false, preserve_in_local_trash)?;
+            let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, false, preserve_in_local_trash, meta.comments.as_deref())?;
             report.tree_changed |= res.changed || res.renamed || res.meta_changed;
             if res.changed { report.updated_docs.push(id.clone()); }
             if res.renamed { report.renamed_docs.push(id.clone()); }
             if res.meta_changed { report.meta_docs.push(id.clone()); }
             if (res.changed || res.renamed) && let Some(path) = store.file_path(&id) { crate::table::synced_file(old_path.as_deref(), &path, cx); }
             if res.renamed || res.meta_changed { hot_reload_metadata_or_title(&ws_handles, &panels, &store_meta, res.file_title, cx); }
+            return Ok(());
+        }
+
+        // Live Markdown bytes cannot carry unsaved comments. Retry after the sidecar is saved.
+        if (ext == "md" || store.is_markdown(&id)) && ws_handles.iter().any(|h| h.entity(cx).is_ok_and(|e| e.read(cx).unsaved)) {
+            report.skipped_raced_ids.push((EntityKind::Document, id));
             return Ok(());
         }
 
@@ -773,7 +842,7 @@ mod imp {
                 return Ok(());
             }
 
-            let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, true, preserve_in_local_trash)?;
+            let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, true, preserve_in_local_trash, meta.comments.as_deref())?;
             report.tree_changed = true;
             for panel in panels { panel.update(cx, crate::table::close_panel); }
             if res.was_deleted {
@@ -824,7 +893,7 @@ mod imp {
                 .collect();
             if !ime_windows.is_empty() {
                 anyhow::ensure!(panels.is_empty() && ws_handles.len() == 1, "shared document is being composed; retry after composition");
-                store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, false, preserve_in_local_trash)?;
+                store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, false, preserve_in_local_trash, meta.comments.as_deref())?;
                 report.tree_changed = true;
                 for h in ime_windows {
                     let id_c = id.clone();
@@ -870,7 +939,7 @@ mod imp {
                                     .editor
                                     .as_ref()
                                     .and_then(|e| e.read(cx).board_view_ref())
-                                    .is_some_and(|(_, bv)| bv.read(cx).is_busy())
+                                    .is_some_and(|(_, bv)| bv.read(cx).busy())
                         })
                         .unwrap_or(false)
                 })
@@ -891,7 +960,7 @@ mod imp {
                     .and_then(|s| Board::from_file(s).ok())
                     .map(Arc::new)
                     .or(disk_base);
-                store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, false, preserve_in_local_trash)?;
+                store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, false, preserve_in_local_trash, meta.comments.as_deref())?;
                 report.tree_changed = true;
                 let remote_arc = Arc::new(remote_board);
                 for h in busy_board_windows {
@@ -949,7 +1018,7 @@ mod imp {
             let merged = try_live_three_way_merge(&ext, stem, base_bytes.as_deref(), &local_bytes, &bytes);
             match merged {
                 Some(merged_bytes) => {
-                    let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &merged_bytes, false, preserve_in_local_trash)?;
+                    let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &merged_bytes, false, preserve_in_local_trash, meta.comments.as_deref())?;
                     report.tree_changed = true;
                     report.updated_docs.push(id.clone());
                     if merged_bytes != bytes {
@@ -958,7 +1027,7 @@ mod imp {
                     hot_reload_open_workspaces(store, &id, &ext, &merged_bytes, &store_meta, res.file_title.as_deref(), true, None, &ws_handles, &panels, cx);
                 }
                 None => {
-                    let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &local_bytes, false, preserve_in_local_trash)?;
+                    let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &local_bytes, false, preserve_in_local_trash, meta.comments.as_deref())?;
                     let conflict_id = store.create_conflict_copy(&id, &ext, &bytes, &device_name)?;
                     let title = stem.to_string();
                     report.tree_changed = true;
@@ -982,7 +1051,7 @@ mod imp {
             return Ok(());
         }
 
-        let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, false, preserve_in_local_trash)?;
+        let res = store.apply_remote_document_with(&id, &file_name, parent_id.as_deref(), &ext, &store_meta, &bytes, false, preserve_in_local_trash, meta.comments.as_deref())?;
         report.tree_changed = true;
         if res.changed {
             report.updated_docs.push(id.clone());
@@ -1061,7 +1130,7 @@ mod imp {
             if h.is_active(cx).is_none() { continue; }
             let meta_c = store_meta.clone();
             let title_c = file_title.clone();
-            let _ = h.update(cx, |ws, window, cx| {
+            let _ = h.update(cx, |ws, _, cx| {
                 let in_preview = ws.preview.is_some();
                 if let Some(t) = title_c.as_deref() {
                     if let Some(p) = &mut ws.preview {
@@ -1075,9 +1144,6 @@ mod imp {
                 }
                 if let Some(ed) = ws.editor.clone() {
                     ed.update(cx, |e, cx| e.apply_synced_meta(&meta_c, in_preview, cx));
-                }
-                if !in_preview {
-                    ws.sync_document(window, cx);
                 }
                 cx.notify();
             });
@@ -1131,7 +1197,7 @@ mod imp {
                         if let Some((_, bv)) = ed.read(cx).board_view_ref() {
                             ws.pending_remote_board = None;
                             let board_c = board.clone();
-                            bv.update(cx, |b, cx| b.apply_remote_board(board_c, cx));
+                            bv.update(cx, |b, cx| b.reload(&board_c, cx));
                         }
                         ed.update(cx, |e, cx| {
                             e.sync_open_board_to_core(board);
@@ -1150,7 +1216,7 @@ mod imp {
                 } else {
                     continue;
                 };
-                let _ = h.update(cx, |ws, window, cx| {
+                let _ = h.update(cx, |ws, _, cx| {
                     if clear_unsaved {
                         ws.clear_unsaved_state();
                     }
@@ -1173,7 +1239,6 @@ mod imp {
                             }
                             e.apply_synced_meta(&meta_c, false, cx);
                         });
-                        ws.sync_document(window, cx);
                     }
                     cx.notify();
                 });
@@ -1192,7 +1257,7 @@ mod imp {
         let stem = p.file_name.strip_suffix(&format!(".{}", p.ext)).unwrap_or(&p.file_name);
         match try_live_three_way_merge(&p.ext, stem, p.base_bytes.as_deref(), &local_bytes, &p.bytes) {
             Some(merged_bytes) => {
-                if ws.store.apply_remote_document_with(&p.id, &p.file_name, p.parent_id.as_deref(), &p.ext, &store_meta, &merged_bytes, false, true).is_err() {
+                if ws.store.apply_remote_document_with(&p.id, &p.file_name, p.parent_id.as_deref(), &p.ext, &store_meta, &merged_bytes, false, true, p.meta.comments.as_deref()).is_err() {
                     ws.pending_remote_doc = Some(PendingRemoteDoc(p));
                     return;
                 }
@@ -1214,7 +1279,7 @@ mod imp {
                 }
             }
             None => {
-                if ws.store.apply_remote_document_with(&p.id, &p.file_name, p.parent_id.as_deref(), &p.ext, &store_meta, &local_bytes, false, true).is_err() {
+                if ws.store.apply_remote_document_with(&p.id, &p.file_name, p.parent_id.as_deref(), &p.ext, &store_meta, &local_bytes, false, true, p.meta.comments.as_deref()).is_err() {
                     ws.pending_remote_doc = Some(PendingRemoteDoc(p));
                     return;
                 }
@@ -1245,7 +1310,7 @@ mod imp {
         }
         let Some(ed) = ws.editor.clone() else { return false };
         let Some((_, bv)) = ed.read(cx).board_view_ref() else { return false };
-        if bv.read(cx).is_busy() {
+        if bv.read(cx).busy() {
             ws.pending_remote_board = Some(PendingRemoteBoard(p));
             return true;
         }
@@ -1254,12 +1319,12 @@ mod imp {
 
         if *local_board == *p.remote {
             let remote_bytes = p.remote.file_json().into_bytes();
-            if ws.store.apply_remote_document_with(&p.doc_id, &p.file_name, p.parent_id.as_deref(), "excalidraw", &store_meta, &remote_bytes, false, true).is_err() {
+            if ws.store.apply_remote_document_with(&p.doc_id, &p.file_name, p.parent_id.as_deref(), "excalidraw", &store_meta, &remote_bytes, false, true, p.meta.comments.as_deref()).is_err() {
                 ws.pending_remote_board = Some(PendingRemoteBoard(p));
                 return true;
             }
             let r_c = p.remote.clone();
-            bv.update(cx, |b, cx| b.apply_remote_board(r_c, cx));
+            bv.update(cx, |b, cx| b.reload(&r_c, cx));
             ed.update(cx, |e, cx| {
                 e.sync_open_board_to_core(p.remote);
                 e.apply_synced_meta(&store_meta, ws.preview.is_some(), cx);
@@ -1276,13 +1341,13 @@ mod imp {
             if !res.has_conflicts() {
                 let merged = Arc::new(res.value);
                 let merged_bytes = merged.file_json().into_bytes();
-                if ws.store.apply_remote_document_with(&p.doc_id, &p.file_name, p.parent_id.as_deref(), "excalidraw", &store_meta, &merged_bytes, false, true).is_err() {
+                if ws.store.apply_remote_document_with(&p.doc_id, &p.file_name, p.parent_id.as_deref(), "excalidraw", &store_meta, &merged_bytes, false, true, p.meta.comments.as_deref()).is_err() {
                     ws.pending_remote_board = Some(PendingRemoteBoard(p));
                     return true;
                 }
                 let m_bv = merged.clone();
                 let m_ed = merged.clone();
-                bv.update(cx, |b, cx| b.apply_remote_board(m_bv, cx));
+                bv.update(cx, |b, cx| b.reload(&m_bv, cx));
                 ed.update(cx, |e, cx| {
                     e.sync_open_board_to_core(m_ed);
                     e.apply_synced_meta(&store_meta, ws.preview.is_some(), cx);
@@ -1300,7 +1365,7 @@ mod imp {
 
         let local_bytes = local_board.file_json().into_bytes();
         let remote_bytes = p.remote.file_json().into_bytes();
-        if ws.store.apply_remote_document_with(&p.doc_id, &p.file_name, p.parent_id.as_deref(), "excalidraw", &store_meta, &local_bytes, false, true).is_err() {
+        if ws.store.apply_remote_document_with(&p.doc_id, &p.file_name, p.parent_id.as_deref(), "excalidraw", &store_meta, &local_bytes, false, true, p.meta.comments.as_deref()).is_err() {
             ws.pending_remote_board = Some(PendingRemoteBoard(p));
             return true;
         }
@@ -1309,7 +1374,7 @@ mod imp {
             return true;
         };
         let l_c = local_board.clone();
-        bv.update(cx, |b, cx| b.apply_remote_board(l_c, cx));
+        bv.update(cx, |b, cx| b.reload(&l_c, cx));
         ed.update(cx, |e, cx| {
             e.sync_open_board_to_core(local_board);
             e.apply_synced_meta(&store_meta, ws.preview.is_some(), cx);

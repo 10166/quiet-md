@@ -42,8 +42,10 @@ done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/app-icon.icns"
 rm -rf "$icon_tmp"
 cp target/release/quiet_md "$bin.bin"
-# Finder launches must use the same library as this script.
-if [ -n "$as_installed" ]; then printf '#!/bin/zsh\nunset QUIET_MD_HOME\nexec "${0:A:h}/quiet_md.bin" "$@"\n' > "$bin"
+# Finder launches must use the same library as this script. On the installed app's library the
+# cloud state is a preview's own (QUIET_CLOUD_HOME: a file, never the keychain): the installed
+# app's keychain items, made by its signature, each asked for the login password again.
+if [ -n "$as_installed" ]; then printf '#!/bin/zsh\nunset QUIET_MD_HOME\nexport QUIET_CLOUD_HOME="${QUIET_CLOUD_HOME:-$HOME/Library/Application Support/quiet-md-preview/cloud}"\nexec "${0:A:h}/quiet_md.bin" "$@"\n' > "$bin"
 else printf '#!/bin/zsh\nexport QUIET_MD_HOME=%q\nexec "${0:A:h}/quiet_md.bin" "$@"\n' "$preview_library" > "$bin"; fi
 chmod +x "$bin"
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -76,7 +78,15 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 # No CFBundleURLTypes: quietmd:// links (`quiet open`) go to the installed Quiet.md only, never to
 # this preview. To try them against a build, see docs/design/CLI.md (测试 URL scheme).
-codesign --force --sign - "$app" >/dev/null 2>&1 || true
+# Signed with one fixed certificate (the first Apple Development identity, or PREVIEW_SIGN_IDENTITY) and
+# one identifier, the binary that runs as well as the bundle: the keychain grants access by that
+# signature, so one 始终允许 holds for every later build in every checkout. Ad hoc (a fresh hash each
+# build) asked for the login keychain's password on every rebuild. No such identity: ad hoc as before.
+sign_id="${PREVIEW_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development[^"]*\)".*/\1/p' | head -1)}"
+if [ -n "$sign_id" ]; then
+  codesign --force --sign "$sign_id" --identifier local.quietmd.preview "$bin.bin" >/dev/null 2>&1 || sign_id=
+fi
+codesign --force --sign "${sign_id:--}" "$app" >/dev/null 2>&1 || true
 # The Dock and Finder cache a bundle's icon by path: tell them it changed.
 touch "$app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" 2>/dev/null || true

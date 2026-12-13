@@ -11,6 +11,7 @@ total footprint and the big categories, in MB:
   gpu     IOAccelerator + owned unmapped (graphics): textures, buffers
   surface IOSurface: the window's drawables
   cg      CG image
+  cpu_s   the process's CPU time so far (ps), for CPU between two shots
 Appends the rows as JSON lines to <work_dir>/mem.jsonl.
 """
 import json, os, re, subprocess, sys, time
@@ -40,7 +41,9 @@ def measure(p):
         cats[name] = cats.get(name, 0) + mb(m.group(1), m.group(2))
     # Category names vary by macOS version (MALLOC_LARGE / Malloc Large).
     g = lambda *ks: round(sum(cats.get(k, 0) for k in ks), 1)
-    return {'total': round(mb(*total.groups()), 1) if total else None,
+    cpu = subprocess.run(['ps', '-o', 'time=', '-p', p], capture_output=True, text=True).stdout.strip()
+    secs = sum(float(x) * 60 ** i for i, x in enumerate(reversed(cpu.split(':')))) if cpu else None
+    return {'cpu_s': secs, 'total': round(mb(*total.groups()), 1) if total else None,
             'pixels': g('malloc large', 'untagged (vm allocate)', 'untagged'),
             'small': g('malloc small', 'malloc tiny'), 'gpu': g('ioaccelerator (graphics)', 'ioaccelerator', 'owned physical footprint (unmapped) (graphics)'),
             'surface': g('iosurface'), 'cg': g('cg image')}

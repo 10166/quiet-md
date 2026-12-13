@@ -40,7 +40,8 @@ pub enum BaseOp {
 }
 
 /// What changed since the file was last written.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Dirty {
     /// Tables whose columns, order or name changed (or that are new): rewritten whole.
     pub schema: HashSet<TableId>,
@@ -285,6 +286,7 @@ pub fn rename_fields(o: &mut ViewOpts, to: &HashMap<FieldId, FieldId>) {
     let m = |f: &mut FieldId| if let Some(n) = to.get(f) { *f = *n; };
     o.order.iter_mut().for_each(m);
     o.hidden = o.hidden.drain().map(|mut f| { m(&mut f); f }).collect();
+    o.nowrap = o.nowrap.drain().map(|mut f| { m(&mut f); f }).collect();
     o.widths = std::mem::take(&mut o.widths).into_iter().map(|(mut f, w)| { m(&mut f); (f, w) }).collect();
     o.stats = std::mem::take(&mut o.stats).into_iter().map(|(mut f, s)| { m(&mut f); (f, s) }).collect();
     o.filter.conds.iter_mut().for_each(|c| m(&mut c.field));
@@ -297,6 +299,7 @@ pub fn rename_fields(o: &mut ViewOpts, to: &HashMap<FieldId, FieldId>) {
 fn forget_field(o: &mut ViewOpts, id: FieldId) {
     o.order.retain(|f| *f != id);
     o.hidden.remove(&id);
+    o.nowrap.remove(&id);
     o.widths.remove(&id);
     o.filter.conds.retain(|c| c.field != id);
     o.sorts.retain(|s| s.field != id);

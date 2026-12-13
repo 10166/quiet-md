@@ -7,8 +7,11 @@ and screenshot stays in a temporary directory; each run quits the app.
 Cases: steps (⌘= twice is 外观 › 正文字号's 大, ⌘− back, ⌘0 the theme's size,
 written to the preferences), hold (the caret's line keeps its height through
 a zoom), badge (the percentage shows in the note's corner, then goes),
-wheel (⌘-wheel and a pinch zoom, a plain wheel scrolls), shots (100% / zoomed in /
-zoomed out, light and dark, kept for review).
+wheel (a pinch zooms, ⌘-wheel and a plain wheel only scroll), steady (every frame
+of a recorded run of ⌘− and ⌘= keeps the caret's line within 2pt of where it was,
+steady_nocaret the line across the page's middle with the caret scrolled away:
+the glide draws it in place, not a frame late; needs ffmpeg and Pillow), shots (100%
+/ zoomed in / zoomed out, light and dark, kept for review).
 """
 import json
 import os
@@ -16,10 +19,10 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
-work = Path(tempfile.mkdtemp(prefix="quiet-text-zoom-"))
+work = scratch_dir("quiet-text-zoom-")
 doc_id = "aaaaaaaa-0000-0000-0000-000000000001"
 W, H = 1200, 850
 
@@ -74,10 +77,13 @@ def case_steps():
 
 
 def case_wheel():
-    # ⌘ with the wheel or a pinch over the note is 放大 / 缩小 (group report): 48 points of wheel or 0.08 of
-    # a pinch a step; the wheel without ⌘ only scrolls.
-    _, f = run("wheel", to_middle + "mods cmd\nwheel 700 400 -60\nwheel 700 400 -60\nmods none\n" + settle)
-    assert set(doc_size(f).values()) == {"large"}, f"⌘-wheel up twice 48 isn't 大: {doc_size(f)}; see {f}"
+    # A pinch over the note is 放大 / 缩小, 0.08 of a pinch a step; ⌘ with the wheel no longer zooms
+    # (group report, 2026-12-04), it scrolls like the plain wheel.
+    _, f = run("wheel", to_middle + "pinch 700 400 0.1\npinch 700 400 0.1\n" + settle)
+    assert set(doc_size(f).values()) == {"large"}, f"a pinch of 0.2 isn't 大: {doc_size(f)}; see {f}"
+    carets, f = run("wheel-cmd", to_middle + "caret\nmods cmd\nwheel 700 400 -120\nmods none\nwait 400\ncaret\n" + settle)
+    assert not doc_size(f) or set(doc_size(f).values()) == {""}, f"⌘-wheel zoomed: {doc_size(f)}; see {f}"
+    assert len(carets) == 2 and carets[0] != carets[1], f"⌘-wheel should scroll: {carets}; see {f}"
     carets, f = run("wheel-plain", to_middle + "caret\nwheel 700 400 -120\nwait 400\ncaret\n" + settle)
     assert not doc_size(f) or set(doc_size(f).values()) == {""}, f"a plain wheel zoomed: {doc_size(f)}; see {f}"
     assert len(carets) == 2 and carets[0] != carets[1], f"a plain wheel should still scroll: {carets}; see {f}"
@@ -93,6 +99,69 @@ def case_hold():
     assert len(carets) == 3, f"caret not on the page: {carets}; see {f}"
     for c in carets[1:]:
         assert abs(c - carets[0]) <= 4, f"the caret's line moved through a zoom: {carets}; see {f}"
+
+
+def line_tops(png):
+    """Where the lines of text start down the page, as drawn (light text on the dark look)."""
+    from PIL import Image
+    im = Image.open(png).convert("L")
+    w, h = im.size
+    px = im.load()
+    tops, ink = [], False
+    for y in range(int(h * 0.08), int(h * 0.95)):
+        c = sum(1 for x in range(int(w * 0.3), int(w * 0.8), 3) if px[x, y] > 110)
+        if c > 2 and not ink:
+            tops.append(y)
+            ink = True
+        elif c == 0:
+            ink = False
+    return tops, h
+
+
+def steady(name, to):
+    import shutil
+    if not shutil.which("ffmpeg"):
+        print("skip steady: no ffmpeg")
+        return
+    video = work / (name + ".mp4")
+    rows = ''.join(f'<tr><td><p>Key {i}</p></td><td><p>Value number {i} here</p></td></tr>' for i in range(5))
+    body = '<title>Steady</title>\n' + ''.join(
+        f'<h2>Section {s}</h2>\n<table>{rows}</table>\n'
+        + ''.join(f'<p>Paragraph {s}.{i} with a few words to read, long enough to wrap across the page width maybe.</p>\n' for i in range(6))
+        + ''.join(f'<li><p>List item {i}</p></li>\n' for i in range(4)) for s in range(6))
+    steps = to + f"caret\nrecord {video}\nwait 300\n" + "".join(f"key {k}\nwait 250\n" for k in ["cmd--"] * 3 + ["cmd-="] * 3) + "wait 300\nrecord stop\n"
+    old = os.environ.get("FDL_RECORD_FPS")
+    os.environ["FDL_RECORD_FPS"] = "60"
+    try:
+        carets, f = run(name, steps, appearance="dark", body=body)
+    finally:
+        os.environ.pop("FDL_RECORD_FPS") if old is None else os.environ.__setitem__("FDL_RECORD_FPS", old)
+    frames = work / (name + "-frames")
+    frames.mkdir()
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(video), str(frames / "%03d.png")], check=True)
+    page_top = float((re.findall(r"devtools: caret [\d.-]+ of [\d.]+ at ([\d.-]+)", (f / "log").read_text(errors="replace")) or ["48"])[0])
+    ref, worst = None, (0, None)
+    for png in sorted(frames.glob("*.png")):
+        tops, h = line_tops(png)
+        if ref is None:
+            scale = h / H
+            # the caret's line (the last line starting above its middle), or with the caret off
+            # the page the line across the page's middle
+            at = page_top + (carets[0] if carets else 401.)
+            ref = max(t for t in tops if t <= at * scale)
+        off = min((t - ref for t in tops), key=abs)
+        if abs(off) > abs(worst[0]):
+            worst = (off, png.name)
+    assert abs(worst[0]) <= 2 * scale, f"the caret's line moved {worst[0] / scale:.1f}pt in {worst[1]}; see {frames}"
+
+
+def case_steady():
+    steady("steady", "key cmd-f\ntype Paragraph 3.2\nkey escape\nkey right\nwait 900\n")
+
+
+def case_steady_nocaret():
+    # the caret left at the title, scrolled out of sight: the line in the page's middle is held
+    steady("steady-nocaret", "wait 300\n" + "wheel 700 400 150\nwait 150\n" * 8 + "wait 600\n")
 
 
 def case_badge():

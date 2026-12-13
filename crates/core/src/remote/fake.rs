@@ -1,7 +1,8 @@
 //! A remote in memory: one branch, a linear history, blobs by their git id.
 //! For tests and for building the interface before a real repository exists.
 //! It can play another device pushing first ([`FakeRemote::race`]) and being
-//! offline ([`FakeRemote::set_offline`]).
+//! offline ([`FakeRemote::set_offline`]), and a commit that lands while its answer is lost
+//! ([`FakeRemote::lose_reply`]).
 
 use super::{Change, Entry, Error, Result, Sha, Status, SyncRemote, blob_sha};
 use std::collections::{BTreeMap, HashMap};
@@ -22,6 +23,12 @@ struct Inner {
     /// Another device's changes, committed just before the next commit is made.
     race: Vec<(String, Vec<(String, Option<Vec<u8>>)>)>,
     calls: usize,
+    /// Each commit's parent, by commit id.
+    parents: HashMap<Sha, Option<Sha>>,
+    /// The next this many commits land, but the caller hears a server error.
+    lose: usize,
+    /// The commit the last `commit` made, or would have.
+    tried: Option<Sha>,
 }
 
 impl FakeRemote {
@@ -33,6 +40,13 @@ impl FakeRemote {
     /// Another device pushes `changes` to `branch` just before the next
     /// `commit`, so that one finds the branch moved.
     pub fn race(&self, branch: &str, changes: Vec<(String, Option<Vec<u8>>)>) { self.0.lock().unwrap().race.push((branch.to_string(), changes)) }
+
+    /// The next `n` commits are made, the branch moved, and then answered with a server error
+    /// (`Error::Offline`, as a 502 is): the answer lost on its way back.
+    pub fn lose_reply(&self, n: usize) { self.0.lock().unwrap().lose = n }
+
+    /// Whether `commit` was made here (one whose answer was lost landed).
+    pub fn knows(&self, commit: &str) -> bool { self.0.lock().unwrap().commits.contains_key(commit) }
 
     /// Whether a [`race`](Self::race) is still waiting for a commit.
     pub fn racing(&self) -> bool { !self.0.lock().unwrap().race.is_empty() }
@@ -85,6 +99,7 @@ impl Inner {
         h.update(format!("{parent:?}{files:?}{message}{}", self.log.len()).as_bytes());
         let sha = h.digest().to_string();
         self.commits.insert(sha.clone(), files);
+        self.parents.insert(sha.clone(), parent.map(Into::into));
         self.log.push((sha.clone(), message.to_string()));
         self.heads.insert(branch.to_string(), sha.clone());
         sha
@@ -135,12 +150,30 @@ impl SyncRemote for FakeRemote {
 
     fn commit(&self, branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str) -> Result<Sha> {
         let mut i = self.0.lock().unwrap();
+        i.tried = None;
         i.enter()?;
         for (b, c) in std::mem::take(&mut i.race) {
             let p = i.heads.get(&b).cloned();
             i.apply(&b, p.as_deref(), &c, "another device");
         }
         if i.heads.get(branch).map(String::as_str) != parent { return Err(Error::Rejected) }
-        Ok(i.apply(branch, parent, changes, message))
+        let sha = i.apply(branch, parent, changes, message);
+        i.tried = Some(sha.clone());
+        if i.lose > 0 { i.lose -= 1; return Err(Error::Offline("502 bad gateway (the commit landed)".into())) }
+        Ok(sha)
+    }
+
+    fn tried(&self) -> Option<Sha> { self.0.lock().unwrap().tried.clone() }
+
+    fn descends(&self, head: &str, commit: &str, since: Option<&str>) -> Result<bool> {
+        let mut i = self.0.lock().unwrap();
+        i.enter()?;
+        let mut at = Some(head.to_string());
+        while let Some(c) = at {
+            if c == commit { return Ok(true) }
+            if Some(c.as_str()) == since { return Ok(false) }
+            at = i.parents.get(&c).cloned().flatten();
+        }
+        Ok(false)
     }
 }

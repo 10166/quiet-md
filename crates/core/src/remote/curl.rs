@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 pub struct CurlHttp {
     /// A proxy (`-x`) and the hosts that skip it (`--noproxy`): the system's,
-    /// which curl doesn't read itself (the app's `update::system_proxy`).
+    /// which curl doesn't read itself ([`super::proxy::route`]).
     pub proxy: Option<(String, String)>,
     /// The longest a whole request may take, in seconds (a tarball takes long).
     pub max_time: u32,

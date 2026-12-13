@@ -102,6 +102,55 @@ pub fn sync_of(path: &Path) -> SyncService {
     SyncService::Local
 }
 
+/// The service that already keeps `path` in sync with other devices: `icloud` (also 文稿 and 桌面
+/// with 桌面与文稿 on), `onedrive`, `dropbox`, `google`, `nutstore` (坚果云), `baidu` (百度网盘),
+/// `box`, or the name of another under `~/Library/CloudStorage` — found there, or by the folders
+/// they make on Windows and in the home folder. Quiet's sync on top of it keeps a second copy in
+/// step (Settings › Sync says so).
+pub fn sync_drive(path: &Path) -> Option<String> {
+    match sync_of(path) {
+        SyncService::ICloud => return Some("icloud".into()),
+        SyncService::Provider(p) => return Some(named_drive(&p).unwrap_or(p)),
+        SyncService::Local => {}
+    }
+    if let Some((_, by)) = drive_roots().iter().find(|(r, _)| path.starts_with(r)) { return Some(by.to_string()) }
+    // Google Drive for desktop on Windows: a drive of its own, `G:\My Drive\…`.
+    let mut c = path.components().skip_while(|c| !matches!(c, std::path::Component::RootDir));
+    if c.next().is_some() && let Some(first) = c.next() && matches!(first.as_os_str().to_str(), Some("My Drive" | "我的云端硬盘" | "Shared drives" | "共享云端硬盘")) && cfg!(windows) {
+        return named_drive("google");
+    }
+    None
+}
+
+/// Where OneDrive and Dropbox say they are (OneDrive in the environment, Dropbox in its
+/// info.json), then the folders the others make in the home folder; read once.
+fn drive_roots() -> &'static [(PathBuf, &'static str)] {
+    static ROOTS: std::sync::OnceLock<Vec<(PathBuf, &'static str)>> = std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| {
+        let home = dirs::home_dir().unwrap_or_default();
+        let mut roots: Vec<(PathBuf, &'static str)> = vec![];
+        for var in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+            if let Some(d) = std::env::var_os(var).filter(|d| !d.is_empty()) { roots.push((PathBuf::from(d), "onedrive")) }
+        }
+        for info in [home.join(".dropbox/info.json"), dirs::data_local_dir().unwrap_or_default().join("Dropbox/info.json"), dirs::data_dir().unwrap_or_default().join("Dropbox/info.json")] {
+            let Ok(v) = crate::vfs::read(&info) else { continue };
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&v) else { continue };
+            for kind in ["personal", "business"] { if let Some(p) = v[kind]["path"].as_str() { roots.push((PathBuf::from(p), "dropbox")) } }
+        }
+        for (name, by) in [("Dropbox", "dropbox"), ("OneDrive", "onedrive"), ("Nutstore Files", "nutstore"), ("Nutstore", "nutstore"), ("坚果云", "nutstore"), ("我的坚果云", "nutstore"), ("BaiduSyncdisk", "baidu"), ("Google Drive", "google")] {
+            roots.push((home.join(name), by));
+        }
+        roots.retain(|(r, _)| !r.as_os_str().is_empty() && r != &home);
+        roots
+    })
+}
+
+/// A provider's id from its folder's name (`OneDrive-Personal`'s `OneDrive`).
+fn named_drive(p: &str) -> Option<String> {
+    let p = p.to_lowercase();
+    Some(match p.as_str() { "googledrive" | "google" => "google", "nutstore" | "坚果云" => "nutstore", "baidu" | "baidusyncdisk" => "baidu", "dropbox" | "onedrive" | "box" => &p, _ => return None }.to_string())
+}
+
 /// Signs that another computer uses the old library at `root`.
 fn other_device(root: &Path) -> Option<DeviceHint> {
     let index: HashMap<String, Meta> = reread(&root.join("index.json")).unwrap_or_default();
@@ -159,7 +208,7 @@ pub(super) fn restore(root: &Path) -> Result<RestoreReport> {
     let backup = internal.join(BACKUP);
     anyhow::ensure!(internal.join("format.json").fs_is_file() && (backup.join("format.json").fs_is_file() || backup.join("index.json").fs_is_file()), "没有可恢复的迁移前备份");
     // A FORMAT 4 library: older builds lock `.quiet/.lock`.
-    let _new = WriteLock(vec![lock_file(&internal.join(".lock"))?]);
+    let _new = WriteLock(vec![lock_file(&internal.join(".lock"))?], None);
     let since = reread::<BackupInfo>(&internal.join(BACKUP_INFO)).map_or(0, |i| if i.done_ms > 0 { i.done_ms } else { i.created as u128 * 1000 });
     let kept = internal.join(format!("{AFTER}-{}", now()));
     crate::vfs::create_dir_all(&kept)?;
@@ -235,8 +284,8 @@ pub(super) fn run(root: &Path, warnings: &mut Vec<String>) -> Result<MigrationRe
     // Old builds take the lock at the top, this one in `.quiet/`: hold both.
     // FORMAT 4 builds and this one (`Store::lock_files` before 5) also
     // take `.quiet/.lock`, so the move runs once whoever comes second.
-    let _old = WriteLock(vec![lock_file(&root.join(".lock"))?]);
-    let _new = WriteLock(vec![lock_file(&internal.join(".lock"))?]);
+    let _old = WriteLock(vec![lock_file(&root.join(".lock"))?], None);
+    let _new = WriteLock(vec![lock_file(&internal.join(".lock"))?], None);
     // Another copy may have finished while this one waited.
     let report = |docs, folders| MigrationReport { docs, folders, backup: internal.join(BACKUP) };
     if internal.join("format.json").fs_is_file() { finish(root, warnings); return Ok(report(0, 0)); }
@@ -488,7 +537,7 @@ fn migrate(root: &Path, format: u32, plan: &mut Plan, warnings: &mut Vec<String>
         let _ = n;
         let mut f = crate::vfs::OpenOptions::new().write(true).create_new(true).open(abs(rel)).with_context(|| format!("无法写入 {rel}"))?;
         f.write_all(text.as_bytes())?;
-        f.sync_all()?;
+        crate::vfs::sync_all(&f)?;
     }
     // The 回收站: same files under `.quiet/trash/`, same index.
     let trash_dir = internal.join("trash");

@@ -1,6 +1,6 @@
 //! Store sync bridge: enumerates library entities for sync and atomically applies
 //! remote folder/doc/trash/history changes under the Store write lock while keeping
-//! FORMAT 4 on-disk layout and link invariants intact.
+//! the on-disk layout and link invariants intact.
 
 use super::*;
 use std::collections::HashSet;
@@ -99,13 +99,13 @@ impl Store {
         self.index.get(id).is_some_and(|m| m.folder.is_some())
     }
 
-    pub fn sync_inventory(&mut self) -> Result<SyncInventory> {
+    pub fn sync_inventory(&mut self, history: bool) -> Result<SyncInventory> {
         let _ = self.list();
         let _ = self.list_trash();
 
         let mut inv = SyncInventory::default();
         for (id, m) in &self.index {
-            if m.local() || m.rel.is_empty() {
+            if m.local() || m.rel.is_empty() || (m.folder.is_none() && read_only_name(&m.rel)) {
                 continue;
             }
             if let Some(name) = &m.folder {
@@ -156,6 +156,17 @@ impl Store {
             }
         }
 
+        // Vault carries standalone snapshots. A commit on this device need not exist on a peer.
+        if history && self.recording() && let Some(objects) = self.objects() {
+            for d in &inv.docs {
+                for v in self.versions(&d.id) {
+                    if let Some(sha) = object_commit(&v.name) && crate::versions::safe_name(&v.name) {
+                        if objects.commit(sha).is_some_and(|c| c.message.starts_with(crate::objects::IMPORTED)) { continue }
+                        inv.history.push(InventoryHistory { doc_id: d.id.clone(), name: v.name, trashed: false, label: v.label });
+                    }
+                }
+            }
+        }
         let assets_root = Self::assets_in(&self.top_dir);
         let assets_prefix = if self.flat { "assets" } else { ASSETS };
         collect_assets_rel(&assets_root, &assets_root, assets_prefix, &mut inv.assets);
@@ -175,9 +186,17 @@ impl Store {
         Ok(inv)
     }
 
+    pub fn vault_comments(&self, id: &str) -> Result<Option<String>> {
+        anyhow::ensure!(is_safe_entity_id(id), "无效的文档实体标识");
+        let files: Vec<_> = self.comment_files(id).into_iter().map(|(_, f)| f).collect();
+        let merged = crate::comments::Sidecar::merged(&files);
+        if merged.is_empty() { return Ok(None) }
+        Ok(Some(serde_json::to_string(&merged)?))
+    }
+
     pub fn read_raw_entity(&self, id: &str) -> Result<Option<RawEntitySnapshot>> {
         let Some(m) = self.index.get(id) else { return Ok(None) };
-        if m.local() || m.rel.is_empty() {
+        if m.local() || m.rel.is_empty() || (m.folder.is_none() && read_only_name(&m.rel)) {
             return Ok(None);
         }
         if let Some(folder) = &m.folder {
@@ -223,6 +242,13 @@ impl Store {
         }
         let bytes = match crate::versions::read_bytes(&self.history_base(), doc_id, name, trashed) {
             Ok(t) => t,
+            Err(_) if !trashed => {
+                let Some((ms, tail)) = name.split_once("-vault-") else { return Ok(None) };
+                let local = format!("{ms}-{tail}");
+                if object_commit(&local).is_none() { return Ok(None) }
+                let Some(v) = self.versions(doc_id).into_iter().find(|v| v.name == local) else { return Ok(None) };
+                return Ok(Some((self.version_bytes(doc_id, &local)?, v.label)));
+            }
             Err(_) => return Ok(None),
         };
         let label = crate::versions::list(&self.history_base(), doc_id, trashed)
@@ -335,7 +361,7 @@ impl Store {
         raw_bytes: &[u8],
         deleted: bool,
     ) -> Result<RemoteDocApplied> {
-        self.apply_remote_document_with(id, file_name, parent_id, ext, meta, raw_bytes, deleted, false)
+        self.apply_remote_document_with(id, file_name, parent_id, ext, meta, raw_bytes, deleted, false, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -349,6 +375,7 @@ impl Store {
         raw_bytes: &[u8],
         deleted: bool,
         preserve_in_local_trash: bool,
+        comments: Option<&str>,
     ) -> Result<RemoteDocApplied> {
         anyhow::ensure!(is_safe_entity_id(id), "无效的文档实体标识");
         let _lock = self.begin_write()?;
@@ -406,6 +433,7 @@ impl Store {
             });
         }
 
+        let sidecar = comments.filter(|_| ext == "md").map(serde_json::from_str::<crate::comments::Sidecar>).transpose()?;
         let prev_rel = self.index.get(id).map(|m| m.rel.clone());
         let prev_meta = self.index.get(id).cloned();
 
@@ -454,6 +482,18 @@ impl Store {
         }
         let rel = self.index[id].rel.clone();
         let renamed = prev_rel.as_deref() != Some(rel.as_str());
+        // Keep the remote sidecar separate so this device's unsent edits survive a pull.
+        let mut comments_changed = false;
+        if let Some(sidecar) = sidecar {
+            let dir = self.comments_base().join("vault");
+            let file = dir.join(format!("{id}.json"));
+            let json = serde_json::to_vec(&sidecar)?;
+            if crate::vfs::read(&file).ok().as_ref() != Some(&json) {
+                crate::vfs::create_dir_all(&dir)?;
+                self.write_file(&file, &json)?;
+                comments_changed = true;
+            }
+        }
         let meta_changed = prev_meta.as_ref().is_none_or(|pm| !synced_meta_eq(pm, &self.index[id]));
         let file_title = self.named_by_file(id).then(|| self.markdown_title(id));
         if ext != "sqlite" && self.loaded.borrow().contains_key(id) {
@@ -462,7 +502,7 @@ impl Store {
         self.parsed.remove(id);
         self.save_index()?;
         Ok(RemoteDocApplied {
-            changed: !same_bytes,
+            changed: !same_bytes || comments_changed,
             was_deleted: false,
             renamed,
             meta_changed,
@@ -631,6 +671,14 @@ impl Store {
         }
         let _lock = self.begin_write()?;
         anyhow::ensure!(!self.index.contains_key(new_id), "目标实体 ID 已存在");
+        // Matching an existing Markdown file to its remote id must keep its local comments.
+        if self.is_markdown(old_id) && let Some(json) = self.vault_comments(old_id)? {
+            let dir = self.comments_base().join(&self.me.id);
+            crate::vfs::create_dir_all(&dir)?;
+            self.write_file(&dir.join(format!("{new_id}.json")), json.as_bytes())?;
+            let seen = self.comment_seen.borrow_mut().remove(old_id);
+            if let Some(v) = seen { self.comment_seen.borrow_mut().insert(new_id.to_string(), v); }
+        }
         let Some(meta) = self.index.remove(old_id) else { return Ok(()) };
         self.index.insert(new_id.to_string(), meta);
         derive_tree(&mut self.index);
@@ -796,7 +844,7 @@ mod tests {
 
         // Rename folder remotely and verify children follow cleanly.
         assert!(s.apply_remote_folder(&f_id, "Specs", None, &meta, false).unwrap());
-        let inv = s.sync_inventory().unwrap();
+        let inv = s.sync_inventory(true).unwrap();
         assert_eq!(inv.folders[0].rel, "Specs");
         assert!(inv.docs.iter().any(|d| d.id == d1_id && d.rel == "Specs/Spec.xml"));
 
@@ -810,6 +858,26 @@ mod tests {
         assert!(s.read_raw_entity(&d2_id).unwrap().is_none());
         assert!(s.read_raw_entity(&new_id).unwrap().is_some());
 
+        let _ = crate::vfs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn vault_snapshot_keeps_one_identity_after_reopen() {
+        let (dir, mut s) = new_lib("vault-snap");
+        let id = s.create_from(&docxml::parse("<title>H</title><p>live</p>").unwrap()).unwrap();
+        let name = format!("1700000000000-vault-{}.xml", "a".repeat(40));
+        s.apply_remote_history(&id, &name, false, Some(b"<title>H</title><p>past</p>"), Some("peer")).unwrap();
+        crate::objects::enable(&dir, None);
+        drop(s);
+        let mut s = Store::open_at(dir.clone()).unwrap();
+        crate::objects::enable(&dir, s.objects_setup());
+        let inv = s.sync_inventory(true).unwrap();
+        let peers: Vec<_> = inv.history.iter().filter(|v| v.label.as_deref() == Some("peer")).collect();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].name, name);
+        assert!(s.versions(&id).iter().any(|v| v.name == name));
+        s.apply_remote_history(&id, &name, false, None, None).unwrap();
+        assert!(!s.versions(&id).iter().any(|v| v.label.as_deref() == Some("peer")));
         let _ = crate::vfs::remove_dir_all(dir);
     }
 

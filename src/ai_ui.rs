@@ -4,7 +4,7 @@
 use gpui::*;
 use crate::app::Workspace;
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(mobile, target_family = "wasm"))]
 mod imp {
     use super::*;
     use crate::settings::{desc, group, row, tr};
@@ -35,7 +35,7 @@ mod imp {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(mobile, target_family = "wasm")))]
 mod imp {
     use super::*;
     use crate::input::{TextField, TextFieldEvent};

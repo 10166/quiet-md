@@ -1,15 +1,26 @@
 //! 自动更新. A copy installed from a release package reads
-//! `https://github.com/10166/quiet-md/releases/latest/download/update-<platform>.json`
-//! 10s after launch and every 12h while
-//! 自动检查更新 is on; 检查更新… asks at once. Nothing is downloaded until the
-//! user asks: the package is fetched with `curl`, its minisign signature checked
-//! against packaging/update-key.pub (the trusted comment must be the package's
-//! own file name, so an old signed package cannot pose as a newer version),
-//! and on macOS the unpacked app must pass `codesign --verify --deep --strict`
-//! (plus match this copy's Apple Developer team when signed with one).
-//! 重启以更新 quits through the usual save path; a detached helper waits
-//! for this process to exit, then swaps the bundle (macOS) or runs the Inno
-//! installer silently (Windows), or replaces the AppImage (Linux), then restarts.
+//! `https://github.com/10166/quiet-md/releases/latest/download/update-<platform>.json` (written last by
+//! scripts/publish-downloads.sh) 10s after launch, then hourly while one of its
+//! windows is in front and every 6h while none is, when a window comes forward
+//! an hour after the last look, and after the computer wakes, while
+//! 自动检查更新 is on; 检查更新… asks at once. A newer version downloads in the
+//! background without a word (no progress; 关于 says it is under way): the package is fetched
+//! with `curl`, its minisign signature checked against packaging/update-key.pub
+//! (the trusted comment must be the package's own file name, so an old signed
+//! package cannot pose as a newer version), and on macOS the unpacked app must
+//! also carry this copy's code signature team. Only then does the sidebar's
+//! update button appear, with a toast once per version (立即重启 / 稍后); one click quits through the usual save path and a detached
+//! helper waits for this process to exit, then swaps the bundle (macOS), moves in
+//! the files the installer unpacked ahead (Windows; the installer itself, silently,
+//! when that cannot be done), or replaces the AppImage (Linux), then restarts.
+//!
+//! Staging (`updates/<version>/`): the verified package and its manifest stay
+//! across launches, so a later launch shows the pill at once, even offline,
+//! and nothing downloads twice; a launch removes versions it no longer needs.
+//! A failed download stays quiet and is tried again later ([`backoff`]); a
+//! package that fails verification is deleted. The automatic check skips a
+//! metered or offline connection (`network`). With 自动检查更新 off, 检查更新…
+//! does the same once: download quietly, then the pill.
 //!
 //! The manifest itself is not signed, so what it may say is narrowed (#41): the
 //! package must come from `https://github.com/10166/quiet-md/releases/download/`
@@ -43,7 +54,7 @@ const BASE: &str = "https://github.com/10166/quiet-md/releases/latest/download";
 const PACKAGES: &str = "https://github.com/10166/quiet-md/releases/download/";
 const KEY: &str = match option_env!("QUIET_MD_UPDATE_PUBKEY") { Some(k) => k, None => include_str!("../packaging/update-key.pub") };
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, serde::Serialize)]
 pub struct Manifest {
     pub version: String,
     pub url: String,
@@ -59,7 +70,9 @@ pub enum State {
     Unsupported,
     Checking,
     Current,
+    /// On offer, not fetched: only a required update's banner passes through here.
     Available(Manifest),
+    /// Fetched in the background; only 关于 and a required update's banner say so.
     Downloading(Manifest),
     /// Verified package: the new `.app`, Windows installer, or Linux AppImage.
     Ready(Manifest, PathBuf),
@@ -68,128 +81,362 @@ pub enum State {
     Failed(String),
 }
 
-/// `last`: when the latest automatic check started. `forced`: what the
+/// `last`: when the latest automatic check started; `next`: a retry's time
+/// (after `failures` in a row: [`backoff`], or a metered or offline network),
+/// else the next is due `every` after `last`; `busy`: a
+/// package is being fetched (behind a staged one, too). `forced`: what the
 /// signed policy requires of this copy; `policy_last` / `policy_busy`: its check.
-pub struct Updater { pub state: State, told: Option<String>, last: Option<web_time::Instant>, forced: Option<Forced>, policy_last: Option<web_time::Instant>, policy_busy: bool }
+pub struct Updater { pub state: State, last: Option<web_time::Instant>, next: Option<web_time::Instant>, failures: u32, busy: bool, forced: Option<Forced>, policy_last: Option<web_time::Instant>, policy_busy: bool }
 impl Global for Updater {}
 
 pub fn state(cx: &App) -> State { cx.try_global::<Updater>().map_or(State::Idle, |u| u.state.clone()) }
 
 fn set(state: State, cx: &mut App) {
+    crate::tray::update_ready(matches!(state, State::Ready(..)));
     cx.global_mut::<Updater>().state = state;
     cx.refresh_windows();
 }
 
-/// Starts the periodic check.
+/// How often the automatic check runs: hourly while a window of Quiet's is in front (some leave it
+/// there for days), every 6h while Quiet is in the background. Read each time it looks, so coming
+/// forward never waits on the background's interval.
+const EVERY: Duration = Duration::from_secs(3600);
+const EVERY_BEHIND: Duration = Duration::from_secs(6 * 3600);
+fn every(front: bool) -> Duration { scaled(if front { EVERY } else { EVERY_BEHIND }) }
+/// A window coming forward looks again once the last look is this old.
+const STALE: Duration = EVERY;
+const LOOK_EVERY: Duration = Duration::from_secs(300);
+/// For a test against a local server (`QUIET_MD_UPDATE_URL`): `QUIET_MD_UPDATE_EVERY=60` makes the
+/// hour 60s, the background's 6h 6 minutes, a look every 5s; read once.
+fn scaled(d: Duration) -> Duration {
+    static SECS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let secs = *SECS.get_or_init(|| override_url().and(std::env::var("QUIET_MD_UPDATE_EVERY").ok()?.parse().ok()).filter(|n| *n > 0));
+    secs.map_or(d, |n| d.mul_f64(n as f64 / 3600.))
+}
+
+/// The wait before trying again after `failures` failed checks or downloads
+/// in a row: 10 minutes, then 30, then the usual hour.
+fn backoff(failures: u32) -> Duration {
+    const STEPS: [u64; 3] = [10, 30, 60];
+    Duration::from_secs(60 * STEPS[(failures.max(1) as usize - 1).min(STEPS.len() - 1)])
+}
+
+/// Starts the periodic check, and shows a package an earlier launch staged.
 pub fn init(cx: &mut App) {
-    cx.set_global(Updater { state: State::Idle, told: None, last: None, forced: None, policy_last: None, policy_busy: false });
+    cx.set_global(Updater { state: State::Idle, last: None, next: None, failures: 0, busy: false, forced: None, policy_last: None, policy_busy: false });
+    let staged = cx.background_executor().spawn(async { if !supported() { return None } tidy(); staged() });
+    cx.spawn(async move |cx| {
+        let Some((m, path)) = staged.await else { return };
+        cx.update(|cx| if matches!(state(cx), State::Idle | State::Current) && !cx.global::<Updater>().busy { set(State::Ready(m.clone(), path), cx); offer(&m, cx) });
+    }).detach();
+    // #497: both are due every ten minutes at the soonest (`backoff`, POLICY_RETRY), so a look every
+    // five is enough; coming forward also looks (`check_if_stale`).
+    // A look that took far longer by the wall clock than by the timer slept through a sleep of the
+    // computer (the monotonic clock stops in it, `next` with it): look now, as on waking.
     cx.spawn(async |cx| {
         cx.background_executor().timer(Duration::from_secs(10)).await;
+        let mut wall = web_time::SystemTime::now();
         loop {
-            cx.update(|cx| if crate::settings::prefs().auto_update { check(false, cx) });
-            cx.background_executor().timer(Duration::from_secs(12 * 3600)).await;
+            let woke = woke(wall.elapsed().ok());
+            wall = web_time::SystemTime::now();
+            cx.update(|cx| if crate::settings::prefs().auto_update && (due(cx) || woke && !cx.global::<Updater>().busy) { check(false, cx) });
+            cx.background_executor().timer(scaled(LOOK_EVERY)).await;
         }
     }).detach();
     #[cfg(target_os = "macos")]
     cx.background_executor().spawn(async { tidy_renamed() }).detach();
+    #[cfg(target_os = "windows")]
+    std::thread::spawn(tidy_moved_aside);
     // The policy, regardless of 自动检查更新: soon after launch, then whenever it is due.
     cx.spawn(async |cx| {
         cx.background_executor().timer(Duration::from_secs(3)).await;
         loop {
             cx.update(|cx| if policy_due(cx) { check_policy(cx) });
-            cx.background_executor().timer(Duration::from_secs(60)).await;
+            cx.background_executor().timer(LOOK_EVERY).await;
         }
     }).detach();
 }
 
-/// A window came to the front: check again if the last check is over an
-/// hour old, so a copy left open learns of a release within hours, not 12.
+/// The wall clock moved this much over one look's timer: the computer slept in between.
+fn woke(wall: Option<Duration>) -> bool { wall.is_some_and(|d| d > LOOK_EVERY + Duration::from_secs(120)) }
+
+/// A window coming forward looks again: only once the last look is `STALE`.
+fn stale(since_last: Option<Duration>) -> bool { since_last.is_some_and(|d| d >= scaled(STALE)) }
+
+/// The ready toast (`offer`): once per version, never over a required update's banner.
+fn toast_due(offered: &str, version: &str, forced: bool) -> bool { offered != version && !forced }
+
+/// One of Quiet's windows is the one in front. Not `cx.active_window()` on Windows: that is the
+/// thread's active window (`GetActiveWindow`), still ours with Quiet minimized or behind another
+/// app, and the window's own active flag can stay set when the system never moved it (tried on
+/// sida-windows, 2026-12-10): there the system's foreground window, if it is this process's.
+fn in_front(cx: &mut App) -> bool {
+    #[cfg(target_os = "windows")]
+    let front = {
+        let _ = &cx;
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+        pid == std::process::id()
+    };
+    #[cfg(not(target_os = "windows"))]
+    let front = cx.active_window().is_some();
+    if scaled(EVERY) != EVERY { crate::logging::write(&format!("update: in front {front}")) }
+    front
+}
+
+fn due(cx: &mut App) -> bool {
+    let front = in_front(cx);
+    let u = cx.global::<Updater>();
+    if u.busy { return false }
+    match u.next {
+        Some(t) => web_time::Instant::now() >= t,
+        None => u.last.is_none_or(|t| t.elapsed() >= every(front)),
+    }
+}
+
+/// A window came to the front: check again if the last check is over an hour
+/// old (the background's are 6h apart), so a copy left open learns of a release
+/// soon after it is out.
+/// Not while failures back off: the timer has those.
 pub fn check_if_stale(cx: &mut App) {
     let Some(u) = cx.try_global::<Updater>() else { return };
     // Before the first check (10s after launch) the timer has it.
-    if !crate::settings::prefs().auto_update || u.last.is_none_or(|t| t.elapsed() < Duration::from_secs(3600)) { return }
+    if !crate::settings::prefs().auto_update || u.busy || u.failures > 0 || !stale(u.last.map(|t| t.elapsed())) { return }
     check(false, cx);
 }
 
-/// Asks the server for the newest version. `manual` (检查更新…) also reports
-/// failures and an up-to-date copy; the automatic check stays silent except
-/// for a toast, once per version, when there is something new.
+/// Asks the server for the newest version and fetches it in the background.
+/// `manual` (检查更新…) also reports failures and an up-to-date copy and goes
+/// ahead on a metered connection; the automatic check says nothing at all.
 pub fn check(manual: bool, cx: &mut App) {
     match state(cx) {
-        // A finished download waits for 重启以更新.
-        State::Checking | State::Downloading(_) | State::Ready(..) | State::Installing(_) => return,
+        State::Checking | State::Downloading(_) | State::Installing(_) => return,
+        // A staged package waits for its pill; the automatic check still looks for a newer one.
+        State::Ready(..) if manual => return,
         State::Unsupported if !manual => return,
         _ => {}
     }
-    if manual { set(State::Checking, cx); } else { cx.global_mut::<Updater>().last = Some(web_time::Instant::now()); }
-    let task = cx.background_executor().spawn(async { fetch_manifest() });
+    if cx.global::<Updater>().busy { return }
+    let now = web_time::Instant::now();
+    if manual { set(State::Checking, cx); } else { let u = cx.global_mut::<Updater>(); u.last = Some(now); u.next = None; }
+    let task = cx.background_executor().spawn(async move {
+        // Offline or metered: no request at all, and no failure counted.
+        let net = if manual { network::Net::Free } else { network::state() };
+        if net != network::Net::Free { return Ok(Err(net)) }
+        fetch_manifest().map(Ok)
+    });
     cx.spawn(async move |cx| {
         let result = task.await;
-        cx.update(|cx| {
-            let state = match result {
-                Ok(Some(m)) => State::Available(m),
-                Ok(None) => State::Current,
-                Err(Error::Unsupported) => State::Unsupported,
-                Err(Error::Failed(e)) if manual => State::Failed(e),
-                // A quiet retry at the next check; keep whatever was shown.
-                Err(Error::Failed(_)) => return,
-            };
-            if let State::Available(m) = &state && !manual && cx.global::<Updater>().told.as_ref() != Some(&m.version) {
-                cx.global_mut::<Updater>().told = Some(m.version.clone());
-                announce(&m.version, cx);
+        cx.update(|cx| match result {
+            Ok(Ok(Some(m))) => fetch(m, manual, cx),
+            Ok(Ok(None)) => {
+                { let u = cx.global_mut::<Updater>(); u.failures = 0; u.next = None; }
+                if !matches!(state(cx), State::Ready(..)) { set(State::Current, cx) }
             }
-            set(state, cx);
+            Ok(Err(net)) => {
+                crate::logging::write(&format!("update check skipped: {net:?} connection"));
+                cx.global_mut::<Updater>().next = Some(web_time::Instant::now() + if net == network::Net::Metered { Duration::from_secs(3600) } else { Duration::from_secs(600) });
+            }
+            Err(Error::Unsupported) => set(State::Unsupported, cx),
+            Err(Error::Failed(e)) => {
+                crate::logging::write(&format!("update check failed: {e}"));
+                failed(cx);
+                if manual { set(State::Failed(e), cx) }
+            }
         });
     }).detach();
 }
 
-/// A toast in the front window: the version and the sidebar's 更新 pill.
-fn announce(version: &str, cx: &mut App) {
-    let t = crate::design::Toast::new(crate::ui::ToastKind::Info, crate::localized_format!("Quiet {} 已发布", "Quiet {} is available", version))
-        .description(crate::settings::tr("点侧栏顶部的「更新」安装", "Click Update at the top of the sidebar to install it"));
-    let window = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<crate::app::Workspace>());
-    if let Some(w) = window { let _ = w.update(cx, |ws, _, cx| ws.show_toast_with(t, cx)); }
+/// One more failure in a row: the next automatic try waits longer.
+fn failed(cx: &mut App) {
+    let u = cx.global_mut::<Updater>();
+    u.failures += 1;
+    u.next = Some(web_time::Instant::now() + backoff(u.failures));
 }
 
 /// How much of `m` has arrived, 0–1, read off the partial file.
 pub fn progress(m: &Manifest) -> f32 {
     let Some(platform) = platform() else { return 0. };
-    let part = updates_dir().join(format!("{}.part", package_name(&m.version, platform)));
+    let part = updates_dir().join(&m.version).join(part_name(&package_name(&m.version, platform)));
     let got = std::fs::metadata(part).map_or(0, |d| d.len());
     if m.size == 0 { 0. } else { (got as f32 / m.size as f32).clamp(0., 1.) }
 }
 
-/// Downloads and verifies the version on offer.
+/// Downloads and verifies the version on offer (关于's 下载更新, a required update).
 pub fn download(cx: &mut App) {
     let State::Available(m) = state(cx) else { return };
-    set(State::Downloading(m.clone()), cx);
-    // Redraw the progress (read off the partial file) while the download runs.
-    cx.spawn(async |cx| loop {
-        cx.background_executor().timer(Duration::from_millis(300)).await;
+    fetch(m, true, cx);
+}
+
+/// Fetches and stages `m` unless a package as new is staged already. Behind a
+/// staged package the pill stays until the newer one is ready. `manual`: a
+/// failure is reported, and the progress (关于, the banner) redrawn.
+fn fetch(m: Manifest, manual: bool, cx: &mut App) {
+    if let State::Ready(r, _) = state(cx) && !newer(&m.version, &r.version) { return }
+    if cx.global::<Updater>().busy { return }
+    cx.global_mut::<Updater>().busy = true;
+    if !matches!(state(cx), State::Ready(..)) { set(State::Downloading(m.clone()), cx) }
+    // Redraw the progress (read off the partial file, 关于 shows it) while the download runs; a
+    // background one less often.
+    let tick = Duration::from_millis(if manual { 300 } else { 1000 });
+    cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(tick).await;
         if !cx.update(|cx| if matches!(state(cx), State::Downloading(_)) { cx.refresh_windows(); true } else { false }) { break }
     }).detach();
     let task = cx.background_executor().spawn({ let m = m.clone(); async move { fetch_package(&m) } });
     cx.spawn(async move |cx| {
         let result = task.await;
-        cx.update(|cx| set(match result { Ok(path) => State::Ready(m, path), Err(e) => State::Failed(e) }, cx));
+        cx.update(|cx| {
+            cx.global_mut::<Updater>().busy = false;
+            let downloading = matches!(state(cx), State::Downloading(_));
+            match result {
+                Ok(path) => {
+                    { let u = cx.global_mut::<Updater>(); u.failures = 0; u.next = None; }
+                    if !matches!(state(cx), State::Installing(_)) { set(State::Ready(m.clone(), path), cx); offer(&m, cx) }
+                }
+                Err(e) => {
+                    crate::logging::write(&format!("update {}: {e}", m.version));
+                    failed(cx);
+                    if downloading { set(if manual { State::Failed(e) } else { State::Idle }, cx) }
+                }
+            }
+        });
     }).detach();
 }
 
+/// Quitting to restart into another version: what is left of a sync is not waited for, as the
+/// new version takes it up at once (`cloud::runtime::Runtime::quit`).
+static RESTARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn restarting() -> bool { RESTARTING.load(std::sync::atomic::Ordering::Relaxed) }
+
 /// Hands the downloaded version to a helper that installs it once this
 /// process has exited, then quits (asking first if a document did not save).
+/// A failure says so in a toast with the way round it: the website.
 pub fn install(cx: &mut App) {
     let State::Ready(m, path) = state(cx) else { return };
-    match start_installer(&path) {
+    let started = start_installer(&path);
+    crate::devtools::mark("helper-started");
+    match started {
         // After the click's window update: the quit asks every window to save.
-        Ok(()) => { set(State::Installing(m), cx); cx.defer(crate::app::quit); }
+        Ok(()) => { RESTARTING.store(true, std::sync::atomic::Ordering::Relaxed); set(State::Installing(m), cx); cx.defer(crate::app::quit); }
         // A required update keeps its package and says why in the banner
         // (the dialog would otherwise come straight back, blocking the notes).
         Err(e) if cx.global::<Updater>().forced.is_some() => {
             if let Some(f) = cx.global_mut::<Updater>().forced.as_mut() { f.error = Some(e) }
             cx.refresh_windows();
         }
-        Err(e) => set(State::Failed(e), cx),
+        Err(e) => {
+            crate::logging::write(&format!("update {} could not start: {e}", m.version));
+            set(State::Failed(e.clone()), cx);
+            install_failed(&e, cx);
+        }
     }
+}
+
+/// Where a copy that cannot update itself gets the new version.
+const WEBSITE: &str = "https://quiet.md";
+
+/// A package is ready: a toast says so once per version (立即重启 / 稍后), in the window in front.
+/// Not over a required update's banner, which already asks.
+fn offer(m: &Manifest, cx: &mut App) {
+    use crate::settings::tr;
+    let mut p = crate::settings::prefs();
+    if !toast_due(&p.update_offered, &m.version, cx.global::<Updater>().forced.is_some()) { return }
+    let w = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<crate::app::Workspace>());
+    // Every window closed, Quiet in the tray: a notice from there, and its menu offers 重启以更新.
+    if w.is_none() && !crate::tray::keeps_running() { return }
+    p.update_offered = m.version.clone();
+    if let Err(e) = crate::settings::save(&p) { crate::logging::write(&format!("update offer: {e}")); }
+    let Some(w) = w else {
+        return crate::tray::notify(&crate::localized_format!("Quiet {} 已准备好", "Quiet {} is ready", m.version), tr("重启即可更新：在托盘菜单中选「重启以更新」。", "Choose Restart to Update in the tray menu."), cx);
+    };
+    let t = crate::design::Toast::new(crate::ui::ToastKind::Info, crate::localized_format!("Quiet {} 已准备好，重启即可更新", "Quiet {} is ready. Restart to update", m.version))
+        .action(tr("立即重启", "Restart now"), |_, cx| install(cx)).cancel(tr("稍后", "Later"), |_, _| {}).lasting();
+    let _ = w.update(cx, |ws, _, cx| ws.show_toast_with(t, cx));
+}
+
+// ---- 回滚 (设置 › 更新日志)
+
+/// A rollback under way: the version coming down, and the last one's error.
+#[derive(Clone, Default)]
+pub struct RollbackState { pub version: Option<String>, pub error: Option<String> }
+impl Global for RollbackState {}
+
+pub fn rollback_state(cx: &App) -> RollbackState { cx.try_global::<RollbackState>().cloned().unwrap_or_default() }
+
+/// This copy can put another version in its place (an installed, release-signed build): else
+/// 更新日志 offers the version's download page instead.
+pub fn can_replace_itself() -> bool { supported() }
+
+/// Where `version`'s packages are: `v<version>/` beside `latest/` (a test server's too).
+fn release_base(version: &str) -> String {
+    let base = override_url().map(|u| u.trim_end_matches('/').trim_end_matches("/latest").to_string()).unwrap_or_else(|| PACKAGES.trim_end_matches('/').to_string());
+    format!("{base}/v{version}")
+}
+
+/// `version`'s manifest made from what `v<version>/` holds: the package's size (a HEAD request)
+/// and its `.minisig`, then validated as an update's.
+fn release_manifest(version: &str) -> Result<Manifest, String> {
+    let platform = platform().ok_or("platform")?;
+    let url = format!("{}/{}", release_base(version), package_name(version, platform));
+    let head = String::from_utf8_lossy(&curl(&["-I", "--max-time", "20", &url])?).into_owned();
+    let size = head.lines().rev().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<u64>().ok())).unwrap_or(0);
+    let signature = String::from_utf8(curl(&["--max-time", "20", &format!("{url}.minisig")])?).map_err(|e| e.to_string())?;
+    let m = Manifest { version: version.to_string(), url, size, signature };
+    validate(&m, platform, override_url().is_some())?;
+    Ok(m)
+}
+
+/// 回滚到此版本, once confirmed: `version`'s package from download.quiet.md, checked as an
+/// update is (size, signature under its own name, on macOS the team), then installed as one
+/// (the bundle swapped, the installer run, the AppImage replaced) and Quiet restarted. 自动检查更新
+/// goes off first, so the older copy does not update itself straight back (it reads the same
+/// switch); 关于 turns it on again. A failure says why on the page and changes nothing.
+pub fn rollback(version: String, cx: &mut App) {
+    if rollback_state(cx).version.is_some() || cx.global::<Updater>().busy { return }
+    cx.set_global(RollbackState { version: Some(version.clone()), error: None });
+    cx.refresh_windows();
+    let task = cx.background_executor().spawn({ let v = version.clone(); async move { release_manifest(&v).and_then(|m| fetch_package(&m)) } });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            let path = match result {
+                Ok(p) => p,
+                Err(e) => { crate::logging::write(&format!("rollback to {version}: {e}")); cx.set_global(RollbackState { version: None, error: Some(e) }); cx.refresh_windows(); return }
+            };
+            drop_newer(&updates_dir(), &version);
+            let mut p = crate::settings::prefs();
+            let was = std::mem::replace(&mut p.auto_update, false);
+            if let Err(e) = crate::settings::save(&p) { cx.set_global(RollbackState { version: None, error: Some(e.to_string()) }); cx.refresh_windows(); return }
+            match start_installer(&path) {
+                Ok(()) => { RESTARTING.store(true, std::sync::atomic::Ordering::Relaxed); crate::logging::write(&format!("rolling back to {version}")); cx.defer(crate::app::quit); }
+                Err(e) => {
+                    p.auto_update = was;
+                    let _ = crate::settings::save(&p);
+                    cx.set_global(RollbackState { version: None, error: Some(e) });
+                    cx.refresh_windows();
+                }
+            }
+        });
+    }).detach();
+}
+
+/// Before going back to `version`: packages staged for later versions go (this one's among
+/// them), else the older copy would find one at launch and offer it straight away.
+fn drop_newer(root: &Path, version: &str) {
+    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.split('.').all(|p| p.parse::<u64>().is_ok()) && newer(&name, version) { let _ = std::fs::remove_dir_all(e.path()); }
+    }
+}
+
+fn install_failed(e: &str, cx: &mut App) {
+    use crate::settings::tr;
+    let t = crate::design::Toast::new(crate::ui::ToastKind::Error, tr("无法完成更新", "Couldn't finish the update")).description(e.to_string())
+        .action(tr("下载新版本", "Download"), |_, cx| { crate::editor::open_link(cx, WEBSITE); }).close_button();
+    let window = cx.active_window().or_else(|| cx.windows().first().copied()).and_then(|w| w.downcast::<crate::app::Workspace>());
+    if let Some(w) = window { let _ = w.update(cx, |ws, _, cx| ws.show_toast_with(t, cx)); }
 }
 
 // ---- 强制更新
@@ -428,24 +675,33 @@ fn public_key() -> Option<minisign_verify::PublicKey> {
     minisign_verify::PublicKey::decode(KEY.trim()).ok().or_else(|| minisign_verify::PublicKey::from_base64(KEY.trim()).ok())
 }
 
-/// `a` is a later version than `b` (dotted numbers; a missing part is 0).
+/// `a` is a later version than `b` (dotted numbers; a missing part is 0; a
+/// `-rc.1` suffix comes before the release it leads up to, and two candidates
+/// of the same release do not replace each other).
 pub(crate) fn newer(a: &str, b: &str) -> bool {
-    let parts = |v: &str| -> Option<Vec<u64>> { v.split('.').map(|p| p.parse().ok()).collect() };
-    let (Some(mut a), Some(mut b)) = (parts(a), parts(b)) else { return false };
+    let parts = |v: &str| -> Option<(Vec<u64>, bool)> {
+        let (numbers, suffix) = v.split_once('-').unwrap_or((v, ""));
+        let numbers = numbers.split('.').map(|p| p.parse().ok()).collect::<Option<Vec<u64>>>()?;
+        Some((numbers, suffix.is_empty()))
+    };
+    let (Some((mut a, a_released)), Some((mut b, b_released))) = (parts(a), parts(b)) else { return false };
     let n = a.len().max(b.len());
     a.resize(n, 0);
     b.resize(n, 0);
-    a > b
+    (a, a_released) > (b, b_released)
 }
 
-/// This copy can replace itself: an installed release bundle (on macOS, any
-/// `.app` bundle other than the local `Quiet.md Preview.app` dev build).
+/// This copy can replace itself: an installed, release-signed build. On macOS
+/// that means signed with a Developer ID, as release.sh signs: a local preview
+/// signed with an Apple Development certificate carries the same team, and
+/// would otherwise "update" itself into the last release (Dec 10, a preview of
+/// main still at 0.2.5 replaced itself with 0.2.6).
 fn supported() -> bool {
     if platform().is_none() || public_key().is_none() { return false }
     if override_url().is_some() { return true }
     if crate::devtools::scripted() { return false }
     #[cfg(target_os = "macos")]
-    { app_bundle().is_some_and(|app| app.file_name().and_then(|n| n.to_str()) != Some("Quiet.md Preview.app")) }
+    { app_bundle().is_some_and(|app| team(&app).is_some() && developer_id(&app)) }
     #[cfg(target_os = "windows")]
     { std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("unins000.exe").is_file())).unwrap_or(false) }
     #[cfg(target_os = "linux")]
@@ -487,46 +743,195 @@ pub(crate) fn signed(bytes: &[u8], signature: &str, name: &str, key: &minisign_v
     minisign_verify::Signature::decode(signature).is_ok_and(|sig| sig.trusted_comment() == name && key.verify(bytes, &sig, false).is_ok())
 }
 
+/// One folder for every copy (macOS, Windows and Linux alike): what one copy
+/// staged, the next launch reuses. Each version in a folder of its own.
 fn updates_dir() -> PathBuf {
     if let Some((_, dir)) = REDIRECT.get() { return dir.clone() }
-    let base = dirs::cache_dir().unwrap_or_else(fdl_core::vfs::temp_dir);
+    let base = fdl_core::app_dirs::cache().unwrap_or_else(fdl_core::vfs::temp_dir);
     if cfg!(target_os = "macos") { base.join(crate::APP_ID).join("updates") }
-    else if cfg!(target_os = "linux") { base.join("quiet.md").join("updates").join(fdl_core::vfs::process_id().to_string()) }
     else { base.join("quiet.md").join("updates") }
 }
 
-/// Downloads, checks the signature and (macOS) unpacks; the path to install.
-fn fetch_package(m: &Manifest) -> Result<PathBuf, String> {
+/// This process's partial download: copies running side by side never write
+/// into each other's.
+fn part_name(name: &str) -> String { format!("{name}.part-{}", fdl_core::vfs::process_id()) }
+
+/// The unpacked app (macOS) is this process's to move into place.
+#[cfg(target_os = "macos")]
+fn unpacked_name() -> String { format!("app-{}", fdl_core::vfs::process_id()) }
+
+/// Only this user may swap the package between its check and its install.
+fn private_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)); }
+    Ok(())
+}
+
+/// `file` is `m`'s package: its size, and its signature by `key` under `name`.
+fn verified(file: &Path, m: &Manifest, name: &str, key: &minisign_verify::PublicKey) -> bool {
+    std::fs::metadata(file).is_ok_and(|d| d.len() == m.size) && std::fs::read(file).is_ok_and(|b| signed(&b, &m.signature, name, key))
+}
+
+/// Downloads (unless staged already, or `download` is false), checks the
+/// signature and (macOS) unpacks; the path to install. A package that fails
+/// is deleted.
+fn fetch_package(m: &Manifest) -> Result<PathBuf, String> { stage(m, true) }
+
+fn stage(m: &Manifest, download: bool) -> Result<PathBuf, String> {
     let platform = platform().ok_or("platform")?;
     let name = package_name(&m.version, platform);
-    let dir = updates_dir();
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // Only this user may swap the package between its check and its install.
-    #[cfg(unix)]
-    { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)); }
-    let file = dir.join(&name);
-    let part = dir.join(format!("{name}.part"));
+    let dir = updates_dir().join(&m.version);
+    private_dir(&updates_dir())?;
     let failed = |what: &str| format!("{}: {what}", crate::settings::tr("更新包校验失败", "The update package failed verification"));
     let key = public_key().ok_or_else(|| failed("key"))?;
-    download_verified(m, &name, &key, &part)?;
-    std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
+    let file = stage_package(m, &dir, &name, &key, download)?;
+    let discard = || { let _ = std::fs::remove_file(&file); let _ = std::fs::remove_file(dir.join("manifest.json")); };
     #[cfg(target_os = "macos")]
     {
-        let unpacked = dir.join("app");
-        run(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&file).arg(&unpacked))?;
-        // Quiet.app from 0.2.1 on; the zip keeps the old quiet.md.app so 0.2.0 and earlier still update.
-        let app = ["Quiet.app", "quiet.md.app"].map(|n| unpacked.join(n)).into_iter().find(|a| a.is_dir()).ok_or_else(|| failed("bundle"))?;
-        run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app)).map_err(|_| failed("codesign"))?;
-        // If this copy is signed with an Apple Developer team, require the same team.
-        // Ad-hoc signed fork builds rely on the minisign signature verified above.
-        let mine = app_bundle().and_then(|a| team(&a));
-        if mine.is_some() && team(&app) != mine { return Err(failed("team")) }
-        let _ = std::fs::remove_file(&file);
-        Ok(app)
+        let unpacked = dir.join(unpacked_name());
+        let _ = std::fs::remove_dir_all(&unpacked);
+        let app = (|| {
+            run(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&file).arg(&unpacked)).map_err(|e| failed(&e))?;
+            // Quiet.app from 0.2.1 on; the zip keeps the old quiet.md.app so 0.2.0 and earlier still update.
+            let app = ["Quiet.app", "quiet.md.app"].map(|n| unpacked.join(n)).into_iter().find(|a| a.is_dir()).ok_or_else(|| failed("bundle"))?;
+            run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&app)).map_err(|_| failed("codesign"))?;
+            // Signed by the same team as this copy (unsigned only against unsigned, when testing).
+            let mine = app_bundle().and_then(|a| team(&a));
+            if team(&app) != mine || mine.is_none() && override_url().is_none() { return Err(failed("team")) }
+            warm(&app.join("Contents/MacOS/quiet_md"));
+            Ok(app)
+        })();
+        if app.is_err() { let _ = std::fs::remove_dir_all(&unpacked); discard(); }
+        app
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    { let _ = discard; unpack_setup(&file, &dir, &m.version); Ok(file) }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    { let _ = discard; Ok(file) }
+}
+
+/// The first version whose installer stages its files without installing them (`/STAGE=1`); an
+/// older one (a rollback to 0.2.10, say) would install itself into the folder given, its
+/// uninstaller and file types with it. Copies from before this one have no `registration` file,
+/// so the first update from them runs the installer.
+#[cfg(target_os = "windows")]
+const STAGES_FROM: &str = "0.2.11";
+
+/// Windows: the installer's files, unpacked by the installer itself (`/STAGE=1`, nothing registered)
+/// into `files` beside it, now, in the background, once per version (`files.ok` says it finished). The
+/// restart then only moves them into place (`swap_main`); without them it runs the installer.
+#[cfg(target_os = "windows")]
+fn unpack_setup(setup: &Path, dir: &Path, version: &str) {
+    use std::os::windows::process::CommandExt;
+    if newer(STAGES_FROM, version) || dir.join("files.ok").is_file() && dir.join("files").is_dir() { return }
+    let (files, part) = (dir.join("files"), dir.join(part_name("files")));
+    let _ = std::fs::remove_file(dir.join("files.ok"));
+    let _ = std::fs::remove_dir_all(&files);
+    let _ = std::fs::remove_dir_all(&part);
+    let t = std::time::Instant::now();
+    let ran = command(setup).args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL", "/STAGE=1"])
+        .raw_arg(format!("/DIR=\"{}\"", part.display())).raw_arg(format!("/LOG=\"{}\"", dir.join("files.log").display()))
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let done = ran.as_ref().is_ok_and(|s| s.success()) && part.join("quiet_md.exe").is_file() && part.join("registration").is_file()
+        && std::fs::rename(&part, &files).is_ok() && std::fs::write(dir.join("files.ok"), version).is_ok();
+    if !done {
+        let _ = std::fs::remove_dir_all(&part);
+        crate::logging::write(&format!("update: unpacking {version} ended in {ran:?}; the restart runs the installer"));
+        return
+    }
+    if t.elapsed() > Duration::from_secs(10) { crate::logging::write(&format!("update: unpacking {version} took {:.1} s", t.elapsed().as_secs_f32())) }
+    warm(&files.join("quiet_md.exe"));
+}
+
+/// Runs the unpacked program once (`quiet --version`), now, in the background: the first run of
+/// a program new to this computer waits for the system to look it over (macOS: XProtect, the
+/// notarization ticket, 0.4–0.65 s on an M5 Pro, longer on a slow connection; Windows: Defender,
+/// 0.1 s on sida-windows), and what it found stays with the file through the move into place,
+/// so 重启 does not wait for it.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn warm(program: &Path) {
+    let t = std::time::Instant::now();
+    let ran = command(program).args(["--cli", "--version"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if !ran.as_ref().is_ok_and(|s| s.success()) { crate::logging::write(&format!("update: the new version's first run ended in {ran:?}")) }
+    else if t.elapsed() > Duration::from_secs(2) { crate::logging::write(&format!("update: the new version's first run took {:.1} s", t.elapsed().as_secs_f32())) }
+}
+
+/// `m`'s package in `dir` under `name`, verified: the one there already, else
+/// (when `download`) a fresh download, and the manifest beside it for later
+/// launches. What fails verification is deleted.
+fn stage_package(m: &Manifest, dir: &Path, name: &str, key: &minisign_verify::PublicKey, download: bool) -> Result<PathBuf, String> {
+    private_dir(dir)?;
+    let file = dir.join(name);
+    if !verified(&file, m, name, key) {
+        let _ = std::fs::remove_file(&file);
+        if !download {
+            let _ = std::fs::remove_file(dir.join("manifest.json"));
+            return Err(format!("{}: staged", crate::settings::tr("更新包校验失败", "The update package failed verification")));
+        }
+        let part = dir.join(part_name(name));
+        let got = download_verified(m, name, key, &part);
+        if got.is_err() { let _ = std::fs::remove_file(&part); }
+        got?;
+        // Another copy may have staged the same package meanwhile (Windows will not rename over it).
+        if let Err(e) = std::fs::rename(&part, &file) {
+            let _ = std::fs::remove_file(&part);
+            if !verified(&file, m, name, key) { return Err(e.to_string()) }
+        }
+    }
+    std::fs::write(dir.join("manifest.json"), serde_json::to_vec(m).unwrap_or_default()).map_err(|e| e.to_string())?;
     Ok(file)
+}
+
+/// A package an earlier launch (or another copy) staged for a version newer
+/// than this one, checked as if it had just arrived: ready to install, no
+/// download, no connection needed.
+fn staged() -> Option<(Manifest, PathBuf)> {
+    let platform = platform()?;
+    let m = newest_staged(&updates_dir(), env!("CARGO_PKG_VERSION"))?;
+    validate(&m, platform, override_url().is_some()).ok()?;
+    stage(&m, false).ok().map(|path| (m, path))
+}
+
+/// The newest manifest under `root` for a version later than `current`.
+fn newest_staged(root: &Path, current: &str) -> Option<Manifest> {
+    std::fs::read_dir(root).ok()?.flatten()
+        .filter_map(|e| serde_json::from_slice::<Manifest>(&std::fs::read(e.path().join("manifest.json")).ok()?).ok().filter(|m| e.file_name() == *m.version))
+        .filter(|m| newer(&m.version, current))
+        .max_by(|a, b| if newer(&a.version, &b.version) { std::cmp::Ordering::Greater } else if newer(&b.version, &a.version) { std::cmp::Ordering::Less } else { std::cmp::Ordering::Equal })
+}
+
+/// At launch: only the newest version later than this one stays; in it, and
+/// everywhere, what a copy no longer running left (partial downloads, an
+/// unpacked app) goes. A running copy's own files stay, whatever their version.
+fn tidy() { tidy_in(&updates_dir(), env!("CARGO_PKG_VERSION"), alive) }
+
+fn tidy_in(root: &Path, current: &str, alive: impl Fn(u32) -> bool) {
+    let keep = newest_staged(root, current).map(|m| m.version);
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for e in entries.flatten() {
+        let path = e.path();
+        // Before per-version folders (0.2.1): the package and app straight in here.
+        if !path.is_dir() || e.file_name() == "app" { let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) }; continue }
+        let stays = keep.as_deref().is_some_and(|k| e.file_name() == k);
+        let Ok(files) = std::fs::read_dir(&path) else { continue };
+        for f in files.flatten() {
+            let n = f.file_name().to_string_lossy().into_owned();
+            let owner = n.rsplit_once("-").and_then(|(head, pid)| (head == "app" || head.ends_with(".part")).then(|| pid.parse::<u32>().ok()).flatten());
+            let gone = match owner { Some(pid) => !alive(pid), None => !stays };
+            if gone { let _ = if f.path().is_dir() { std::fs::remove_dir_all(f.path()) } else { std::fs::remove_file(f.path()) }; }
+        }
+        let _ = std::fs::remove_dir(&path);
+    }
+}
+
+/// A process with this id is running (another copy, or this one).
+fn alive(pid: u32) -> bool {
+    if pid == fdl_core::vfs::process_id() { return true }
+    #[cfg(unix)]
+    { Command::new("/bin/kill").args(["-0", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) }
+    #[cfg(not(unix))]
+    { command("tasklist").args(["/NH", "/FI", &format!("PID eq {pid}")]).stdin(Stdio::null()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().any(|w| w == pid.to_string())) }
 }
 
 /// curl's headers asking every cache on the way for a fresh copy.
@@ -543,10 +948,9 @@ fn download_verified(m: &Manifest, name: &str, key: &minisign_verify::PublicKey,
     for fresh in [false, true] {
         // curl gets no path: a Windows curl.exe reads its arguments in the ANSI
         // code page, which cannot spell every user folder name (中文 included).
-        let out = std::fs::File::create(part).map_err(|e| e.to_string())?;
         let url = if fresh { uncached(&m.url) } else { m.url.clone() };
         let args = [if fresh { NO_CACHE } else { &[] }, &["--max-time", "900", &url]].concat();
-        curl_to(&args, Stdio::from(out))?;
+        curl_to(&args, &|| std::fs::File::create(part).map(Stdio::from).map_err(|e| e.to_string()))?;
         let bytes = std::fs::read(part).map_err(|e| e.to_string())?;
         match wrong(&bytes) { None => return Ok(()), Some(w) => what = w }
     }
@@ -556,13 +960,18 @@ fn download_verified(m: &Manifest, name: &str, key: &minisign_verify::PublicKey,
 /// `url` with a query no cache has seen.
 fn uncached(url: &str) -> String { format!("{url}{}nocache={}", if url.contains('?') { '&' } else { '?' }, uuid::Uuid::new_v4().simple()) }
 
-fn curl(args: &[&str]) -> Result<Vec<u8>, String> { curl_to(args, Stdio::piped()) }
+fn curl(args: &[&str]) -> Result<Vec<u8>, String> { curl_to(args, &|| Ok(Stdio::piped())) }
 
-/// `stdout`: piped (returned) or a file to download into.
-fn curl_to(args: &[&str], stdout: Stdio) -> Result<Vec<u8>, String> {
-    let out = curl_command(override_url().is_some() || cfg!(test)).args(args)
-        .stdin(Stdio::null()).stdout(stdout).stderr(Stdio::piped()).output()
-        .map_err(|e| format!("curl: {e}"))?;
+/// `stdout`: piped (returned) or a file to download into, made afresh for each try.
+/// A system proxy that can't be reached (5: its name, 7: no connection, 97: its handshake) is passed over once, directly.
+fn curl_to(args: &[&str], stdout: &dyn Fn() -> Result<Stdio, String>) -> Result<Vec<u8>, String> {
+    let testing = override_url().is_some() || cfg!(test);
+    let proxy = curl_proxy();
+    let run = |p: Option<&CurlProxy>| -> Result<std::process::Output, String> {
+        curl_via(testing, p).args(args).stdin(Stdio::null()).stdout(stdout()?).stderr(Stdio::piped()).output().map_err(|e| format!("curl: {e}"))
+    };
+    let mut out = run(proxy.as_ref())?;
+    if matches!(out.status.code(), Some(5 | 7 | 97)) && proxy.as_ref().is_some_and(|p| p.direct) { out = run(None)? }
     if out.status.success() { return Ok(out.stdout) }
     let msg = String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("curl: ").to_string();
     Err(format!("{}: {msg}", crate::settings::tr("无法连接更新服务器", "Could not reach the update server")))
@@ -570,112 +979,117 @@ fn curl_to(args: &[&str], stdout: Stdio) -> Result<Vec<u8>, String> {
 
 /// `curl` as every download here runs it (fonts too: font_downloads):
 /// HTTPS only, redirects too, unless `testing` (a test server may be plain
-/// http); the proxy from the environment, as curl reads it, else the system's.
-pub(crate) fn curl_command(testing: bool) -> Command {
+/// http); the proxy from the environment, as curl reads it, else the one
+/// Settings › Network & Privacy or the system names (a PAC script's too, `remote::proxy`).
+pub(crate) fn curl_command(testing: bool) -> Command { curl_via(testing, curl_proxy().as_ref()) }
+
+fn curl_via(testing: bool, proxy: Option<&CurlProxy>) -> Command {
     let proto = if testing { "=https,http" } else { "=https" };
     let mut c = command("curl");
     c.args(["-fsSL", "--proto", proto, "--proto-redir", proto, "--connect-timeout", "15"]);
-    if let Some(p) = system_proxy() { c.arg("-x").arg(&p.url).arg("--noproxy").arg(&p.bypass); }
+    if let Some(p) = proxy { c.arg("-x").arg(&p.url).arg("--noproxy").arg(&p.bypass); }
     c
 }
 
-/// A proxy for curl's `-x` and the hosts that skip it, for `--noproxy`.
-#[derive(Debug, PartialEq)]
-struct Proxy { url: String, bypass: String }
+/// A proxy for curl's `-x`, the hosts that skip it (`--noproxy`), and whether to go
+/// directly when it can't be reached (the system's, which a proxy client may have left
+/// behind when it quit).
+#[cfg_attr(any(target_family = "wasm", target_os = "ios"), allow(dead_code))]
+struct CurlProxy { url: String, bypass: String, direct: bool }
 
-/// The proxy set in macOS's network settings or Windows's Internet Options,
-/// which curl does not read itself. None when the environment names a proxy
-/// (curl takes that one) and on Linux, where the environment is the convention.
-fn system_proxy() -> Option<Proxy> {
-    let env = ["https_proxy", "HTTPS_PROXY", "http_proxy", "all_proxy", "ALL_PROXY"];
-    if env.iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty())) { return None }
-    settings_proxy()
-}
-
-#[cfg(target_os = "macos")]
-fn settings_proxy() -> Option<Proxy> {
-    let out = Command::new("/usr/sbin/scutil").arg("--proxy").stdin(Stdio::null()).output().ok()?;
-    scutil_proxy(&String::from_utf8_lossy(&out.stdout))
-}
-
-#[cfg(target_os = "windows")]
-fn settings_proxy() -> Option<Proxy> {
-    let out = command("reg").args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings"]).stdin(Stdio::null()).output().ok()?;
-    reg_proxy(&String::from_utf8_lossy(&out.stdout))
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn settings_proxy() -> Option<Proxy> { None }
-
-/// `scutil --proxy`: the top-level keys of its dictionary (not the per-interface
-/// `__SCOPED__` ones) and the items of its ExceptionsList. HTTPS, else HTTP, else
-/// SOCKS (v5, the host resolved by the proxy). An automatic (PAC) setup is not read.
-#[cfg(any(target_os = "macos", test))]
-fn scutil_proxy(text: &str) -> Option<Proxy> {
-    let (mut keys, mut exceptions) = (std::collections::HashMap::new(), Vec::new());
-    let (mut depth, mut list) = (0, false);
-    for line in text.lines().map(str::trim) {
-        if line == "}" { depth -= 1; if depth == 1 { list = false } continue }
-        let (k, v) = line.split_once(" : ").unwrap_or((line, ""));
-        if depth == 1 { if v.ends_with('{') { list = k == "ExceptionsList" } else { keys.insert(k, v); } }
-        else if depth == 2 && list { exceptions.push(v) }
-        if line.ends_with('{') { depth += 1 }
+/// None when the environment names a proxy (curl takes that one itself) or there is none.
+fn curl_proxy() -> Option<CurlProxy> {
+    #[cfg(any(target_family = "wasm", target_os = "ios"))]
+    { None }
+    #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+    {
+        use fdl_core::remote::proxy;
+        let r = proxy::route();
+        if r.from == proxy::Source::Env { return None }
+        r.proxies.first().map(|url| CurlProxy { url: url.clone(), bypass: r.bypass.clone(), direct: r.direct })
     }
-    let key = |kind: &str, k: &str| keys.get(&*format!("{kind}{k}")).copied().unwrap_or("");
-    let (kind, scheme) = [("HTTPS", "http"), ("HTTP", "http"), ("SOCKS", "socks5h")].into_iter()
-        .find(|(kind, _)| key(kind, "Enable") == "1" && !key(kind, "Proxy").is_empty())?;
-    let host = key(kind, "Proxy");
-    let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
-    let url = match key(kind, "Port") { "" | "0" => format!("{scheme}://{host}"), port => format!("{scheme}://{host}:{port}") };
-    Some(Proxy { url, bypass: bypass(exceptions) })
 }
 
-/// `reg query` of Internet Settings: ProxyEnable, ProxyServer (`host:port` for
-/// every protocol, or `https=…;http=…;socks=…`) and ProxyOverride. A `socks=`
-/// server is SOCKS v4, as WinINet speaks it.
-#[cfg(any(target_os = "windows", test))]
-fn reg_proxy(text: &str) -> Option<Proxy> {
-    let value = |name: &str| text.lines().find_map(|l| {
-        let mut f = l.split_whitespace();
-        f.next()?.eq_ignore_ascii_case(name).then(|| f.skip(1).collect::<Vec<_>>().join(" "))
-    });
-    let enabled = value("ProxyEnable")?;
-    if u32::from_str_radix(enabled.trim_start_matches("0x"), 16).ok()? == 0 { return None }
-    let server = value("ProxyServer")?;
-    let entries: Vec<(&str, &str)> = server.split(';').map(str::trim).filter(|e| !e.is_empty())
-        .map(|e| if e.contains("://") { ("", e) } else { e.split_once('=').unwrap_or(("", e)) }).collect();
-    let (addr, scheme) = [("https", "http"), ("", "http"), ("http", "http"), ("socks", "socks4a")].into_iter()
-        .find_map(|(p, scheme)| entries.iter().find(|(q, a)| q.eq_ignore_ascii_case(p) && !a.is_empty()).map(|(_, a)| (*a, scheme)))?;
-    let url = if addr.contains("://") { addr.to_string() } else { format!("{scheme}://{addr}") };
-    Some(Proxy { url, bypass: bypass(value("ProxyOverride").as_deref().unwrap_or("").split(';')) })
-}
+/// Whether the automatic check may use the connection: not while offline,
+/// nor on a metered one (a phone's hotspot, Low Data Mode, a data plan).
+/// When the system cannot tell, the connection counts as free.
+mod network {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
+    pub enum Net { Free, Metered, Offline }
 
-/// The system's exceptions as curl's `--noproxy` list, after this machine's own
-/// addresses. `*.lan` and `.lan` become `lan` (curl matches its subdomains too),
-/// `169.254/16` and `10.*` become CIDR ranges; other wildcards and `<local>`
-/// (hosts without a dot) curl cannot say, so those go through the proxy.
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
-fn bypass<'a>(exceptions: impl IntoIterator<Item = &'a str>) -> String {
-    let mut hosts = vec!["localhost".to_string(), "127.0.0.1".into(), "::1".into()];
-    for h in exceptions.into_iter().filter_map(noproxy_host) { if !hosts.contains(&h) { hosts.push(h) } }
-    hosts.join(",")
-}
-
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
-fn noproxy_host(e: &str) -> Option<String> {
-    let e = e.trim().to_ascii_lowercase();
-    if e.is_empty() || e.starts_with('<') { return None }
-    if e == "*" { return Some(e) }
-    if let Some(d) = e.strip_prefix("*.").or_else(|| e.strip_prefix('.')) { return (!d.is_empty() && !d.contains('*')).then(|| d.to_string()) }
-    let (ip, bits) = match e.split_once('/') { Some((ip, b)) => (ip, Some(b.parse::<u32>().ok()?)), None => (&*e, None) };
-    let parts: Vec<&str> = ip.split('.').collect();
-    let num = |p: &str| p.parse::<u8>().is_ok();
-    let cidr = |octets: &[&str], bits: usize| { let mut o = octets.to_vec(); o.resize(4, "0"); format!("{}/{bits}", o.join(".")) };
-    if e.contains('*') {
-        let n = parts.iter().take_while(|p| num(p)).count();
-        return (bits.is_none() && (1..4).contains(&n) && parts[n..].iter().all(|p| *p == "*")).then(|| cidr(&parts[..n], 8 * n));
+    /// Network.framework's path monitor, started on first use; its handler keeps
+    /// the latest answer (0: unknown yet, else a `Net` + 1).
+    #[cfg(target_os = "macos")]
+    pub fn state() -> Net {
+        use std::ffi::c_void;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static NOW: AtomicU8 = AtomicU8::new(0);
+        static START: std::sync::Once = std::sync::Once::new();
+        #[link(name = "Network", kind = "framework")]
+        unsafe extern "C" {
+            fn nw_path_monitor_create() -> *mut c_void;
+            fn nw_path_monitor_set_queue(monitor: *mut c_void, queue: *mut c_void);
+            fn nw_path_monitor_set_update_handler(monitor: *mut c_void, handler: *const c_void);
+            fn nw_path_monitor_start(monitor: *mut c_void);
+            fn nw_path_get_status(path: *mut c_void) -> i32;
+            fn nw_path_is_expensive(path: *mut c_void) -> bool;
+            fn nw_path_is_constrained(path: *mut c_void) -> bool;
+        }
+        unsafe extern "C" {
+            fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *mut c_void;
+            static _NSConcreteGlobalBlock: c_void;
+        }
+        // A block with nothing captured, laid out by hand (the Blocks ABI): global, never copied.
+        #[repr(C)] struct Descriptor { reserved: usize, size: usize }
+        #[repr(C)] struct Block { isa: *const c_void, flags: i32, reserved: i32, invoke: unsafe extern "C" fn(*const Block, *mut c_void), descriptor: *const Descriptor }
+        unsafe extern "C" fn changed(_: *const Block, path: *mut c_void) {
+            let net = unsafe {
+                // nw_path_status_satisfied = 1
+                if nw_path_get_status(path) != 1 { Net::Offline } else if nw_path_is_expensive(path) || nw_path_is_constrained(path) { Net::Metered } else { Net::Free }
+            };
+            NOW.store(net as u8 + 1, Ordering::Relaxed);
+        }
+        START.call_once(|| unsafe {
+            static DESCRIPTOR: Descriptor = Descriptor { reserved: 0, size: std::mem::size_of::<Block>() };
+            let block = Box::leak(Box::new(Block { isa: &raw const _NSConcreteGlobalBlock, flags: 1 << 28, reserved: 0, invoke: changed, descriptor: &DESCRIPTOR }));
+            let monitor = nw_path_monitor_create();
+            if monitor.is_null() { return }
+            nw_path_monitor_set_queue(monitor, dispatch_get_global_queue(0, 0));
+            nw_path_monitor_set_update_handler(monitor, block as *const Block as *const c_void);
+            nw_path_monitor_start(monitor);
+        });
+        // The first answer comes at once, on another thread.
+        for _ in 0..20 { if NOW.load(Ordering::Relaxed) != 0 { break } std::thread::sleep(std::time::Duration::from_millis(25)); }
+        match NOW.load(Ordering::Relaxed) { 2 => Net::Metered, 3 => Net::Offline, _ => Net::Free }
     }
-    match bits { Some(b) if parts.len() < 4 && parts.iter().all(|p| num(p)) => Some(cidr(&parts, b as usize)), _ => Some(e) }
+
+    /// The internet connection profile's cost: Fixed and Variable are metered,
+    /// as are roaming and a plan over its limit; no profile, offline.
+    #[cfg(target_os = "windows")]
+    pub fn state() -> Net {
+        use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        let Ok(profile) = NetworkInformation::GetInternetConnectionProfile() else { return Net::Offline };
+        let Ok(cost) = profile.GetConnectionCost() else { return Net::Free };
+        let kind = cost.NetworkCostType().unwrap_or(NetworkCostType::Unknown);
+        if kind == NetworkCostType::Fixed || kind == NetworkCostType::Variable || cost.Roaming().unwrap_or(false) || cost.OverDataLimit().unwrap_or(false) { Net::Metered } else { Net::Free }
+    }
+
+    /// NetworkManager's view, when it runs: Metered 1 (yes) or 3 (guessed yes);
+    /// Connectivity 1 (none).
+    #[cfg(target_os = "linux")]
+    pub fn state() -> Net {
+        let property = |name: &str| -> Option<u32> {
+            let out = std::process::Command::new("busctl").args(["get-property", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", name])
+                .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+            String::from_utf8_lossy(&out.stdout).trim().strip_prefix("u ")?.parse().ok()
+        };
+        if property("Connectivity") == Some(1) { Net::Offline } else if matches!(property("Metered"), Some(1 | 3)) { Net::Metered } else { Net::Free }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    pub fn state() -> Net { Net::Free }
 }
 
 /// A command that opens no console window on Windows.
@@ -712,16 +1126,25 @@ fn team(app: &Path) -> Option<String> {
     (id != "not set" && !id.is_empty()).then(|| id.to_string())
 }
 
+/// Signed for distribution outside the App Store (`Authority=Developer ID Application: …`).
+#[cfg(target_os = "macos")]
+fn developer_id(app: &Path) -> bool {
+    let Ok(out) = Command::new("/usr/bin/codesign").args(["-d", "-vv"]).arg(app).stdin(Stdio::null()).output() else { return false };
+    String::from_utf8_lossy(&out.stderr).lines().any(|l| l.starts_with("Authority=Developer ID Application"))
+}
+
 /// Waits for `pid` to exit, swaps the bundles (putting the old one back if the
 /// new one cannot move in) and opens whichever is in place. The new bundle goes
 /// in at `dest`: the running one's path, or Quiet.app beside an old quiet.md.app
 /// (the app's name before 0.2.1). `open` starts apps without the caller's
 /// environment, so a copy run with its own library (`QUIET_MD_HOME`) or update
-/// folder gets them back through `--env`.
+/// folder gets them back through `--env` ([`relaunch_args`]). The wait is a read of
+/// [`exit_pipe`]: it ends the moment this process does.
 #[cfg(target_os = "macos")]
 const SWAP: &str = r#"pid=$1 app=$2 new=$3 old=$4 dest=$5
 shift 5
-while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+read -r _
+while kill -0 "$pid" 2>/dev/null; do sleep 0.01; done
 if mv "$app" "$old"; then
   if mv "$new" "$dest"; then rm -rf "$old"; else mv "$old" "$app"; dest=$app; fi
 else dest=$app; fi
@@ -773,6 +1196,32 @@ fn renamed(app: &Path) -> PathBuf {
     if old && std::fs::symlink_metadata(&dest).is_err() { dest } else { app.to_path_buf() }
 }
 
+/// A pipe's reading end that sees the end of the file when this process exits: the writing end
+/// is held here until then (no child inherits it: Rust opens pipes close-on-exec). The helper
+/// reads it instead of looking every 0.2 s whether this process is still there.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn exit_pipe() -> Result<Stdio, String> {
+    static HELD: std::sync::Mutex<Vec<std::io::PipeWriter>> = std::sync::Mutex::new(Vec::new());
+    let (read, write) = std::io::pipe().map_err(|e| e.to_string())?;
+    HELD.lock().map_err(|e| e.to_string())?.push(write);
+    Ok(read.into())
+}
+
+/// `open`'s arguments for the new version: this copy's own settings (`QUIET_*`: its library,
+/// update folder, cloud home…) through `--env`. A scripted devtools copy also passes its `FDL_*` and `HOME`
+/// and opens it in the background (`-g`, no focus taken), its output to `FDL_RELAUNCH_LOG`.
+#[cfg(target_os = "macos")]
+fn relaunch_args() -> Vec<String> {
+    let scripted = cfg!(feature = "devtools") && crate::devtools::scripted();
+    let mut args: Vec<String> = std::env::vars().filter(|(k, _)| k.starts_with("QUIET_") || scripted && (k.starts_with("FDL_") || k == "HOME"))
+        .flat_map(|(k, v)| ["--env".to_string(), format!("{k}={v}")]).collect();
+    if scripted {
+        args.push("-g".into());
+        if let Ok(log) = std::env::var("FDL_RELAUNCH_LOG") { args.extend(["--stdout".into(), log.clone(), "--stderr".into(), log]); }
+    }
+    args
+}
+
 #[cfg(target_os = "macos")]
 fn start_installer(new: &Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
@@ -792,25 +1241,142 @@ fn start_installer(new: &Path) -> Result<(), String> {
     }
     let _ = std::fs::remove_dir(&probe);
     let old = parent.join(format!(".quiet.md-old-{}.app", fdl_core::vfs::process_id()));
-    let env = ["QUIET_MD_HOME", "QUIET_MD_UPDATE_URL"].into_iter()
-        .filter_map(|k| std::env::var(k).ok().map(|v| ["--env".to_string(), format!("{k}={v}")])).flatten();
+    let env = relaunch_args();
     Command::new("/bin/sh").arg("-c").arg(SWAP).arg("sh")
         .arg(fdl_core::vfs::process_id().to_string()).arg(&app).arg(new).arg(&old).arg(renamed(&app)).args(env)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .stdin(exit_pipe()?).stdout(Stdio::null()).stderr(Stdio::null())
         .process_group(0).spawn().map(drop).map_err(|e| e.to_string())
 }
 
-/// PowerShell waits for this process, then runs the installer silently;
-/// `/UPDATE=1` makes it start the app again (packaging/windows/quiet-md.iss).
+/// Windows' restart: this same program again, `--update-swap` (`swap_main`), started at the click.
+/// Already running and looked over by Defender, it is up in milliseconds, before this process
+/// has quit; PowerShell took 0.3 s, and Defender's look at an encoded command line up to 1.2 s.
 #[cfg(target_os = "windows")]
 fn start_installer(setup: &Path) -> Result<(), String> {
-    let quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-    let script = format!(
-        "Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Process -FilePath {} -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/UPDATE=1'",
-        fdl_core::vfs::process_id(), quote(&setup.to_string_lossy()));
-    command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+    let dir = setup.parent().ok_or("parent")?;
+    let version = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let swap = std::env::var("QUIET_MD_UPDATE_SWAP").ok().is_none_or(|v| v != "0");
+    let files = if swap && dir.join("files.ok").is_file() && dir.join("files").is_dir() { dir.join("files") } else { PathBuf::new() };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let app = exe.parent().ok_or("app")?;
+    command(&exe).arg("--update-swap").arg(fdl_core::vfs::process_id().to_string()).arg(setup).arg(&files).arg(app).arg(&version)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .spawn().map(drop).map_err(|e| e.to_string())
+}
+
+/// Windows: `quiet_md.exe --update-swap <pid> <setup> <files> <app> <version>`, the restart's
+/// helper. Settles whether the staged files (`unpack_setup`) can go in while the old copy quits,
+/// waits for it, moves them into the install folder and the old ones aside into
+/// `.update-old-<pid>` (renaming a running program is allowed, this one included), starts the new
+/// version and brings the uninstaller's entry up to it (version, size, date); the uninstaller's
+/// own record still holds, as the files are the same ones. Only when both installs agree on what
+/// they register (`registration`, packaging/windows/quiet-md.iss) and the new one adds nothing;
+/// anything that fails puts back what moved and runs the installer silently as before
+/// (`/UPDATE=1` starts the app again). `QUIET_MD_UPDATE_SWAP=0` always runs it (testing).
+#[cfg(target_os = "windows")]
+pub fn swap_main(args: &[std::ffi::OsString]) -> i32 {
+    let [pid, setup, files, app, version] = args else { return 2 };
+    let pid: u32 = pid.to_string_lossy().parse().unwrap_or(0);
+    let (setup, files, app, version) = (PathBuf::from(setup), PathBuf::from(files), PathBuf::from(app), version.to_string_lossy().into_owned());
+    let note = |m: &str| crate::logging::append(&format!("update: {m}"));
+    let installer = || { if let Err(e) = command(&setup).args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/UPDATE=1"]).spawn() { note(&format!("the installer did not start: {e}")) } };
+    let mark = |d: &Path| std::fs::read_to_string(d.join("registration")).map(|s| s.trim().to_owned());
+    let names = (|| -> Result<Vec<std::ffi::OsString>, String> {
+        if files.as_os_str().is_empty() { return Err(String::new()) }
+        if !app.join("unins000.exe").is_file() { return Err("no uninstaller beside the app".into()) }
+        let installed = mark(&app).map_err(|_| "the installed copy predates swapping")?;
+        if mark(&files).map_err(|e| e.to_string())? != installed { return Err("the new version registers something else".into()) }
+        let names: Vec<_> = std::fs::read_dir(&files).map_err(|e| e.to_string())?.flatten().map(|e| e.file_name()).collect();
+        if let Some(n) = names.iter().find(|n| !app.join(n).exists()) { return Err(format!("the new version adds {}", n.to_string_lossy())) }
+        Ok(names)
+    })();
+    wait_exit(pid);
+    let names = match names {
+        Ok(names) => names,
+        Err(why) => { if !why.is_empty() { note(&format!("not moving the new files in ({why}); running the installer")) } installer(); return 0 }
+    };
+    let t = std::time::Instant::now();
+    let old = app.join(format!(".update-old-{pid}"));
+    let (mut moved, mut placed) = (vec![], vec![]);
+    let result = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(&old)?;
+        for n in &names {
+            std::fs::rename(app.join(n), old.join(n))?; moved.push(n);
+            std::fs::rename(files.join(n), app.join(n))?; placed.push(n);
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        for n in placed { let _ = std::fs::rename(app.join(n), files.join(n)); }
+        for n in moved { let _ = std::fs::rename(old.join(n), app.join(n)); }
+        let _ = std::fs::remove_dir_all(&old);
+        note(&format!("moving the new files in failed ({e}); running the installer"));
+        installer();
+        return 0
+    }
+    if let Err(e) = Command::new(app.join("quiet_md.exe")).current_dir(&app).spawn() { note(&format!("the new version did not start: {e}")) }
+    let swapped = t.elapsed().as_millis();
+    if let Err(e) = register(&app, &version, &old) { note(&format!("the uninstaller's entry still says the old version: {e}")) }
+    // What moved aside goes once this helper, running from there, has quit (`tidy_moved_aside`).
+    let _ = std::fs::remove_dir_all(&files);
+    let _ = std::fs::remove_file(files.with_file_name("files.ok"));
+    note(&format!("{version} moved in and started in {swapped} ms"));
+    0
+}
+
+/// Windows: returns once process `pid` has exited (at once when it is gone already).
+#[cfg(target_os = "windows")]
+fn wait_exit(pid: u32) {
+    use windows::Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE}};
+    let Ok(h) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else { return };
+    unsafe { WaitForSingleObject(h, INFINITE); let _ = CloseHandle(h); }
+}
+
+/// Windows: the uninstaller's entry (Settings › Apps) of the install in `app` says `version`, as
+/// the installer would have left it: name, version, date, size. HKCU for a per-user install, HKLM
+/// when installed for everyone and this user may write there.
+#[cfg(target_os = "windows")]
+fn register(app: &Path, version: &str, aside: &Path) -> Result<(), String> {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{59DC98EE-A136-40C9-A7BD-EB0CC50E37C2}_is1";
+    fn size(d: &Path, skip: &Path) -> u64 {
+        std::fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.path() != skip)
+            .map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { size(&e.path(), skip) } else { e.metadata().map_or(0, |m| m.len()) }).sum()
+    }
+    let here = |l: &str| l.trim_end_matches('\\').eq_ignore_ascii_case(app.to_string_lossy().trim_end_matches('\\'));
+    let mut found = false;
+    for root in [windows_registry::CURRENT_USER, windows_registry::LOCAL_MACHINE] {
+        let Ok(k) = root.options().read().write().open(KEY) else { continue };
+        if !k.get_string("InstallLocation").is_ok_and(|l| here(&l)) { continue }
+        found = true;
+        let e = |e: windows_registry::Result<()>| e.map_err(|e| e.to_string());
+        if let (Ok(name), Ok(was)) = (k.get_string("DisplayName"), k.get_string("DisplayVersion")) && !was.is_empty() { e(k.set_string("DisplayName", name.replace(&was, version)))? }
+        e(k.set_string("DisplayVersion", version))?;
+        let now = unsafe { GetLocalTime() };
+        e(k.set_string("InstallDate", format!("{:04}{:02}{:02}", now.wYear, now.wMonth, now.wDay)))?;
+        let mut v = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (v.next().unwrap_or(0), v.next().unwrap_or(0));
+        for n in ["MajorVersion", "VersionMajor"] { e(k.set_u32(n, major))? }
+        for n in ["MinorVersion", "VersionMinor"] { e(k.set_u32(n, minor))? }
+        e(k.set_u32("EstimatedSize", (size(app, aside) / 1024) as u32))?;
+    }
+    if found { Ok(()) } else { Err("no entry for this folder".into()) }
+}
+
+/// Windows: what an in-app update moved aside goes at the next launch, once the helper that moved
+/// it (running from there until it has started this copy and written the uninstaller's entry) has
+/// quit: tried for up to a minute.
+#[cfg(target_os = "windows")]
+fn tidy_moved_aside() {
+    let Some(app) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
+    let Ok(entries) = std::fs::read_dir(&app) else { return };
+    for e in entries.flatten() {
+        if !e.file_name().to_string_lossy().starts_with(".update-old-") { continue }
+        for _ in 0..120 {
+            if std::fs::remove_dir_all(e.path()).is_ok() || !e.path().exists() { break }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
 }
 
 /// The runtime supplies APPIMAGE and APPDIR; extracted tarballs and distro packages
@@ -828,7 +1394,8 @@ fn appimage() -> Option<PathBuf> {
 const SWAP_APPIMAGE: &str = r#"pid=$1 app=$2 stage=$3 identity=$4
 shift 4
 trap '' HUP
-while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+read -r _
+while kill -0 "$pid" 2>/dev/null; do sleep 0.01; done
 # Another running copy may have updated the same file while we waited.
 if [ "$(stat -Lc '%d:%i' -- "$app")" != "$identity" ]; then rm -rf -- "$stage"; exit 0; fi
 if ! mv -f -- "$stage/new.AppImage" "$app"; then
@@ -870,11 +1437,11 @@ fn start_installer(new: &Path) -> Result<(), String> {
         Command::new("/bin/sh").arg("-c").arg(SWAP_APPIMAGE).arg("sh")
             .arg(fdl_core::vfs::process_id().to_string()).arg(&app).arg(&stage).arg(identity).args(std::env::args_os().skip(1))
             .env_remove("APPIMAGE").env_remove("APPDIR").env_remove("ARGV0").env_remove("OWD").env_remove("XLOCALEDIR")
-            .current_dir(parent).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .current_dir(parent).stdin(exit_pipe()?).stdout(Stdio::null()).stderr(Stdio::null())
             .process_group(0).spawn().map(drop).map_err(|e| e.to_string())
     })();
+    // The staged package stays: the new version's first launch removes it (`tidy`).
     if result.is_err() { let _ = std::fs::remove_dir_all(&stage); }
-    else { let _ = std::fs::remove_dir_all(updates_dir()); }
     result
 }
 
@@ -883,69 +1450,8 @@ fn start_installer(_: &Path) -> Result<(), String> { Err("unsupported".into()) }
 
 #[cfg(test)]
 mod tests {
-    use super::{download_verified, newer, offers, policy_comment, reg_proxy, required_version, scutil_proxy, signed, uncached, validate, verify_policy, Manifest, Policy, Proxy};
-
-    fn proxy(url: &str, bypass: &str) -> Option<Proxy> { Some(Proxy { url: url.into(), bypass: bypass.into() }) }
-
-    #[test]
-    fn macos_proxy_settings() {
-        let clash = "<dictionary> {
-  ExceptionsList : <array> {
-    0 : *.local
-    1 : 169.254/16
-    2 : 192.168.0.0/16
-    3 : 10.*
-    4 : example.com
-    5 : *foo*
-  }
-  ExcludeSimpleHostnames : 1
-  FTPPassive : 1
-  HTTPEnable : 1
-  HTTPPort : 7890
-  HTTPProxy : 127.0.0.1
-  HTTPSEnable : 1
-  HTTPSPort : 7891
-  HTTPSProxy : 127.0.0.1
-  SOCKSEnable : 1
-  SOCKSPort : 7892
-  SOCKSProxy : 127.0.0.1
-  __SCOPED__ : <dictionary> {
-    en0 : <dictionary> {
-      HTTPSEnable : 1
-      HTTPSPort : 1
-      HTTPSProxy : scoped.example
-    }
-  }
-}
-";
-        let bypass = "localhost,127.0.0.1,::1,local,169.254.0.0/16,192.168.0.0/16,10.0.0.0/8,example.com";
-        assert_eq!(scutil_proxy(clash), proxy("http://127.0.0.1:7891", bypass));
-        let http = clash.replace("HTTPSEnable : 1\n  HTTPSPort", "HTTPSEnable : 0\n  HTTPSPort");
-        assert_eq!(scutil_proxy(&http), proxy("http://127.0.0.1:7890", bypass));
-        let socks = "<dictionary> {\n  SOCKSEnable : 1\n  SOCKSPort : 1080\n  SOCKSProxy : ::1\n}\n";
-        assert_eq!(scutil_proxy(socks), proxy("socks5h://[::1]:1080", "localhost,127.0.0.1,::1"));
-        // No proxy: only the defaults (this Mac mini's own output), or an automatic one.
-        assert_eq!(scutil_proxy("<dictionary> {\n  ExceptionsList : <array> {\n    0 : *.local\n    1 : 169.254/16\n  }\n  FTPPassive : 1\n}\n"), None);
-        assert_eq!(scutil_proxy("<dictionary> {\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : http://127.0.0.1/pac\n}\n"), None);
-        assert_eq!(scutil_proxy(""), None);
-    }
-
-    #[test]
-    fn windows_proxy_settings() {
-        let reg = |enable: &str, server: &str| format!("\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n    \
-            ProxyEnable    REG_DWORD    {enable}\r\n    ProxyServer    REG_SZ    {server}\r\n    \
-            ProxyOverride    REG_SZ    localhost;127.*;10.*;172.16.*;192.168.*;*.lan;<local>\r\n");
-        let bypass = "localhost,127.0.0.1,::1,127.0.0.0/8,10.0.0.0/8,172.16.0.0/16,192.168.0.0/16,lan";
-        assert_eq!(reg_proxy(&reg("0x1", "127.0.0.1:7890")), proxy("http://127.0.0.1:7890", bypass));
-        assert_eq!(reg_proxy(&reg("0x0", "127.0.0.1:7890")), None);
-        assert_eq!(reg_proxy(&reg("0x1", "http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080")), proxy("http://127.0.0.1:8443", bypass));
-        assert_eq!(reg_proxy(&reg("0x1", "http=127.0.0.1:8080;socks=127.0.0.1:1080")), proxy("http://127.0.0.1:8080", bypass));
-        assert_eq!(reg_proxy(&reg("0x1", "socks=127.0.0.1:1080")), proxy("socks4a://127.0.0.1:1080", bypass));
-        assert_eq!(reg_proxy(&reg("0x1", "socks5://127.0.0.1:1080")), proxy("socks5://127.0.0.1:1080", bypass));
-        assert_eq!(reg_proxy(&reg("0x1", "ftp=127.0.0.1:21")), None);
-        // Enabled once, the server since cleared: no ProxyServer line at all.
-        assert_eq!(reg_proxy("    ProxyEnable    REG_DWORD    0x1\r\n"), None);
-    }
+    use super::{backoff, drop_newer, every, stale, toast_due, woke, EVERY, LOOK_EVERY, download_verified, newer, newest_staged, offers, part_name, policy_comment, required_version, signed, stage_package, tidy_in, uncached, validate, verified, verify_policy, Manifest, Policy};
+    use std::time::Duration;
 
     #[test]
     fn versions_compare_numerically() {
@@ -956,6 +1462,13 @@ mod tests {
         assert!(!newer("0.1.3.0", "0.1.3"));
         assert!(!newer("0.1.2", "0.1.3"));
         assert!(!newer("0.1.x", "0.1.3"));
+        // A release candidate comes before the release it leads up to, and
+        // after the one before it.
+        assert!(!newer("0.1.15-rc.1", "0.1.15-rc.1"));
+        assert!(newer("0.1.15-rc.1", "0.1.14"));
+        assert!(!newer("0.1.15-rc.2", "0.1.15-rc.1"));
+        assert!(newer("0.1.15", "0.1.15-rc.1"));
+        assert!(!newer("0.1.15-rc.1", "0.1.15"));
     }
 
     // A throwaway key (not the release key) and its signature of b"quiet.md" as quiet-md-0.2.0-macos-arm64.zip.
@@ -1005,7 +1518,7 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
     fn a_package_that_does_not_match_is_fetched_again_past_caches() {
         let key = minisign_verify::PublicKey::from_base64(TEST_KEY).unwrap();
         let name = "quiet-md-0.2.0-macos-arm64.zip";
-        let dir = fdl_core::vfs::temp_dir().join(format!("quiet-update-test-{}", uuid::Uuid::new_v4()));
+        let dir = fdl_core::vfs::TestDir::new("quiet-update-test");
         std::fs::create_dir_all(&dir).unwrap();
         let part = dir.join(format!("{name}.part"));
         // A stale copy first (a cache's), then the real one.
@@ -1026,6 +1539,127 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
         assert!(err.ends_with("(signature)"), "{err}");
         assert_eq!(std::fs::read(&part).unwrap(), b"quiet.mD", "the second copy stays to look at (the next download clears it)");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn temp() -> fdl_core::vfs::TestDir {
+        let dir = fdl_core::vfs::TestDir::new("quiet-update-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_staged_package_is_reused_and_a_bad_one_discarded() {
+        let key = minisign_verify::PublicKey::from_base64(TEST_KEY).unwrap();
+        let name = "quiet-md-0.2.0-macos-arm64.zip";
+        let root = temp();
+        let dir = root.join("0.2.0");
+        // The first time: downloaded, staged with its manifest, no partial file left.
+        let (url, seen) = serve(vec![b"quiet.md"]);
+        let m = manifest("0.2.0", &url, name);
+        assert_eq!(stage_package(&m, &dir, name, &key, true), Ok(dir.join(name)));
+        assert_eq!(seen.join().unwrap().len(), 1);
+        assert!(verified(&dir.join(name), &m, name, &key));
+        assert!(!dir.join(part_name(name)).exists());
+        assert_eq!(newest_staged(&root, "0.1.9"), Some(m.clone()), "a later launch finds it");
+        assert_eq!(newest_staged(&root, "0.2.0"), None, "not once it runs that version");
+        // Again (a later launch, the server gone): no request, the same file.
+        assert_eq!(stage_package(&m, &dir, name, &key, true), Ok(dir.join(name)));
+        assert_eq!(stage_package(&m, &dir, name, &key, false), Ok(dir.join(name)));
+        // Tampered with on disk: discarded, manifest and all, rather than installed.
+        std::fs::write(dir.join(name), b"quiet.mD").unwrap();
+        assert!(stage_package(&m, &dir, name, &key, false).is_err());
+        assert!(!dir.join(name).exists() && !dir.join("manifest.json").exists());
+        assert_eq!(newest_staged(&root, "0.1.9"), None);
+        // Signed by nobody we know, twice: nothing stays, not even the partial file.
+        let (url, seen) = serve(vec![b"quiet.mD", b"quiet.mD"]);
+        let err = stage_package(&manifest("0.2.0", &url, name), &dir, name, &key, true).unwrap_err();
+        assert_eq!(seen.join().unwrap().len(), 2);
+        assert!(err.ends_with("(signature)"), "{err}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn launches_keep_only_the_newest_staged_version() {
+        let root = temp();
+        let put = |path: &str, text: &str| { let p = root.join(path); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, text).unwrap(); };
+        let m = |v: &str| serde_json::to_string(&manifest(v, &format!("https://github.com/10166/quiet-md/releases/download/v{v}/quiet-md-{v}-macos-arm64.zip"), "x")).unwrap();
+        put("0.2.0/manifest.json", &m("0.2.0"));
+        put("0.2.0/quiet-md-0.2.0-macos-arm64.zip", "old");
+        put("0.3.0/manifest.json", &m("0.3.0"));
+        put("0.3.0/quiet-md-0.3.0-macos-arm64.zip", "superseded");
+        put("0.3.0/app-41/Quiet.app/Contents/Info.plist", "a running copy's, about to install");
+        put("0.4.0/manifest.json", &m("0.4.0"));
+        put("0.4.0/quiet-md-0.4.0-macos-arm64.zip", "newest");
+        put("0.4.0/quiet-md-0.4.0-macos-arm64.zip.part-41", "still downloading");
+        put("0.4.0/quiet-md-0.4.0-macos-arm64.zip.part-42", "left by a crash");
+        put("0.4.0/app-42/Quiet.app/Contents/Info.plist", "left by a copy that quit");
+        // A folder named for another version than its manifest says is not trusted.
+        put("0.9.0/manifest.json", &m("0.4.0"));
+        // The layout before per-version folders.
+        put("quiet-md-0.2.0-macos-arm64.zip", "loose");
+        put("app/quiet.md.app/Contents/Info.plist", "loose");
+        tidy_in(&root, "0.2.1", |pid| pid == 41);
+        let mut left: Vec<String> = walkdir(&root);
+        left.sort();
+        assert_eq!(left, ["0.3.0/app-41/Quiet.app/Contents/Info.plist", "0.4.0/manifest.json", "0.4.0/quiet-md-0.4.0-macos-arm64.zip", "0.4.0/quiet-md-0.4.0-macos-arm64.zip.part-41"]);
+        // Updated to 0.4.0: nothing staged is newer, so it all goes once its copy quits.
+        tidy_in(&root, "0.4.0", |_| false);
+        assert!(walkdir(&root).is_empty(), "{:?}", walkdir(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn walkdir(root: &std::path::Path) -> Vec<String> {
+        fn go(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                if e.path().is_dir() { go(&e.path(), root, out) } else { out.push(e.path().strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")) }
+            }
+        }
+        let mut out = vec![];
+        go(root, root, &mut out);
+        out
+    }
+
+    #[test]
+    fn looks_again_soon_after_a_release() {
+        // hourly with a window in front, every 6h behind
+        assert_eq!(every(true), Duration::from_secs(3600));
+        assert_eq!(every(false), Duration::from_secs(6 * 3600));
+        // a window coming forward: not before the first look, nor within the hour of the last
+        assert!(!stale(None));
+        assert!(!stale(Some(Duration::from_secs(59 * 60))));
+        assert!(stale(Some(EVERY)));
+        // waking: a five-minute timer that took far longer by the wall clock
+        assert!(!woke(None));
+        assert!(!woke(Some(LOOK_EVERY + Duration::from_secs(5))));
+        assert!(woke(Some(Duration::from_secs(3 * 3600))));
+    }
+
+    #[test]
+    fn going_back_drops_the_later_packages() {
+        let root = fdl_core::vfs::TestDir::new("quiet-drop-newer");
+        for v in ["0.2.4", "0.2.5", "0.2.6", "notes"] { std::fs::create_dir_all(root.join(v)).unwrap(); }
+        drop_newer(&root, "0.2.4");
+        let mut left: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["0.2.4", "notes"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_ready_toast_comes_once_per_version() {
+        assert!(toast_due("", "0.2.7", false));
+        assert!(!toast_due("0.2.7", "0.2.7", false));
+        assert!(toast_due("0.2.7", "0.2.8", false));
+        assert!(!toast_due("", "0.2.7", true));
+    }
+
+    #[test]
+    fn failures_back_off_up_to_the_usual_interval() {
+        let mins: Vec<u64> = (1..=7).map(|n| backoff(n).as_secs() / 60).collect();
+        assert_eq!(mins, [10, 30, 60, 60, 60, 60, 60]);
+        assert_eq!(backoff(0), Duration::from_secs(600));
+        assert!(backoff(u32::MAX) <= super::EVERY);
     }
 
     #[test]
@@ -1100,7 +1734,7 @@ FuE4L1zQnqL1nA/5xffpEtZyK2ca882Q1joA5X11poZ1xezdAlEMfn/36MJc5C60clQFec4vQf66MoxP
         assert!(!signed(b"quiet.md", &sig, "quiet-md-0.2.0-macos-arm64.zip", &key));
         // Not JSON, or a manifest from before policies existed.
         assert!(verify_policy(b"<html>not found</html>", &key).is_none());
-        let manifest = serde_json::json!({ "version": "0.2.0", "url": "https://download.quiet.md/v0.2.0/quiet-md-0.2.0-macos-arm64.zip", "size": 8, "signature": TEST_SIG }).to_string();
+        let manifest = serde_json::json!({ "version": "0.2.0", "url": "https://github.com/10166/quiet-md/releases/download/v0.2.0/quiet-md-0.2.0-macos-arm64.zip", "size": 8, "signature": TEST_SIG }).to_string();
         assert!(verify_policy(manifest.as_bytes(), &key).is_none());
     }
 
@@ -1142,7 +1776,7 @@ mod linux_tests {
     #[test]
     fn appimage_swap_waits_preserves_arguments_and_recovers() {
         for case in ["success", "failed-launch", "concurrent", "missing-stage"] {
-            let root = fdl_core::vfs::temp_dir().join(format!("quiet update 中文 {}", uuid::Uuid::new_v4()));
+            let root = fdl_core::vfs::TestDir::new("quiet update 中文");
             let stage = root.join("stage with spaces");
             std::fs::create_dir_all(&stage).unwrap();
             let app = root.join("quiet $name.AppImage");

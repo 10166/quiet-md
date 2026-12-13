@@ -20,6 +20,8 @@ fn block_line(b: &Value) -> String {
     format!("{:<12} {indent}{kind:<8} {}\n", s(b, "ref"), one_line(&s(b, "text"), 160))
 }
 
+fn onoff(v: &Value) -> &'static str { if v.as_bool() == Some(true) { "on" } else { "off" } }
+
 fn size(n: u64) -> String { if n >= 1000 { format!("{:.1}k", n as f64 / 1000.) } else { n.to_string() } }
 
 fn cell(v: &Value, k: &str) -> String { s(v, k).replace('|', "\\|").replace('\n', " ") }
@@ -35,7 +37,7 @@ pub fn text(op: &str, v: &Value) -> String {
                 // A top-level folder: where it is on disk, and whether it opens.
                 let state = match e.get("documents") { Some(n) => format!("{n} documents{}", if e.get("default").is_some() { ", new documents go here" } else { "" }), None => format!("unavailable: {}", s(e, "error")) };
                 o += &format!("{}/  ({state})  {}\n", s(e, "path"), s(e, "dir"));
-            } else if s(e, "kind") == "folder" { o += &format!("{}/\n", s(e, "path")); } else { o += &format!("{}  [{}] {}{mark}\n", s(e, "path"), s(e, "kind"), s(e, "modified")); }
+            } else if s(e, "kind") == "folder" { o += &format!("{}/{mark}\n", s(e, "path")); } else { o += &format!("{}  [{}] {}{mark}\n", s(e, "path"), s(e, "kind"), s(e, "modified")); }
         },
         "find" => {
             let res: Vec<&Value> = list(v, "results").collect();
@@ -158,12 +160,74 @@ pub fn text(op: &str, v: &Value) -> String {
             o += &format!("{} documents, {} issues\n", s(v, "documents"), issues.len());
             for i in issues { o += &format!("{:<14} {}  {}\n", s(i, "code"), s(i, "path"), s(i, "message")); }
         }
+        "path" => o += &format!("{}\n", s(v, if s(v, "print") == "relative" { "relative" } else { "file" })),
+        "trash_purge" => for t in list(v, "purge") { o += &format!("deleting for good: {}/{}  ({})\n", s(t, "folder"), s(t, "title"), s(t, "id")); },
+        "settings" => {
+            for f in list(v, "folders") { o += &format!("{}  trash kept {} days, {} versions kept per document\n", s(f, "folder"), s(f, "trash_days"), s(f, "history_limit")); }
+            if v["quick_note_folder"].is_string() { o += &format!("quick notes go to {}\n", s(v, "quick_note_folder")); }
+            for part in ["editing", "privacy"] {
+                let Some(e) = v[part].as_object() else { continue };
+                o += &format!("{part}\n");
+                for (k, x) in e { o += &format!("  {k:<20} {}\n", x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())); }
+            }
+        }
+        "assets" | "assets_clean" => {
+            let all: Vec<&Value> = list(v, "unused").collect();
+            o += &format!("{} unused file(s), {}\n", all.len(), size(all.iter().map(|x| x["size"].as_u64().unwrap_or(0)).sum()));
+            for x in all { o += &format!("  {}  {}\n", s(x, "path"), size(x["size"].as_u64().unwrap_or(0))); }
+        }
+        "board_act" => o += &format!("{} {}{}\n", s(v, "action"), if v["changed"] == true { "done" } else { "changed nothing" }, v["added"].as_array().map(|l| format!(": {}", l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))).unwrap_or_default()),
+        "board_set" => o += &format!("{} {}\n", if v["changed"] == true { "set" } else { "unchanged:" }, v["set"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default()),
+        "tidy_spacing" => o += &format!("added {} space(s) in {}\n", s(v, "spaces"), s(v, "path")),
+        "replace_text" => o += &format!("replaced {} in {}\n", s(v, "replaced"), s(v, "path")),
+        "comments" => {
+            let thread = |o: &mut String, t: &Value| {
+                let on = match s(t, "anchor").as_str() { "page" => "全文".to_string(), "deleted" => format!("原文已删除「{}」", one_line(&s(t, "quote"), 40)), _ => format!("{} 「{}」", refs(&t["refs"]), one_line(&s(t, "quote"), 40)) };
+                *o += &format!("{}  {}  {}\n", s(t, "id"), if s(t, "status") == "solved" { "✓ solved" } else { "open" }, on);
+                for r in list(t, "replies") { *o += &format!("    {}: {}\n", s(r, "author"), one_line(&s(r, "text"), 120)); }
+            };
+            if v.get("documents").is_some() {
+                for d in list(v, "documents") { o += &format!("{}\n", s(d, "path")); for t in list(d, "comments") { thread(&mut o, t); } }
+                if list(v, "documents").count() == 0 { o += "no comments\n"; }
+            } else {
+                for t in list(v, "comments") { thread(&mut o, t); }
+                if list(v, "comments").count() == 0 { o += "no comments\n"; }
+            }
+        }
+        "comment_add" => o += &format!("commented {} on {}\n", s(&v["added"], "id"), s(v, "path")),
+        "comment_reply" | "comment_edit" | "comment_react" | "comment_solve" | "comment_reopen" | "comment_delete" => o += &format!("{} {}{}\n", s(v, "id"), if v["deleted"] == true { "deleted" } else { "done" }, if v["deleted"] == true { String::new() } else { format!(" ({})", s(&v["comment"], "status")) }),
+        "export" => {
+            o += &format!("exported {} → {}\n", s(v, "path"), s(v, "file"));
+            if v["assets"].is_string() { o += &format!("pictures and files in {}\n", s(v, "assets")); }
+            if v["missing"].as_u64().unwrap_or(0) > 0 { o += &format!("{} picture(s) or file(s) could not be copied\n", s(v, "missing")); }
+        }
+        "version_save" | "version_label" | "version_delete" | "version_copy" | "convert" => {}
+        "info" => {
+            o += &format!("{}  [{}]  in {}\n", s(v, "path"), s(v, "kind"), s(v, "folder"));
+            if v.get("words").is_some() { o += &format!("{} words, {} characters, {} bytes, {} versions kept, rev {}\n", s(v, "words"), s(v, "chars"), s(v, "size"), s(v, "versions"), s(v, "rev")); }
+            if v.get("documents").is_some() { o += &format!("{} documents, {} folders inside\n", s(v, "documents"), s(v, "folders")); }
+            o += &format!("created {}, modified {}{}\n", s(v, "created"), s(v, "modified"), if v["pinned"] == true { ", pinned" } else { "" });
+            if v["disk"].is_string() { o += &format!("on disk: {}\n", s(v, "disk")); }
+        }
+        "props" => {
+            o += &format!("{}\n  icon {}\n  cover {}\n  width {}\n  reading {}\n  references {}\n  outline {}\n  info row {}\n", s(v, "path"),
+                if v["icon"].is_string() { s(v, "icon") } else { "none".into() }, if v["cover"].is_object() { s(&v["cover"], "src") } else { "none".into() },
+                s(v, "width"), onoff(&v["reading"]), onoff(&v["refs"]), onoff(&v["outline"]), if v["info_row"].is_string() { s(v, "info_row") } else { v["info_row"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(",")).unwrap_or_default() });
+            let ps: Vec<&Value> = list(v, "properties").collect();
+            if !ps.is_empty() { o += "  properties\n"; }
+            for p in ps {
+                let val = match &p["value"] { Value::Array(l) => l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "), Value::Bool(b) => b.to_string(), Value::String(t) => t.replace('\n', " ⏎ "), x => x.to_string() };
+                o += &format!("    {} ({}): {}\n", s(p, "name"), s(p, "type"), val);
+            }
+        }
         "insert" => o += &format!("inserted {}\n", refs(&v["inserted"])),
         "replace" => o += &format!("replaced {} block(s) with {}\n", s(v, "replaced"), refs(&v["inserted"])),
         "remove" => o += &format!("removed {} block(s)\n", s(v, "removed")),
         "move" => o += &format!("moved to {}\n", refs(&v["moved"])),
         "set" => o += &format!("set {}\n", refs(&v["set"])),
-        "table_add" => o += &format!("added {}\n", refs(&v["added"])),
+        "table_add" | "table_duplicate" => o += &format!("added {}\n", refs(&v["added"])),
+        "table_move" => o += &format!("{} {}\n", if v["changed"] == true { "moved" } else { "already there:" }, refs(&v["moved"])),
+        "table_field_duplicate" => o += &format!("added field {} ({})\n", s(v, "added"), s(v, "type")),
         "table_update" if list(v, "updated").count() == 0 => o += "updated no rows: none matched\n",
         "table_update" => o += &format!("updated {}\n", refs(&v["updated"])),
         "table_delete" => o += &format!("deleted {} row(s){}\n", s(v, "deleted"), if list(v, "rows").count() > 0 { format!(": {}", list(v, "rows").filter_map(Value::as_str).collect::<Vec<_>>().join(", ")) } else { String::new() }),
@@ -207,3 +271,4 @@ pub fn report(r: &Value, dry: bool) -> String {
     if dry { o += if r.as_array().is_some_and(|l| !l.is_empty()) { "(dry run: nothing written)\n" } else { "(dry run: nothing would change)\n" }; }
     o
 }
+

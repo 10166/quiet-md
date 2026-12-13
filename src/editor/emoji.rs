@@ -2,9 +2,9 @@
 //! random picks all work off the zh names / keywords in `fdl_core::emoji::TSV`.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 pub struct Emoji {
     pub cat: usize,
@@ -120,9 +120,44 @@ static DATA: LazyLock<Data> = LazyLock::new(|| {
     Data { all, ranges, by_id }
 });
 
-pub fn category(i: usize) -> &'static [Emoji] {
+pub fn category(i: usize) -> impl Iterator<Item = &'static Emoji> {
     let d = &*DATA;
-    &d.all[d.ranges[i].clone()]
+    let no = UNDRAWN.lock().unwrap().1.clone();
+    d.all[d.ranges[i].clone()].iter().filter(move |e| !no.contains(e.id))
+}
+
+/// The emoji this computer's fonts have no picture of (#687): an older system's font lacks the newer ones, which
+/// came out as boxes. The pickers leave them out. With 表情样式 as it was when they were looked for.
+static UNDRAWN: LazyLock<Mutex<(Option<String>, Arc<HashSet<&'static str>>)>> = LazyLock::new(Default::default);
+
+/// Looks for them, once for each 表情样式; before a picker opens.
+pub fn detect(window: &gpui::Window) {
+    let style = crate::settings::prefs().emoji_style;
+    if UNDRAWN.lock().unwrap().0.as_ref() == Some(&style) { return }
+    let no = undrawn(window.text_system(), window.text_style().font(), DATA.all.iter().map(|e| (e.id, e.char)));
+    *UNDRAWN.lock().unwrap() = (Some(style), Arc::new(no));
+}
+
+/// Of `all` (id, emoji), those with a character no font has: shaped to a font's missing glyph (0), or to
+/// macOS's LastResort font, which draws a box for anything (found by a character that can never be one).
+fn undrawn<'a>(ts: &gpui::WindowTextSystem, font: gpui::Font, all: impl Iterator<Item = (&'a str, &'a str)>) -> HashSet<&'a str> {
+    const NEVER: &str = "\u{1fffe}";
+    let (mut line, mut at) = (format!("{NEVER} "), vec![]);
+    for (id, ch) in all { at.push((line.len(), id)); line.push_str(ch); line.push(' '); }
+    let run = gpui::TextRun { len: line.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    let lay = ts.layout_line(&line, gpui::px(16.), &[run], None);
+    let box_font = lay.runs.iter().find(|r| r.glyphs.iter().any(|g| g.index == 0 && g.id.0 != 0)).map(|r| r.font_id);
+    let mut out = HashSet::new();
+    for r in &lay.runs {
+        for g in &r.glyphs {
+            // joiners, presentation selectors and tags have no look of their own
+            let seen = line.get(g.index..).and_then(|s| s.chars().next()).is_some_and(|c| !matches!(c as u32, 0x20 | 0x200D | 0xFE0E | 0xFE0F | 0xE0020..=0xE007F));
+            if !seen || g.index == 0 || g.id.0 != 0 && Some(r.font_id) != box_font { continue }
+            if let Some((_, id)) = at.get(at.partition_point(|(i, _)| *i <= g.index).wrapping_sub(1)) { out.insert(*id); }
+        }
+    }
+    // everything missing says the look went wrong, not the fonts: the picker stays whole
+    if out.len() * 2 > at.len() { HashSet::new() } else { out }
 }
 
 pub fn by_id(id: &str) -> Option<&'static Emoji> {
@@ -143,7 +178,8 @@ pub fn search(q: &str) -> Vec<&'static Emoji> {
     if terms.is_empty() {
         return vec![];
     }
-    let mut pool: Vec<(usize, usize)> = (0..DATA.all.len()).map(|i| (i, 0)).collect();
+    let no = UNDRAWN.lock().unwrap().1.clone();
+    let mut pool: Vec<(usize, usize)> = (0..DATA.all.len()).filter(|i| !no.contains(DATA.all[*i].id)).map(|i| (i, 0)).collect();
     for t in terms {
         let needle = format!(",{t}");
         pool.retain_mut(|(i, score)| {
@@ -176,9 +212,10 @@ fn locale_key(id: &str) -> Vec<(u8, char)> {
 /// 随机: any emoji outside the blocklist.
 pub fn random_pick() -> &'static Emoji {
     let d = &*DATA;
+    let no = UNDRAWN.lock().unwrap().1.clone();
     loop {
         let e = &d.all[super::menus::random_index(d.all.len())];
-        if !RANDOM_BLOCKLIST.contains(&e.id) {
+        if !RANDOM_BLOCKLIST.contains(&e.id) && !no.contains(e.id) {
             return e;
         }
     }
@@ -240,10 +277,11 @@ fn default_frequent() -> BTreeMap<String, u32> {
 /// One row: most picked first (ties by id); the last pick always stays in
 /// the row. Counts that fall out of the row are forgotten.
 pub fn frequent() -> Vec<&'static Emoji> {
+    let no = UNDRAWN.lock().unwrap().1.clone();
     let mut s = STATE.lock().unwrap();
     let last = s.last.clone();
     let Some(f) = &mut s.frequently else {
-        return DEFAULT_FREQUENT.iter().take(PER_LINE).filter_map(|id| by_id(id)).collect();
+        return DEFAULT_FREQUENT.iter().take(PER_LINE).filter_map(|id| by_id(id)).filter(|e| !no.contains(e.id)).collect();
     };
     let mut ids: Vec<String> = f.keys().cloned().collect();
     ids.sort_by(|a, b| f[b].cmp(&f[a]).then_with(|| a.cmp(b)));
@@ -262,7 +300,7 @@ pub fn frequent() -> Vec<&'static Emoji> {
         }
         save(&s);
     }
-    ids.iter().filter_map(|id| by_id(id)).collect()
+    ids.iter().filter_map(|id| by_id(id)).filter(|e| !no.contains(e.id)).collect()
 }
 
 pub fn callout_setting() -> CalloutSetting {
@@ -291,9 +329,25 @@ mod tests {
     #[test]
     fn data() {
         assert_eq!(DATA.all.len(), 1578);
-        assert_eq!(category(0)[0].id, "grinning");
-        assert_eq!(category(6).len(), 219);
+        assert_eq!(category(0).next().unwrap().id, "grinning");
+        assert_eq!(category(6).count(), 219);
         assert_eq!(by_id("heart").map(|e| e.char.trim_end_matches('\u{fe0f}')), Some("❤"));
+    }
+
+    /// #687: what no font here has is found; the ones every system draws, sequences among them, are not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn emoji_without_a_picture_are_found() {
+        let ts = gpui::WindowTextSystem::new(Arc::new(gpui::TextSystem::new(Arc::new(gpui_apple::AppleTextSystem::new()))));
+        let set = [("cat", "🐱"), ("heart", "❤️"), ("family", "👨‍👩‍👧"), ("flag", "🇨🇳"), ("keycap", "1️⃣"), ("tone", "👍🏽"), ("new", "\u{1faff}\u{378}"), ("joined", "🐱\u{200d}\u{378}")];
+        let mut no: Vec<&str> = undrawn(&ts, gpui::font("Helvetica"), set.into_iter()).into_iter().collect();
+        no.sort();
+        assert_eq!(no, ["joined", "new"]);
+        // every one the picker has, on a system this new
+        let t = std::time::Instant::now();
+        let no = undrawn(&ts, gpui::font("Helvetica"), DATA.all.iter().map(|e| (e.id, e.char)));
+        eprintln!("{:?} for all, missing {no:?}", t.elapsed());
+        assert!(no.is_empty(), "{no:?}");
     }
 
     #[test]

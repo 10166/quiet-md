@@ -21,6 +21,18 @@ pub struct AttributeView {
 pub trait Databases {
     /// The blocks that take the database's place on its page.
     fn place(&mut self, av: &AttributeView) -> Vec<Block>;
+    /// Whether databases become 数据表 files (`siyuan::table`); `place` then
+    /// only takes those whose file could not be made.
+    fn data_tables(&self) -> bool { false }
+}
+
+/// Each database a 数据表: the import's own way. A database whose file could
+/// not be made is a static table, as [`StaticTables`] makes it.
+pub struct DataTables;
+
+impl Databases for DataTables {
+    fn place(&mut self, av: &AttributeView) -> Vec<Block> { StaticTables.place(av) }
+    fn data_tables(&self) -> bool { true }
 }
 
 /// The database's name in bold, then its rows as a table with a header row.
@@ -38,7 +50,7 @@ impl Databases for StaticTables {
         let cell = |s: &str| TableCell { blocks: s.split('\n').map(Block::text).collect(), ..TableCell::empty() };
         let mut rows = vec![av.columns.iter().map(|(n, _)| cell(n)).collect::<Vec<_>>()];
         rows.extend(av.rows.iter().map(|r| (0..av.columns.len()).map(|i| cell(r.get(i).map_or("", String::as_str))).collect()));
-        out.push(Block::new(BlockKind::Table(Table { col_widths: vec![Table::DEFAULT_WIDTH * 1.5; av.columns.len()], header_rows: 1, header_col: false, rows }), RichText::default()));
+        out.push(Block::new(BlockKind::Table(Table { col_widths: vec![Table::DEFAULT_WIDTH * 1.5; av.columns.len()], header_rows: 1, header_col: false, caption: None, rows, nowrap: vec![] }), RichText::default()));
         out
     }
 }

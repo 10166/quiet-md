@@ -3,7 +3,6 @@
 //! owner / interaction stats are cloud-only.
 
 use crate::app::Workspace;
-use crate::model::Document;
 use crate::ui::{format_date, format_relative};
 use gpui::{prelude::FluentBuilder, *};
 
@@ -21,45 +20,8 @@ pub struct DocInfo {
     pub place: String,
 }
 
-fn is_cjk(c: char) -> bool {
-    matches!(c as u32,
-        0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x2fa1f
-        | 0x3040..=0x30ff | 0xac00..=0xd7af)
-}
-
-/// 字数: each CJK character and full-width punctuation mark counts as one,
-/// a run of Latin letters / digits counts as one word; ASCII punctuation and
-/// spaces don't count.
-pub fn word_count(s: &str) -> usize {
-    let mut n = 0;
-    let mut in_word = false;
-    for c in s.chars() {
-        let wordy = c.is_alphanumeric() && !is_cjk(c) || (in_word && matches!(c, '\'' | '’' | '-' | '.' | '_'));
-        if wordy {
-            if !in_word {
-                n += 1;
-            }
-            in_word = true;
-            continue;
-        }
-        in_word = false;
-        if c.is_whitespace() || c.is_ascii() || c == '\u{fffc}' {
-            continue;
-        }
-        n += 1;
-    }
-    n
-}
-
-/// 字符数: every visible character (letters, digits, CJK, punctuation); no spaces.
-pub fn char_count(s: &str) -> usize {
-    s.chars().filter(|c| !c.is_whitespace() && *c != '\u{fffc}').count()
-}
-
-/// Title plus body, the text the counts run over.
-pub fn doc_text(doc: &Document) -> String {
-    format!("{}\n{}", doc.title.text, doc.plain_text())
-}
+/// 字数, 字符数 and the text they run over: `fdl_core::doc_stats`, which `quiet info` counts with too.
+pub use fdl_core::doc_stats::{char_count, doc_text, word_count};
 
 pub fn format_size(n: u64) -> String {
     const K: f64 = 1024.;
@@ -83,7 +45,8 @@ impl Workspace {
         let doc = &ed.read(cx).core.doc;
         let text = doc_text(doc);
         self.doc_info = Some(DocInfo {
-            created: meta.created,
+            // as the row under the title says it (front matter first)
+            created: fdl_core::doc_stats::created(meta.created, doc.props.as_deref()),
             modified: meta.modified,
             words: word_count(&text),
             chars: char_count(&text),
@@ -100,14 +63,20 @@ impl Workspace {
 
     /// A `Dialog` laid out edge to edge: the title with a close button, the
     /// one selected nav item and soft tiles.
-    pub(crate) fn render_doc_info(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// A phone's (#637: it ran off the screen): the window's width less 16 a side, no nav column,
+    /// tiles a row each, as tall as it needs up to the window and scrolling past that.
+    pub(crate) fn render_doc_info(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let info = self.doc_info.clone()?;
+        let vp = window.viewport_size();
+        let narrow = crate::theme::compact(f32::from(vp.width));
+        let insets = window.insets();
+        let room_h = f32::from(vp.height - insets.safe_area.top - insets.safe_area.bottom) - 32.;
         let section = |title: &'static str| {
             div().text_size(px(13.)).line_height(px(20.)).font_weight(FontWeight::MEDIUM).text_color(crate::design::color::foreground()).child(title)
         };
         let tile = |label: &'static str, value: String, big: bool| {
             div()
-                .w(px(278.))
+                .map(|d| if narrow { d.w_full() } else { d.w(px(278.)) })
                 .h(px(if big { 44. } else { 40. }))
                 .pl(px(16.))
                 .flex()
@@ -133,8 +102,7 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         let modal = crate::design::Dialog::new("doc-info")
             .keys(&self.dialog_focus, move |_, cx| { let _ = ws.update(cx, |w, cx| { w.doc_info = None; cx.notify(); }); }, None::<fn(&mut Window, &mut App)>)
-            .w(px(840.))
-            .h(px(562.))
+            .map(|d| if narrow { d.w(vp.width - px(32.)).max_h(px(room_h)) } else { d.w(px(840.)).h(px(562.)) })
             .p_0()
             .gap_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -156,16 +124,19 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(
+                    .when(!narrow, |d| d.child(
                         div().flex_none().w(px(224.)).h_full().pt(px(12.)).px(px(12.)).border_r_1().border_color(crate::design::color::border()).child(
                             // The one nav item, selected.
                             crate::design::Button::ghost("doc-info-nav").sized(crate::design::ButtonSize::Sm).w_full().justify_start().icon("list").label(crate::settings::text("信息与数据")).selected(true),
                         ),
-                    )
+                    ))
                     .child(
                         div()
+                            .id("doc-info-body")
                             .flex_1()
-                            .p(px(24.))
+                            .min_w_0()
+                            .when(narrow, |d| d.overflow_y_scroll())
+                            .p(px(if narrow { 16. } else { 24. }))
                             .flex()
                             .flex_col()
                             .child(section(crate::settings::text("概览")))
@@ -181,15 +152,15 @@ impl Workspace {
                             ]))
                             // 存储位置: the file itself, edited where it is — what 打开 means, and what 导入 copied into.
                             .child(div().mt(px(24.)).child(section(crate::settings::tr("存储位置", "Location"))))
-                            .when_some(info.path.clone(), |d, path| d.child(div().mt(px(12.)).w(px(568.)).px(px(16.)).py(px(10.)).rounded(px(crate::design::R)).bg(crate::design::color::muted())
+                            .when_some(info.path.clone(), |d, path| d.child(div().mt(px(12.)).map(|d| if narrow { d.w_full() } else { d.w(px(568.)) }).px(px(16.)).py(px(10.)).rounded(px(crate::design::R)).bg(crate::design::color::muted())
                                 .flex().items_center().gap(px(12.))
                                 .child(div().flex_1().min_w_0().flex().flex_col()
                                     .child(div().text_size(px(13.)).line_height(px(20.)).text_color(crate::design::color::foreground()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::ui::tilde(&path)))
                                     .child(div().text_size(px(12.)).line_height(px(18.)).text_color(crate::design::color::muted_foreground())
                                         .child(if info.local { crate::settings::tr("单独打开的文件：在原位置编辑，改动直接写回这个文件", "Opened on its own: edited where it is, changes go straight back to this file").to_string() }
                                             else { crate::localized_format!("在「{}」文件夹里：改动直接写入这个文件", "In the “{}” folder: changes go straight into this file", info.place) })))
-                                .child(crate::design::Button::outline("doc-info-reveal").sized(crate::design::ButtonSize::Sm).label(crate::local_folders::show_in_files())
-                                    .on_click(move |_, _, cx| cx.reveal_path(&path))))),
+                                .when(crate::local_folders::can_reveal(), |d| d.child(crate::design::Button::outline("doc-info-reveal").sized(crate::design::ButtonSize::Sm).label(crate::local_folders::show_in_files())
+                                    .on_click(move |_, _, cx| cx.reveal_path(&path)))))),
                     ),
             );
         Some(
@@ -213,15 +184,10 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{char_count, format_size, word_count};
+    use super::format_size;
 
     #[test]
-    fn counts_like_feishu() {
-        assert_eq!(word_count("你好，世界！"), 6);
-        assert_eq!(word_count("hello world 2025"), 3);
-        assert_eq!(word_count("飞书 docs, v1.5 版本."), 6);
-        assert_eq!(char_count("飞书 docs, v1.5"), 11);
-        assert_eq!(char_count("  \n"), 0);
+    fn sizes_read_as_the_finder_says() {
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(1_898_000), "1.81 MB");
     }

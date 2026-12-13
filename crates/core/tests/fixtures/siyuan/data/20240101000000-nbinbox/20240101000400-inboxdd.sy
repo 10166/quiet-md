@@ -22,6 +22,16 @@
 					"Data": "收件箱里的一条"
 				}
 			]
+		},
+		{
+			"ID": "20240101000920-dbblock",
+			"Type": "NodeAttributeView",
+			"AttributeViewID": "20240101000900-avprojs",
+			"AttributeViewType": "table",
+			"Properties": {
+				"id": "20240101000920-dbblock",
+				"custom-sy-av-view": "v-p-table"
+			}
 		}
 	]
 }

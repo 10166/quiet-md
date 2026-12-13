@@ -226,12 +226,14 @@ pub struct FieldOpts {
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool { *v == T::default() }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Field {
     pub id: FieldId,
     pub name: String,
     pub ty: FieldType,
+    #[serde(default)]
     pub opts: FieldOpts,
+    #[serde(default)]
     pub desc: String,
 }
 
@@ -249,12 +251,12 @@ pub struct Attachment {
 }
 
 /// One cell.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 pub enum Value {
     #[default]
     Empty,
     Text(String),
-    Number(f64),
+    Number(#[serde(with = "super::wire::number")] f64),
     Bool(bool),
     /// Wall-clock milliseconds since 1970 (no time zone: what was typed is what shows).
     Date(i64),
@@ -289,7 +291,8 @@ impl Value {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Record {
     pub id: RecId,
     pub cells: HashMap<FieldId, Value>,
@@ -443,6 +446,10 @@ pub struct ViewOpts {
     pub order: Vec<FieldId>,
     pub hidden: HashSet<FieldId>,
     pub widths: BTreeMap<FieldId, f32>,
+    /// Fields whose 自动换行 is off: their text keeps to one line, cut with an ellipsis, in any
+    /// row height (and 适应内容 doesn't grow a row for them). The rest wrap in taller rows.
+    #[serde(skip_serializing_if = "HashSet::is_empty")]
+    pub nowrap: HashSet<FieldId>,
     /// Leading columns that stay put when scrolling sideways (none unless asked for).
     pub frozen: usize,
     pub row_height: RowHeight,
@@ -462,7 +469,8 @@ pub struct ViewOpts {
     pub folded: HashSet<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct View {
     pub id: ViewId,
     pub name: String,
@@ -474,7 +482,8 @@ pub const DEFAULT_WIDTH: f32 = 180.;
 pub const PRIMARY_WIDTH: f32 = 240.;
 pub const MIN_WIDTH: f32 = 60.;
 
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Table {
     pub id: TableId,
     pub name: String,
@@ -656,7 +665,7 @@ impl std::fmt::Debug for IdGen {
 
 /// Who edits (`Record::created_by` / `updated_by`): `user` in the app; an
 /// agent writing through the app's interface gives its name (`agent:<name>`).
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Writer(pub String);
 
 impl Default for Writer { fn default() -> Writer { Writer("user".into()) } }
@@ -667,12 +676,18 @@ impl std::fmt::Debug for Writer {
 }
 
 /// One file: its tables, in tab order.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Base {
     pub tables: Vec<Table>,
+    /// Not sent over the wire (`wire::decode` gives the reader one that knows the ids in use).
+    #[serde(skip)]
     pub ids: IdGen,
     /// Who the edits made now are by: not saved as such, stamped on the records they touch.
     pub writer: Writer,
+    /// Cells shown as they were read and never changed (a 文件夹表's values its column's type
+    /// can't hold: a word among numbers, nested YAML). Not saved.
+    pub locked: HashSet<(RecId, FieldId)>,
 }
 
 impl Base {

@@ -1,7 +1,7 @@
 use gpui::*;
 use crate::app::Workspace;
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(mobile, target_family = "wasm"))]
 mod imp {
     use super::*;
     use crate::settings::{group, row, desc, tr};
@@ -16,7 +16,7 @@ mod imp {
     impl Workspace {
         pub(crate) fn sync_ui_enter(&mut self, _: &mut Context<Self>) {}
 
-        pub(crate) fn sync_page(&self, _: &mut Context<Self>) -> AnyElement {
+        pub(crate) fn vault_page(&self, _: &mut Context<Self>) -> AnyElement {
             div().w_full().flex().flex_col().gap(px(24.))
                 .child(group(
                     "group-sync",
@@ -32,7 +32,7 @@ mod imp {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(mobile, target_family = "wasm")))]
 mod imp {
     use super::*;
     use crate::input::{TextField, TextFieldEvent};
@@ -103,6 +103,7 @@ mod imp {
             let mut f = TextField::new(ph.to_string(), cx);
             f.placeholder_color = Theme::text_disabled();
             f.masked = masked;
+            f.unicode_secret = masked;
             f.tab_events = true;
             if let Some(v) = initial {
                 f.set_text(v, cx);
@@ -686,7 +687,7 @@ mod imp {
             );
         }
 
-        pub(crate) fn sync_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        pub(crate) fn vault_page(&self, cx: &mut Context<Self>) -> AnyElement {
             let handle = crate::sync::handle(cx);
             let creds = handle.as_ref().and_then(|h| h.credentials());
             let status = crate::sync::status(cx);
@@ -1211,3 +1212,27 @@ mod imp {
 }
 
 pub use imp::SyncUiState;
+
+impl Workspace {
+    pub(crate) fn provider_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::settings::{desc, row, segmented, tr};
+        if cfg!(any(mobile, target_family = "wasm")) || crate::cloud::Cloud::view(cx).sub.is_some() {
+            return self.sync_page(cx)
+        }
+        let current = crate::sync::vault_active(cx);
+        let next = crate::sync::next_vault(cx);
+        let buttons = segmented("sync-backend", &["Quiet / Cloudflare", "Vault"], next as usize, |w, i, cx| {
+            if let Err(e) = crate::sync::select_vault(i == 1, cx) {
+                w.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx);
+            }
+        }, cx);
+        let hint = if current != next {
+            tr("重启 Quiet 后切换服务，当前服务在退出前继续同步。", "Restart Quiet to switch. The current service keeps syncing until you quit.")
+        } else {
+            tr("Vault 使用自托管的 Rust 服务，同步第一个顶层文件夹。", "Vault syncs the first top-level folder with your self-hosted Rust server.")
+        };
+        let mut body = div().w_full().flex().flex_col().gap(px(24.)).child(row(tr("同步服务", "Sync service"), desc(hint), buttons));
+        if current == next { body = body.child(if current { self.vault_page(cx) } else { self.sync_page(cx) }); }
+        body.into_any_element()
+    }
+}

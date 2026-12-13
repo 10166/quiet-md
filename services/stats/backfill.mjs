@@ -2,7 +2,7 @@
 // fill (Cloudflare keeps 30 days of analytics) or to catch up after the cron fell
 // behind further than MAX_DAYS. Same code as the Worker; D1 is reached over the REST API.
 //
-//   CF_API_TOKEN=<token> node backfill.mjs [days]
+//   CF_API_TOKEN=<token> node backfill.mjs [days] [--no-github]
 //
 // The token needs Zone › Analytics › Read on quiet.md and Account › D1 › Edit.
 // GITHUB_TOKEN is optional. Days defaults to 31.
@@ -38,8 +38,8 @@ const DB = { prepare: (sql) => new Stmt(sql), batch: (stmts) => query(stmts) };
 const env = {
   DB, CF_API_TOKEN: token, GITHUB_TOKEN: process.env.GITHUB_TOKEN,
   ZONE_ID: '411c824a5a3ea80fcfd2d5551529366b', GITHUB_REPO: '10166/quiet-md',
-  MAX_DAYS: process.argv[2] || '31',
+  MAX_DAYS: process.argv.slice(2).find((a) => /^\d+$/.test(a)) || '31',
 };
-await collect(env);
+await collect(env, new Date(), { github: !process.argv.includes('--no-github') });
 const runs = await query([new Stmt('SELECT source, day, rows, error FROM runs ORDER BY id DESC LIMIT 40')]);
 console.table(runs[0].results.reverse().map((r) => ({ ...r, error: r.error && r.error.slice(0, 80) })));

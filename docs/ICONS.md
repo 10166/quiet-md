@@ -16,9 +16,9 @@ Project-drawn icons that sit beside Nucleo ones (the shell, the block handle, th
 
 Each project-drawn file opens with a comment beginning 本项目绘制 that says what it shows.
 
-## `assets/icons/`: 82 Nucleo icons
+## `assets/icons/`: 86 Nucleo icons
 
-Nucleo UI Outline 18, UI Fill 18 and UI Essential Outline 18, under the project’s commercial Nucleo licence (up to 100 icons in an open-source project). 82 files draw on 73 distinct Nucleo icons: several names reuse one icon (for example `code` and `braces` are both Code, `doc` and `file-text` both FileContent). They are excluded from the MIT licence and may not be extracted into an icon set.
+Nucleo UI Outline 18, UI Fill 18 and UI Essential Outline 18, under the project’s commercial Nucleo licence (up to 100 icons in an open-source project). 86 files draw on 77 distinct Nucleo icons: several names reuse one icon (for example `code` and `braces` are both Code, `doc` and `file-text` both FileContent). They are excluded from the MIT licence and may not be extracted into an icon set.
 
 Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 and `nucleo-ui-essential-outline-18` 1.1.8 by comparing the drawn shapes.
 
@@ -38,6 +38,9 @@ Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 an
 | `chevron-right.svg` | UI Outline 18 | ChevronRight | identical to the package |
 | `circle-filled.svg` | UI Outline 18 | ShapeCircle | identical to the package |
 | `circle-question.svg` | UI Outline 18 | CircleQuestion | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-27, for the board's chrome) |
+| `cloud.svg` | UI Outline 18 | Cloud | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-02); Settings › Sync, 同步到云端 |
+| `cloud-download.svg` | UI Outline 18 | CloudDownload | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-02); 下载到这台电脑… |
+| `cloud-slash.svg` | UI Outline 18 | CloudSlash | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-02); a folder offline, 停止同步 |
 | `code.svg` | UI Outline 18 | Code | identical to the package |
 | `copy.svg` | UI Outline 18 | Copy | identical to the package |
 | `divider.svg` | UI Outline 18 | Minus | identical to the package |
@@ -90,6 +93,7 @@ Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 an
 | `shape-circle.svg` | UI Outline 18 | ShapeCircle | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-27, for the board's chrome) |
 | `shape-line.svg` | UI Outline 18 | ShapeLine | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-27, for the board's chrome) |
 | `shape-square.svg` | UI Outline 18 | ShapeSquare | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-27, for the board's chrome) |
+| `share.svg` | UI Outline 18 | Upload | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-12-05, for iOS 分享…) |
 | `sidebar.svg` | UI Outline 18 | LayoutLeft | identical to the package (taken from `nucleo-ui-outline-18` 1.5.0, 2026-11-26); shows and hides the sidebar alike |
 | `sigma.svg` | UI Outline 18 | MathFunction | identical to the package |
 | `sort-down.svg` | UI Outline 18 | SortNumDescending | identical to the package |
@@ -107,18 +111,22 @@ Checked 2026-11-24 against the official packages `nucleo-ui-outline-18` 1.5.0 an
 | `whiteboard.svg` | UI Essential Outline 18 | Shapes | identical to the package |
 | `x.svg` | UI Outline 18 | Xmark | identical to the package |
 
-The 24 project-drawn icons in this folder (MIT; `diamond`, the board's diamond tool, as Nucleo has no diamond outline) include this fork’s `ai`, `cloud`, `cloud-check`, `cloud-off` and `comment`, and are listed in THIRD_PARTY.md; each opens with a comment saying so.
+The 31 project-drawn icons in this folder (MIT; this fork adds `ai`, `cloud-check`, `cloud-off` and `comment`; `move-top` and `move-bottom`, 批量操作's 移到最前 / 移到最后, arrows to a bar drawn to keep the allowance; `mail`, 用邮箱登录's envelope, drawn to the rules above; `chevrons-up-down`, the web account row's opener, drawn rather than taken from Nucleo to keep the license's 100-icon allowance; `diamond`, the board's diamond tool, as Nucleo has no diamond outline; `sync-ring`, the spinner of a syncing folder, as Nucleo's circular arrows read as "refresh", not as "in progress"; `update-arrow`, the bold block arrow on the header's green Restart to update button, as Nucleo's outline arrows are single strokes and its filled one would count against the allowance; `view-masonry`, the folder page's 瀑布流, two columns of cards of uneven heights drawn to the rules above; `template`, 新建's 从模板新建, a page laid out in parts, drawn to keep the allowance) are listed in THIRD_PARTY.md; each opens with a comment saying so.
 
-## `assets/editor-icons/`: 171 icons
+## `assets/editor-icons/`: 177 icons
 
-24 are Nucleo UI Outline 18 icons, the block types (the block handle, the slash menu and 转换为) and the colour pickers' `palette`, taken unchanged from `nucleo-ui-outline-18` 1.5.0 on 2026-11-25 and counted against the same licence as `assets/icons/`; with them go the project-drawn `callout`, `divider`, `board` and `doc-table`, drawn to the rules above. 57 come from [Lucide](https://lucide.dev) (ISC, see `assets/editor-icons/LICENSE-lucide`): 51 unchanged and 6 adapted or taken from an earlier Lucide version. The other 90 were drawn by the project and are distributed under MIT; most of the older ones keep Lucide's 24 px grid and 2 px stroke. Lucide checked 2026-11-24 against the shapes in `lucide-react` (several versions up to 1.70).
+30 are Nucleo UI Outline 18 icons, the block types (the block handle, the slash menu and 转换为), the colour pickers' `palette`, 评论's `comment` (taken 2026-12-06), the agent panel's 问 Codex (`ask-agent`) and the table right-click menu's 上方/下方插入行 and 左侧/右侧插入列 (taken 2026-12-07; a table's own insert points show a round "+" drawn in code, and the blue `column-add` pin stays on 分栏's edges), taken unchanged from `nucleo-ui-outline-18` 1.5.0 on 2026-11-25 and counted against the same licence as `assets/icons/`; with them go the project-drawn `callout`, `divider`, `board` and `doc-table`, drawn to the rules above. 58 come from [Lucide](https://lucide.dev) (ISC, see `assets/editor-icons/LICENSE-lucide`): 52 unchanged and 6 adapted or taken from an earlier Lucide version. The other 89 were drawn by the project and are distributed under MIT; most of the older ones keep Lucide's 24 px grid and 2 px stroke. Lucide checked 2026-11-24 against the shapes in `lucide-react` (several versions up to 1.70).
 
 | File | Nucleo UI Outline 18 icon |
 |---|---|
 | `alarm-clock.svg` | AlarmClock |
+| `ask-agent.svg` | PaperPlane (the agent panel's 问 Codex: sent to the conversation) |
 | `braces.svg` | BracketsCurly |
 | `button.svg` | Button |
+| `col-insert-left.svg` | TableColNewLeft |
+| `col-insert-right.svg` | TableColNewRight |
 | `columns-2.svg` | GridLayoutCols |
+| `comment.svg` | MsgContent |
 | `file-text.svg` | FileContent |
 | `heading-1.svg` | Heading1 |
 | `heading-2.svg` | Heading2 |
@@ -134,13 +142,15 @@ The 24 project-drawn icons in this folder (MIT; `diamond`, the board's diamond t
 | `palette.svg` | Palette2 (the colour pickers; the same file as `assets/icons/palette.svg`) |
 | `paperclip.svg` | Paperclip |
 | `quote.svg` | Quote |
+| `row-insert-above.svg` | TableRowNewTop |
+| `row-insert-below.svg` | TableRowNewBottom |
 | `sigma.svg` | MathFunction |
 | `table.svg` | Table |
 | `timer.svg` | Stopwatch |
 | `todo.svg` | CheckboxChecked |
 | `type.svg` | Text |
 
-24 files, each a different Nucleo icon, 14 of them found nowhere else in the project (AlarmClock, BracketsCurly, Button, CheckboxChecked, GridLayoutCols, Heading4, Heading5, Heading6, Link, ListTree, Paperclip, Stopwatch, Table, Text); the other ten (Palette2, FileContent, Heading1–3, Image, BulletList, OrderedList, Quote, MathFunction) are already in `assets/icons/`. With them the project uses 87 distinct Nucleo icons of the 100 its licence allows.
+30 files, each a different Nucleo icon, 20 of them found nowhere else in the project (AlarmClock, BracketsCurly, Button, CheckboxChecked, GridLayoutCols, Heading4, Heading5, Heading6, Link, ListTree, MsgContent, PaperPlane, Paperclip, Stopwatch, Table, TableColNewLeft, TableColNewRight, TableRowNewBottom, TableRowNewTop, Text); the other ten (Palette2, FileContent, Heading1–3, Image, BulletList, OrderedList, Quote, MathFunction) are already in `assets/icons/`. With them the project uses 97 distinct Nucleo icons of the 100 its licence allows.
 
 | File | Lucide icon |
 |---|---|
@@ -192,6 +202,7 @@ The 24 project-drawn icons in this folder (MIT; `diamond`, the board's diamond t
 | `square-plus.svg` | square-plus (an earlier square-plus) |
 | `star.svg` | star |
 | `text-search.svg` | text-search |
+| `thumbs-up.svg` | thumbs-up |
 | `trash-2.svg` | trash-2 |
 | `undo.svg` | undo-2 |
 | `unlink.svg` | unlink |
@@ -202,4 +213,4 @@ The 24 project-drawn icons in this folder (MIT; `diamond`, the board's diamond t
 | `zoom-in.svg` | zoom-in (an earlier zoom-in) |
 | `zoom-out.svg` | zoom-out (an earlier zoom-out) |
 
-Drawn by the project (90): `align-center`, `align-left`, `align-right`, `batch`, `bin`, `board`, `bold`, `button-link`, `callout`, `caption`, `caret-down`, `caret-up`, `catalogue-collapse`, `catalogue-list`, `circle-filled`, `code`, `code-fold-down`, `code-fold-right`, `column-add`, `comment`, `copy`, `distribute-cols`, `divider`, `doc`, `doc-blue`, `doc-blue-lines`, `doc-info`, `doc-table`, `emoji-activity`, `emoji-nature`, `emoji-people`, `emoji-places`, `emoji-symbols`, `equation-error`, `eye`, `file-fold`, `file-g-audio`, `file-g-code`, `file-g-excel`, `file-g-image`, `file-g-pdf`, `file-g-ppt`, `file-g-text`, `file-g-video`, `file-g-word`, `file-g-zip`, `file-page`, `grip-vertical`, `header-col`, `header-row`, `home`, `home-filled`, `image-broken`, `indent-align`, `info-mark`, `italic`, `keyboard`, `merge-cells`, `one-to-one`, `page-width`, `paragraph-focus`, `play-filled`, `plus`, `reminder`, `reminder-filled`, `replace`, `row-add`, `scissors`, `search-clear`, `sort-down`, `spinner`, `split-cells`, `strikethrough`, `swatch-none`, `todo-check`, `tree-triangle`, `triangle-down`, `triangle-right`, `underline`, `valign-bottom`, `valign-middle`, `valign-top`, `view-card`, `view-grid`, `view-list`, `view-preview`, `view-settings`, `view-text`, `volume-2`, `volume-x`.
+Drawn by the project (89): `align-center`, `align-justify`, `align-left`, `align-right`, `batch`, `bin`, `board`, `bold`, `button-link`, `callout`, `caption`, `caret-down`, `caret-up`, `catalogue-collapse`, `catalogue-list`, `catalogue-tree`, `circle-filled`, `code`, `code-fold-down`, `code-fold-right`, `column-add`, `copy`, `distribute-cols`, `divider`, `doc`, `doc-blue`, `doc-blue-lines`, `doc-info`, `doc-table`, `emoji-activity`, `emoji-nature`, `emoji-people`, `emoji-places`, `emoji-symbols`, `equation-error`, `eye`, `file-fold`, `file-g-audio`, `file-g-code`, `file-g-excel`, `file-g-image`, `file-g-pdf`, `file-g-ppt`, `file-g-text`, `file-g-video`, `file-g-word`, `file-g-zip`, `file-page`, `grip-vertical`, `header-col`, `header-row`, `home`, `home-filled`, `image-broken`, `indent-align`, `info-mark`, `italic`, `keyboard`, `merge-cells`, `one-to-one`, `page-width`, `play-filled`, `plus`, `reminder`, `reminder-filled`, `replace`, `scissors`, `search-clear`, `sort-down`, `spinner`, `split-cells`, `strikethrough`, `swatch-none`, `todo-check`, `tree-triangle`, `triangle-down`, `triangle-right`, `underline`, `valign-bottom`, `valign-middle`, `valign-top`, `view-card`, `view-grid`, `view-list`, `view-preview`, `view-settings`, `view-text`, `volume-2`, `volume-x`.

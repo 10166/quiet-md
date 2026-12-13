@@ -13,7 +13,7 @@
 //! time; a failed scenario adds a PNG of the window beside it. Exit code 0
 //! means everything passed.
 
-use crate::app::Workspace;
+use crate::app::{View, Workspace};
 use gpui::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -196,6 +196,7 @@ impl Run {
         scenario!(self, "import-markdown-and-folder", self.import());
         scenario!(self, "trash-and-restore", self.trash_restore());
         scenario!(self, "data-table-opens", self.data_table());
+        scenario!(self, "delete-open-folder", self.delete_open_folder());
         scenario!(self, "board-opens", self.board());
         scenario!(self, "update-check-and-signature", self.update());
         self.carry.entries = self.ws(|w, _, _| w.entries.len()).unwrap_or(0);
@@ -403,6 +404,23 @@ impl Run {
         Ok(())
     }
 
+    /// The folder page in front deleted (子目录 Sub, its page in it): the folder it was in shows
+    /// after, not another top-level folder (the web went to the first row's).
+    async fn delete_open_folder(&mut self) -> Step {
+        let parent = self.carry.folder.clone();
+        let p = parent.clone();
+        let sub = self.ws(move |w, _, _| w.entries.iter().find(|e| e.meta.folder.as_deref() == Some("子目录 Sub") && e.meta.parent.as_deref() == Some(&p)).map(|e| e.id.clone()))?.ok_or("no 子目录 Sub")?;
+        let s = sub.clone();
+        self.ws(move |w, window, cx| w.open_folder(&s, window, cx))?;
+        let s = sub.clone();
+        self.until("the sub-folder's page", 10, move |w, _, _| w.view == View::Folder && w.folder_current.as_deref() == Some(&s)).await?;
+        let s = sub.clone();
+        self.ws(move |w, window, cx| w.delete_docs(std::slice::from_ref(&s), window, cx))?;
+        let (s, p) = (sub.clone(), parent.clone());
+        self.until("the folder it was in", 10, move |w, _, _| !w.entries.iter().any(|e| e.id == s) && w.view == View::Folder && w.folder_current.as_deref() == Some(&p)).await?;
+        Ok(())
+    }
+
     /// 新建 › 画板 opens into the board, which draws.
     async fn board(&mut self) -> Step {
         self.ws(|w, window, cx| w.create_board(None, window, cx))?;
@@ -425,8 +443,9 @@ impl Run {
     }
 
     /// 检查更新 against a local server: the manifest is read and validated,
-    /// the package downloads, and the release key turns down its signature
-    /// (made with a throwaway key, which does verify it).
+    /// the package downloads at once, and the release key turns down its
+    /// signature (made with a throwaway key, which does verify it), so nothing
+    /// is staged.
     async fn update(&mut self) -> Step {
         let platform = crate::update::platform().ok_or("no update platform")?;
         let name = crate::update::package_name(UPDATE_VERSION, platform);
@@ -436,22 +455,16 @@ impl Run {
         crate::update::redirect(url, dir.clone());
         self.cx.update(|cx| crate::update::check(true, cx));
         let mut state = crate::update::State::Idle;
-        self.until("the manifest", 20, |_, _, cx| { state = crate::update::state(cx); !matches!(state, crate::update::State::Checking | crate::update::State::Idle) }).await?;
+        self.until("the download", 50, |_, _, cx| { state = crate::update::state(cx); !matches!(state, crate::update::State::Checking | crate::update::State::Idle | crate::update::State::Downloading(_)) }).await?;
         match &state {
-            crate::update::State::Available(m) if m.version == UPDATE_VERSION => {}
-            s => return Err(format!("check ended in {s:?}")),
-        }
-        self.cx.update(crate::update::download);
-        self.until("the download", 30, |_, _, cx| { state = crate::update::state(cx); !matches!(state, crate::update::State::Downloading(_) | crate::update::State::Available(_)) }).await?;
-        match &state {
-            // Turned down twice: the second download goes past caches.
-            crate::update::State::Failed(e) if e.contains("signature") => {}
+            // Turned down twice (the second download goes past caches), at the full size.
+            crate::update::State::Failed(e) if e.ends_with("(signature)") => {}
             s => return Err(format!("a package signed by another key ended in {s:?}")),
         }
-        let bytes = std::fs::read(dir.join(format!("{name}.part"))).map_err(|e| format!("downloaded package: {e}"))?;
-        if bytes != UPDATE_PACKAGE { return Err("the downloaded package differs from the served one".into()) }
+        let staged = dir.join(UPDATE_VERSION);
+        if std::fs::read_dir(&staged).is_ok_and(|mut d| d.next().is_some()) { return Err(format!("the rejected package was kept in {}", staged.display())) }
         let key = minisign_verify::PublicKey::from_base64(UPDATE_KEY).map_err(|e| e.to_string())?;
-        if !crate::update::signed(&bytes, &signature, &name, &key) { return Err("the test key does not verify the package".into()) }
+        if !crate::update::signed(UPDATE_PACKAGE, &signature, &name, &key) { return Err("the test key does not verify the package".into()) }
         Ok(())
     }
 

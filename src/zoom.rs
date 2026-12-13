@@ -27,7 +27,7 @@ impl Workspace {
         let pct = (next / body * 100.).round() as u32;
         if next != pt {
             if let Some(ed) = &self.editor {
-                ed.update(cx, |e, _| e.hold_position(next / pt));
+                ed.update(cx, |e, _| e.start_zoom(pt, next));
             }
             self.set_doc_size_soon(themes::doc_pref_for(next, body), cx);
         }

@@ -85,6 +85,9 @@ pub struct SyncMeta {
     pub reading: bool,
     pub info: SyncInfoRow,
     pub refs_hidden: bool,
+    /// Merged Markdown comment sidecar, including deletion timestamps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<String>,
 }
 
 impl Default for SyncMeta {
@@ -102,6 +105,7 @@ impl Default for SyncMeta {
             reading: false,
             info: SyncInfoRow::default(),
             refs_hidden: false,
+            comments: None,
         }
     }
 }

@@ -10,7 +10,8 @@ pub(super) fn directory(root: &Path) -> PathBuf {
 pub(super) fn read(dir: &Path, observe: &mut impl FnMut(&Path)) -> (u64, bool) {
     let found = layout::scan_observing(dir, &mut |_, _, _, _| true, observe);
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (found.dirs, found.docs, found.pending).hash(&mut h);
+    // a folder of pictures shows by its pictures (`Store::list_with`)
+    (found.dirs, found.docs, found.pending, found.pictured).hash(&mut h);
     (h.finish(), !found.partial)
 }
 

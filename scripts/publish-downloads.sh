@@ -94,6 +94,7 @@ for file in "$@"; do
   name=$(basename "$file")
   case "$name" in
     # A download only: the updater installs the ZIP of the same app.
+    quiet-md-*-windows-x64-portable.zip|quiet-md-*-linux-x86_64.tar.gz|quiet-md_*_amd64.deb) platform= ;;
     quiet-md-*-macos-arm64.dmg|quiet-md-*-macos-x86_64.dmg) platform= ;;
     quiet-md-*-macos-arm64.zip) platform=macos-arm64 ;;
     quiet-md-*-macos-x86_64.zip) platform=macos-x86_64 ;;
@@ -101,7 +102,11 @@ for file in "$@"; do
     quiet-md-*-x86_64.AppImage) platform=linux-x86_64 ;;
     *) echo "Unrecognised package name: $name" >&2; exit 1 ;;
   esac
-  version=${name#quiet-md-}; version=${version%%-*}
+  if [[ "$name" == quiet-md_*_amd64.deb ]]; then
+    version=${name#quiet-md_}; version=${version%_amd64.deb}
+  else
+    version=${name#quiet-md-}; version=${version%%-*}
+  fi
   [ "$version" = "$expected" ] || { echo "$name is $version but Cargo.toml says $expected" >&2; exit 1; }
   [ -f "$file" ] || { echo "Missing $file" >&2; exit 1; }
   # Refuse a package that does not match the checksum written next to it by the build scripts.

@@ -6,7 +6,7 @@ use crate::board::restore::ExportedAppState;
 use crate::board::types::Element;
 use crate::docxml;
 use crate::markdown;
-use crate::model::{Block, BlockId, BlockKind, CommentReply, CommentThread, Cover, Document, RichText, Table};
+use crate::model::{Block, BlockId, BlockKind, Cover, Document, RichText, Table};
 use crate::store::Meta;
 use crate::whiteboard::Board;
 use serde_json::Value;
@@ -44,16 +44,17 @@ pub fn merge_documents(base: &Document, local: &Document, remote: &Document) -> 
     if blocks.is_empty() {
         blocks.push(Block::text(""));
     }
-    let comments = merge_comments(&base.comments, &local.comments, &remote.comments);
+    let props = merge_value(&base.props, &local.props, &remote.props, "props", &mut conflicts);
+    let comments = crate::comments::merge3(&base.comments, &local.comments, &remote.comments);
     let live: HashSet<&str> = comments.iter().map(|t| t.id.as_str()).collect();
-    if title.runs.iter().any(|r| r.marks.comment_ids.iter().any(|c| !live.contains(c.as_str()))) {
+    if title.runs.iter().any(|r| r.marks.comments.iter().any(|c| !live.contains(c.as_str()))) {
         let len = title.len();
-        title.update_marks(0..len, |m| m.comment_ids.retain(|c| live.contains(c.as_str())));
+        title.update_marks(0..len, |m| m.comments.retain(|c| live.contains(c.as_str())));
     }
     prune_dangling_comment_ids(&mut blocks, &live);
     reassign_fresh_ids(&mut blocks);
     MergeResult {
-        value: Document { title, icon, cover, blocks, comments },
+        value: Document { title, icon, cover, blocks, comments, props },
         conflicts,
     }
 }
@@ -186,7 +187,7 @@ pub fn merge_meta(base: &Meta, local: &Meta, remote: &Meta) -> Meta {
     let pick_bool = |b: bool, l: bool, r: bool| -> bool {
         if l == b { r } else if r == b || l == r { l } else if remote.modified > local.modified { r } else { l }
     };
-    let pick_val = |b: &crate::store::PageWidth, l: &crate::store::PageWidth, r: &crate::store::PageWidth| {
+    let pick_val = |b: &Option<crate::store::PageWidth>, l: &Option<crate::store::PageWidth>, r: &Option<crate::store::PageWidth>| {
         if l == b { *r } else if r == b || l == r { *l } else if remote.modified > local.modified { *r } else { *l }
     };
     let pick_info = |b: &crate::store::InfoRow, l: &crate::store::InfoRow, r: &crate::store::InfoRow| {
@@ -204,6 +205,8 @@ pub fn merge_meta(base: &Meta, local: &Meta, remote: &Meta) -> Meta {
     out.pinned = pick_bool(base.pinned, local.pinned, remote.pinned);
     let remote_pin = local.pin_order == base.pin_order || (remote.pin_order != base.pin_order && remote.modified > local.modified);
     out.pin_order = if out.pinned { (if remote_pin { &remote.pin_order } else { &local.pin_order }).clone() } else { None };
+    out.pinned_at = pick_u64(base.pinned_at, local.pinned_at, remote.pinned_at);
+    out.kept = pick_bool(base.kept, local.kept, remote.kept);
     out.starred = pick_u64(base.starred, local.starred, remote.starred);
     out.order = pick_u64(base.order, local.order, remote.order);
     out.top_order = pick_opt_u64(base.top_order, local.top_order, remote.top_order);
@@ -301,6 +304,7 @@ fn merge_app_state(base: &ExportedAppState, local: &ExportedAppState, remote: &E
     let pick_f64 = |b: f64, l: f64, r: f64| if (l - b).abs() < 1e-9 { r } else { l };
     let pick_bool = |b: bool, l: bool, r: bool| if l == b { r } else { l };
     ExportedAppState {
+        locked_multi_selections: if local.locked_multi_selections == base.locked_multi_selections { remote } else { local }.locked_multi_selections.clone(),
         view_background_color: pick_str(&base.view_background_color, &local.view_background_color, &remote.view_background_color),
         grid_size: pick_f64(base.grid_size, local.grid_size, remote.grid_size),
         grid_step: pick_f64(base.grid_step, local.grid_step, remote.grid_step),
@@ -322,14 +326,14 @@ fn pick_winning_element(local: &Element, remote: &Element) -> Element {
         local.clone()
     } else {
         // Exact tie: use deterministic JSON comparison so every device converges identically.
-        let jl = crate::board::json::serialize_scene(std::slice::from_ref(local), &BTreeMap::new());
-        let jr = crate::board::json::serialize_scene(std::slice::from_ref(remote), &BTreeMap::new());
+        let jl = crate::board::json::serialize_scene(std::slice::from_ref(local), &BTreeMap::new(), &Default::default());
+        let jr = crate::board::json::serialize_scene(std::slice::from_ref(remote), &BTreeMap::new(), &Default::default());
         if jr > jl { remote.clone() } else { local.clone() }
     }
 }
 
 fn block_full_fp(b: &Block) -> String {
-    docxml::serialize(&Document { title: RichText::default(), icon: None, cover: None, blocks: vec![b.clone()], comments: vec![] })
+    docxml::serialize(&Document { title: RichText::default(), icon: None, cover: None, blocks: vec![b.clone()], props: None, comments: vec![] })
 }
 
 #[derive(Clone, Debug)]
@@ -612,12 +616,12 @@ fn block_body_no_comments_fp(b: &Block) -> String {
     let mut shallow = b.clone();
     shallow.children.clear();
     shallow.folded = false;
-    shallow.comment_ids.clear();
-    if shallow.text.runs.iter().any(|r| !r.marks.comment_ids.is_empty()) {
+    shallow.comments.clear();
+    if shallow.text.runs.iter().any(|r| !r.marks.comments.is_empty()) {
         let len = shallow.text.len();
-        shallow.text.update_marks(0..len, |m| m.comment_ids.clear());
+        shallow.text.update_marks(0..len, |m| m.comments.clear());
     }
-    docxml::serialize(&Document { title: RichText::default(), icon: None, cover: None, blocks: vec![shallow], comments: vec![] })
+    docxml::serialize(&Document { title: RichText::default(), icon: None, cover: None, blocks: vec![shallow], props: None, comments: vec![] })
 }
 
 fn merge_id_set(base: &[String], local: &[String], remote: &[String]) -> Vec<String> {
@@ -657,7 +661,7 @@ fn merge_inline_comments_same_text(base: &RichText, local: &RichText, remote: &R
     fn cids_at(rt: &RichText, at: usize) -> &[String] {
         for (r, m) in rt.spans() {
             if r.start <= at && at < r.end {
-                return &m.comment_ids;
+                return &m.comments;
             }
         }
         &[]
@@ -675,7 +679,7 @@ fn merge_inline_comments_same_text(base: &RichText, local: &RichText, remote: &R
         let (a, b) = (w[0], w[1]);
         if a >= b { continue; }
         let mut m = marks_at(local, a);
-        m.comment_ids = merge_id_set(cids_at(base, a), cids_at(local, a), cids_at(remote, a));
+        m.comments = merge_id_set(cids_at(base, a), cids_at(local, a), cids_at(remote, a));
         out.push(&local.text[a..b], m);
     }
     out
@@ -684,16 +688,16 @@ fn merge_inline_comments_same_text(base: &RichText, local: &RichText, remote: &R
 /// Carry block-level and newly added inline comment anchors from `source`
 /// (which did not rewrite text) onto `target` (which kept the edited text).
 fn carry_comment_anchors(base: &Block, source: &Block, target: &mut Block) {
-    target.comment_ids = merge_id_set(&base.comment_ids, &target.comment_ids, &source.comment_ids);
+    target.comments = merge_id_set(&base.comments, &target.comments, &source.comments);
     let mut base_inline: HashSet<&str> = HashSet::new();
     for r in &base.text.runs {
-        for cid in &r.marks.comment_ids {
+        for cid in &r.marks.comments {
             base_inline.insert(cid.as_str());
         }
     }
     let mut added: Vec<String> = vec![];
     for r in &source.text.runs {
-        for cid in &r.marks.comment_ids {
+        for cid in &r.marks.comments {
             if !base_inline.contains(cid.as_str()) && !added.contains(cid) {
                 added.push(cid.clone());
             }
@@ -703,7 +707,7 @@ fn carry_comment_anchors(base: &Block, source: &Block, target: &mut Block) {
         let mut lo = usize::MAX;
         let mut hi = 0usize;
         for (r, m) in source.text.spans() {
-            if m.comment_ids.contains(&cid) {
+            if m.comments.contains(&cid) {
                 lo = lo.min(r.start);
                 hi = hi.max(r.end);
             }
@@ -718,8 +722,8 @@ fn carry_comment_anchors(base: &Block, source: &Block, target: &mut Block) {
                     && matches.next().is_none()
                 {
                     target.text.update_marks(pos..pos + seg.len(), |m| {
-                        if !m.comment_ids.contains(&cid) {
-                            m.comment_ids.push(cid.clone());
+                        if !m.comments.contains(&cid) {
+                            crate::comments::add_id(&mut m.comments, &cid);
                         }
                     });
                     true
@@ -727,8 +731,8 @@ fn carry_comment_anchors(base: &Block, source: &Block, target: &mut Block) {
                     false
                 }
             };
-        if !placed_inline && target.kind.takes_comment() && !target.comment_ids.contains(&cid) {
-            target.comment_ids.push(cid);
+        if !placed_inline && !matches!(target.kind, BlockKind::Raw { .. } | BlockKind::Column { .. }) && !target.comments.contains(&cid) {
+            crate::comments::add_id(&mut target.comments, &cid);
         }
     }
 }
@@ -739,7 +743,7 @@ fn try_merge_single_block(base: &Block, local: &Block, remote: &Block, conflicts
         conflicts.append(&mut merged.conflicts);
         let mut out = local.clone();
         out.kind = BlockKind::Board(Arc::new(merged.value));
-        out.comment_ids = merge_id_set(&base.comment_ids, &local.comment_ids, &remote.comment_ids);
+        out.comments = merge_id_set(&base.comments, &local.comments, &remote.comments);
         return Some(out);
     }
     if let (BlockKind::Table(bt), BlockKind::Table(lt), BlockKind::Table(rt)) = (&base.kind, &local.kind, &remote.kind)
@@ -747,7 +751,7 @@ fn try_merge_single_block(base: &Block, local: &Block, remote: &Block, conflicts
     {
         let mut out = local.clone();
         out.kind = BlockKind::Table(merged_table);
-        out.comment_ids = merge_id_set(&base.comment_ids, &local.comment_ids, &remote.comment_ids);
+        out.comments = merge_id_set(&base.comments, &local.comments, &remote.comments);
         return Some(out);
     }
     let base_nc = block_body_no_comments_fp(base);
@@ -759,7 +763,7 @@ fn try_merge_single_block(base: &Block, local: &Block, remote: &Block, conflicts
         let mut out = local.clone();
         out.folded = folded;
         out.children = children;
-        out.comment_ids = merge_id_set(&base.comment_ids, &local.comment_ids, &remote.comment_ids);
+        out.comments = merge_id_set(&base.comments, &local.comments, &remote.comments);
         out.text = merge_inline_comments_same_text(&base.text, &local.text, &remote.text);
         return Some(out);
     }
@@ -823,105 +827,19 @@ fn try_merge_tables(base: &Table, local: &Table, remote: &Table, conflicts: &mut
             rows[r][c].blocks = blocks;
         }
     }
-    let mut t = Table { col_widths, header_rows, header_col, rows };
+    let caption = merge_value(&base.caption, &local.caption, &remote.caption, "table.caption", conflicts);
+    let nowrap = merge_value(&base.nowrap, &local.nowrap, &remote.nowrap, "table.nowrap", conflicts);
+    let mut t = Table { caption, nowrap, col_widths, header_rows, header_col, rows };
     t.repair();
     Some(t)
 }
 
-fn merge_comments(base: &[CommentThread], local: &[CommentThread], remote: &[CommentThread]) -> Vec<CommentThread> {
-    let base_map: HashMap<&str, &CommentThread> = base.iter().map(|t| (t.id.as_str(), t)).collect();
-    let local_map: HashMap<&str, &CommentThread> = local.iter().map(|t| (t.id.as_str(), t)).collect();
-    let remote_map: HashMap<&str, &CommentThread> = remote.iter().map(|t| (t.id.as_str(), t)).collect();
-    let mut order: Vec<&str> = vec![];
-    let mut seen: HashSet<&str> = HashSet::new();
-    for t in local.iter().chain(remote.iter()) {
-        if seen.insert(t.id.as_str()) {
-            order.push(t.id.as_str());
-        }
-    }
-    let mut out = vec![];
-    for id in order {
-        let b = base_map.get(id).copied();
-        let l = local_map.get(id).copied();
-        let r = remote_map.get(id).copied();
-        match (b, l, r) {
-            (_, Some(lt), Some(rt)) => {
-                if lt == rt {
-                    out.push(lt.clone());
-                } else {
-                    let resolved = match b {
-                        Some(bt) if lt.resolved == bt.resolved => rt.resolved,
-                        _ => lt.resolved,
-                    };
-                    let quote = match b {
-                        Some(bt) if lt.quote == bt.quote => rt.quote.clone(),
-                        _ => lt.quote.clone(),
-                    };
-                    let replies = merge_replies(b.map(|bt| bt.replies.as_slice()).unwrap_or(&[]), &lt.replies, &rt.replies);
-                    out.push(CommentThread { id: lt.id.clone(), quote, resolved, created: lt.created.min(rt.created), replies });
-                }
-            }
-            (Some(bt), Some(lt), None) => {
-                // Remote deleted thread; keep only if local concurrently changed it.
-                if bt != lt {
-                    out.push(lt.clone());
-                }
-            }
-            (None, Some(lt), None) => out.push(lt.clone()),
-            (Some(bt), None, Some(rt)) => {
-                if bt != rt {
-                    out.push(rt.clone());
-                }
-            }
-            (None, None, Some(rt)) => out.push(rt.clone()),
-            (_, None, None) => {}
-        }
-    }
-    out
-}
-
-fn merge_replies(base: &[CommentReply], local: &[CommentReply], remote: &[CommentReply]) -> Vec<CommentReply> {
-    let base_map: HashMap<&str, &CommentReply> = base.iter().map(|r| (r.id.as_str(), r)).collect();
-    let local_map: HashMap<&str, &CommentReply> = local.iter().map(|r| (r.id.as_str(), r)).collect();
-    let remote_map: HashMap<&str, &CommentReply> = remote.iter().map(|r| (r.id.as_str(), r)).collect();
-    let mut order: Vec<&str> = vec![];
-    let mut seen: HashSet<&str> = HashSet::new();
-    for r in local.iter().chain(remote.iter()) {
-        if seen.insert(r.id.as_str()) {
-            order.push(r.id.as_str());
-        }
-    }
-    let mut out = vec![];
-    for id in order {
-        let b = base_map.get(id).copied();
-        let l = local_map.get(id).copied();
-        let r = remote_map.get(id).copied();
-        match (b, l, r) {
-            (_, Some(lr), Some(rr)) => {
-                if lr == rr || b.is_some_and(|br| br == rr) {
-                    out.push(lr.clone());
-                } else if b.is_some_and(|br| br == lr) || rr.updated > lr.updated {
-                    out.push(rr.clone());
-                } else {
-                    out.push(lr.clone());
-                }
-            }
-            (Some(br), Some(lr), None) => if br != lr { out.push(lr.clone()); },
-            (None, Some(lr), None) => out.push(lr.clone()),
-            (Some(br), None, Some(rr)) => if br != rr { out.push(rr.clone()); },
-            (None, None, Some(rr)) => out.push(rr.clone()),
-            (_, None, None) => {}
-        }
-    }
-    out
-}
-
 fn prune_dangling_comment_ids(blocks: &mut [Block], live: &HashSet<&str>) {
     for b in blocks {
-        b.comment_ids.retain(|c| live.contains(c.as_str()));
-        if b.text.runs.iter().any(|r| r.marks.comment_ids.iter().any(|c| !live.contains(c.as_str()))) {
+        b.comments.retain(|c| live.contains(c.as_str()));
+        if b.text.runs.iter().any(|r| r.marks.comments.iter().any(|c| !live.contains(c.as_str()))) {
             let len = b.text.len();
-            b.text.update_marks(0..len, |m| m.comment_ids.retain(|c| live.contains(c.as_str())));
+            b.text.update_marks(0..len, |m| m.comments.retain(|c| live.contains(c.as_str())));
         }
         prune_dangling_comment_ids(&mut b.children, live);
         if let BlockKind::Table(t) = &mut b.kind {
@@ -950,6 +868,7 @@ fn reassign_fresh_ids(blocks: &mut [Block]) {
 
 #[cfg(test)]
 mod tests {
+    use crate::comments::{Thread as CommentThread, Reply as CommentReply, Solved};
     use super::*;
     use crate::board::new_element::{new_element, ElementOpts};
     use crate::board::types::ElementType;
@@ -961,7 +880,7 @@ mod tests {
             icon: None,
             cover: None,
             blocks: paras.iter().map(|s| Block::text(s)).collect(),
-            comments: vec![],
+            props: None, comments: vec![],
         }
     }
 
@@ -1003,7 +922,7 @@ mod tests {
             let t = Table {
                 col_widths: vec![100., 100.],
                 header_rows: 1,
-                header_col: false,
+                header_col: false, caption: None, nowrap: vec![],
                 rows: vec![vec![
                     TableCell { blocks: vec![Block::text(a)], ..TableCell::empty() },
                     TableCell { blocks: vec![Block::text(b)], ..TableCell::empty() },
@@ -1133,33 +1052,31 @@ mod tests {
         base.comments.push(CommentThread {
             id: "c1".into(),
             quote: "A".into(),
-            resolved: false,
-            created: 10,
-            replies: vec![CommentReply { id: "r1".into(), author: String::new(), body: "init".into(), created: 10, updated: 10 }],
+            whole: false, solved: None,
+            replies: vec![CommentReply { id: "r1".into(), author: String::new(), text: RichText::plain("init"), at: 10, edited: None, reactions: vec![] }],
         });
-        base.blocks[0].comment_ids.push("c1".into());
+        base.blocks[0].comments.push("c1".into());
 
         let mut local = base.clone();
-        local.comments[0].replies.push(CommentReply { id: "r2".into(), author: String::new(), body: "local reply".into(), created: 20, updated: 20 });
+        local.comments[0].replies.push(CommentReply { id: "r2".into(), author: String::new(), text: RichText::plain("local reply"), at: 20, edited: None, reactions: vec![] });
 
         let mut remote = base.clone();
-        remote.comments[0].resolved = true;
-        remote.comments[0].replies.push(CommentReply { id: "r3".into(), author: String::new(), body: "remote reply".into(), created: 25, updated: 25 });
+        remote.comments[0].solved = Some(Solved { by: String::new(), at: 26 });
+        remote.comments[0].replies.push(CommentReply { id: "r3".into(), author: String::new(), text: RichText::plain("remote reply"), at: 25, edited: None, reactions: vec![] });
         remote.comments.push(CommentThread {
             id: "c2".into(),
             quote: "B".into(),
-            resolved: false,
-            created: 30,
-            replies: vec![CommentReply { id: "r4".into(), author: String::new(), body: "new".into(), created: 30, updated: 30 }],
+            whole: false, solved: None,
+            replies: vec![CommentReply { id: "r4".into(), author: String::new(), text: RichText::plain("new"), at: 30, edited: None, reactions: vec![] }],
         });
-        remote.blocks[1].comment_ids.push("c2".into());
+        remote.blocks[1].comments.push("c2".into());
 
         let merged = merge_documents(&base, &local, &remote);
         assert!(!merged.has_conflicts(), "{:?}", merged.conflicts);
         assert_eq!(merged.value.comments.len(), 2);
-        assert!(merged.value.comments[0].resolved);
+        assert!(merged.value.comments[0].solved.is_some());
         assert_eq!(merged.value.comments[0].replies.len(), 3);
-        assert_eq!(merged.value.blocks[1].comment_ids, vec!["c2"]);
+        assert_eq!(merged.value.blocks[1].comments, vec!["c2"]);
     }
 
     #[test]
@@ -1167,9 +1084,8 @@ mod tests {
         let mk_thread = |id: &str| CommentThread {
             id: id.into(),
             quote: "q".into(),
-            resolved: false,
-            created: 10,
-            replies: vec![CommentReply { id: format!("r_{id}"), author: String::new(), body: "hi".into(), created: 10, updated: 10 }],
+            whole: false, solved: None,
+            replies: vec![CommentReply { id: format!("r_{id}"), author: String::new(), text: RichText::plain("hi"), at: 10, edited: None, reactions: vec![] }],
         };
 
         // 1. Local edits paragraph text; remote adds a block comment -> clean merge, anchor preserved.
@@ -1177,39 +1093,39 @@ mod tests {
         let mut local = base.clone();
         local.blocks[0].text = RichText::plain("hello quiet world");
         let mut remote = base.clone();
-        remote.blocks[0].comment_ids.push("c1".into());
+        remote.blocks[0].comments.push("c1".into());
         remote.comments.push(mk_thread("c1"));
         let merged = merge_documents(&base, &local, &remote);
         assert!(!merged.has_conflicts(), "{:?}", merged.conflicts);
         assert_eq!(merged.value.blocks[0].text.text, "hello quiet world");
-        assert_eq!(merged.value.blocks[0].comment_ids, vec!["c1"]);
+        assert_eq!(merged.value.blocks[0].comments, vec!["c1"]);
 
         // 2. Local edits paragraph text; remote adds an inline comment on "world" -> clean merge, inline anchor rebased.
         let mut remote2 = base.clone();
-        remote2.blocks[0].text.update_marks(6..11, |m| m.comment_ids.push("c2".into()));
+        remote2.blocks[0].text.update_marks(6..11, |m| m.comments.push("c2".into()));
         remote2.comments.push(mk_thread("c2"));
         let merged2 = merge_documents(&base, &local, &remote2);
         assert!(!merged2.has_conflicts(), "{:?}", merged2.conflicts);
         assert_eq!(merged2.value.blocks[0].text.text, "hello quiet world");
-        assert!(merged2.value.blocks[0].text.runs.iter().any(|r| r.marks.comment_ids.contains(&"c2".to_string())));
+        assert!(merged2.value.blocks[0].text.runs.iter().any(|r| r.marks.comments.contains(&"c2".to_string())));
 
         // 3. Concurrent inline comments on different words of the same paragraph -> both preserved.
         let mut l3 = base.clone();
-        l3.blocks[0].text.update_marks(0..5, |m| m.comment_ids.push("ca".into()));
+        l3.blocks[0].text.update_marks(0..5, |m| m.comments.push("ca".into()));
         l3.comments.push(mk_thread("ca"));
         let mut r3 = base.clone();
-        r3.blocks[0].text.update_marks(6..11, |m| m.comment_ids.push("cb".into()));
+        r3.blocks[0].text.update_marks(6..11, |m| m.comments.push("cb".into()));
         r3.comments.push(mk_thread("cb"));
         let merged3 = merge_documents(&base, &l3, &r3);
         assert!(!merged3.has_conflicts(), "{:?}", merged3.conflicts);
-        assert!(merged3.value.blocks[0].text.runs.iter().any(|r| r.marks.comment_ids.contains(&"ca".to_string())));
-        assert!(merged3.value.blocks[0].text.runs.iter().any(|r| r.marks.comment_ids.contains(&"cb".to_string())));
+        assert!(merged3.value.blocks[0].text.runs.iter().any(|r| r.marks.comments.contains(&"ca".to_string())));
+        assert!(merged3.value.blocks[0].text.runs.iter().any(|r| r.marks.comments.contains(&"cb".to_string())));
 
         // 4. Local edits table cell; remote adds block comment to table -> clean merge, table anchor preserved.
         let t = Table {
             col_widths: vec![100., 100.],
             header_rows: 1,
-            header_col: false,
+            header_col: false, caption: None, nowrap: vec![],
             rows: vec![vec![
                 TableCell { blocks: vec![Block::text("A")], ..TableCell::empty() },
                 TableCell { blocks: vec![Block::text("B")], ..TableCell::empty() },
@@ -1221,11 +1137,11 @@ mod tests {
             tbl.rows[0][0].blocks[0].text = RichText::plain("A1");
         }
         let mut t_remote = t_base.clone();
-        t_remote.blocks[0].comment_ids.push("ct".into());
+        t_remote.blocks[0].comments.push("ct".into());
         t_remote.comments.push(mk_thread("ct"));
         let t_merged = merge_documents(&t_base, &t_local, &t_remote);
         assert!(!t_merged.has_conflicts(), "{:?}", t_merged.conflicts);
-        assert_eq!(t_merged.value.blocks[0].comment_ids, vec!["ct"]);
+        assert_eq!(t_merged.value.blocks[0].comments, vec!["ct"]);
         let BlockKind::Table(mt) = &t_merged.value.blocks[0].kind else { panic!() };
         assert_eq!(mt.rows[0][0].blocks[0].text.text, "A1");
     }

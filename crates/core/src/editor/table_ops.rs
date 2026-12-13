@@ -94,6 +94,15 @@ impl Core {
         Some((block_at(&self.doc.blocks, &p[..i])?.id, r, c))
     }
 
+    /// The cell of `table` holding `id`, in a table or block inside it too.
+    pub fn cell_in(&self, table: BlockId, id: BlockId) -> Option<(usize, usize)> {
+        let p = self.path(id)?;
+        p.iter().enumerate().find_map(|(i, s)| match s {
+            Seg::Cell(r, c, _) if block_at(&self.doc.blocks, &p[..i]).is_some_and(|b| b.id == table) => Some((*r, *c)),
+            _ => None,
+        })
+    }
+
     /// The selected cells' table and rectangle (merged cells included whole).
     pub fn cell_range(&self) -> Option<(BlockId, CellRange)> {
         let s = self.cell_sel?;
@@ -117,6 +126,33 @@ impl Core {
             text_blocks(&t.rows[row][col].blocks, &mut out);
         }
         out
+    }
+
+    /// 转为公式 on selected cells: each paragraph's words in them become one inline equation of
+    /// them, cell by cell (Feishu's), as one undo step; a code block, a blank line and one holding an
+    /// inline object are left. Returns how many were turned.
+    pub fn cells_to_equations(&mut self) -> usize {
+        let ids: Vec<BlockId> = self.cell_text_blocks().into_iter().filter(|id| {
+            !self.is_code(*id) && self.text_of(*id).is_some_and(|t| !t.text.trim().is_empty() && t.runs.iter().all(|r| r.marks.inline.is_none()))
+        }).collect();
+        if ids.is_empty() { return 0 }
+        self.checkpoint(EditKind::Other);
+        self.break_coalescing();
+        for id in &ids {
+            let Some(t) = self.text_of(*id) else { continue };
+            let mut marks = t.runs.first().map(|r| r.marks.clone()).unwrap_or_default();
+            marks.code = false;
+            marks.link = None;
+            marks.inline = Some(crate::docxml::to_inline(InlineKind::Equation(t.plain_text())));
+            let n = t.len();
+            let mut ins = RichText::default();
+            ins.push(super::core::EQUATION, marks);
+            if let Some(t) = self.text_mut(*id) { t.replace(0..n, &ins); }
+        }
+        for p in [&mut self.sel.anchor, &mut self.sel.head] {
+            if ids.contains(&p.block) { p.offset = p.offset.min(super::core::EQUATION.len()); }
+        }
+        ids.len()
     }
 
     /// The selected cells as (row, column) origins.
@@ -163,6 +199,18 @@ impl Core {
         (edge == Some(&id)).then_some(CellSel { table, anchor: (r, c), head: (r, c), kind: CellSelKind::Range })
     }
 
+    /// The one cell the caret or the selected text is in, for its 填充柄 (#707). None while cells or
+    /// blocks are selected, where the text goes on into another cell, and in an empty cell (nothing to carry on).
+    pub fn caret_cell(&self) -> Option<CellSel> {
+        if self.cell_sel.is_some() || self.in_block_mode() { return None }
+        let at = self.cell_of(self.sel.head.block)?;
+        if self.cell_of(self.sel.anchor.block) != Some(at) { return None }
+        let (table, r, c) = at;
+        let cell = self.table(table)?.rows.get(r)?.get(c)?;
+        if cell.blocks.iter().all(|b| b.kind == BlockKind::Text && b.text.is_empty() && b.children.is_empty()) { return None }
+        Some(CellSel { table, anchor: (r, c), head: (r, c), kind: CellSelKind::Range })
+    }
+
     pub fn select_cells(&mut self, s: CellSel) {
         self.block_sel = None;
         self.cell_sel = Some(s);
@@ -198,7 +246,8 @@ impl Core {
         if h == 0 || w == 0 {
             return false;
         }
-        let src = src.clone();
+        let mut src = src.clone();
+        for cell in src.rows.iter_mut().flatten() { self.pasted_comments(&mut cell.blocks); }
         self.edit_table(table, |t| {
             while t.rows.len() < r0 + h {
                 t.insert_row(t.rows.len());
@@ -344,6 +393,13 @@ impl Core {
         self.edit_table(table, |t| t.col_widths = widths)
     }
 
+    /// 自动换行 off (`nowrap`) or on for columns `cols`; false when nothing changed.
+    pub fn table_set_nowrap(&mut self, table: BlockId, cols: std::ops::Range<usize>, nowrap: bool) -> bool {
+        let Some(t) = self.table(table) else { return false };
+        if cols.clone().filter(|&c| c < t.ncols()).all(|c| t.nowrap(c) == nowrap) { return false; }
+        self.edit_table(table, |t| t.set_nowrap(cols, nowrap))
+    }
+
     /// 均分列宽: every column gets the average width.
     pub fn table_distribute(&mut self, table: BlockId) {
         self.edit_table(table, |t| {
@@ -381,6 +437,82 @@ impl Core {
         true
     }
 
+    /// 填充柄 (#599): the selected cells carried on to slot `to`, down, up, right or left, whichever
+    /// way `to` lies past them (down or up first): each line going that way goes on as a series where
+    /// its cells are text in one style that has one (`table::fill::series`: numbers, 第1章, 周一 …; a
+    /// bold 3, 4 goes on as a bold 5, #707), or with `Fill::Copy`, and otherwise repeats them, content,
+    /// colour and alignment. Refused where a merged cell is in the way. The selection grows over the filled cells.
+    pub fn table_fill(&mut self, to: (usize, usize), mode: crate::table::fill::Fill) -> bool {
+        use crate::table::{fill, model as tm};
+        let Some((id, r)) = self.cell_range() else { return false };
+        let Some(t) = self.table(id) else { return false };
+        let (nr, nc) = (t.rows.len(), t.ncols());
+        let (to_r, to_c) = (to.0.min(nr.saturating_sub(1)), to.1.min(nc.saturating_sub(1)));
+        // which way, and the cells it reaches
+        let (down, up, right, left) = (to_r > r.bottom, to_r < r.top, to_c > r.right, to_c < r.left);
+        let vertical = down || up;
+        if !(vertical || right || left) { return false }
+        let target = if down { CellRange { top: r.bottom + 1, bottom: to_r, ..r } } else if up { CellRange { top: to_r, bottom: r.top - 1, ..r } }
+            else if right { CellRange { left: r.right + 1, right: to_c, ..r } } else { CellRange { left: to_c, right: r.left - 1, ..r } };
+        let whole = CellRange { top: r.top.min(target.top), bottom: r.bottom.max(target.bottom), left: r.left.min(target.left), right: r.right.max(target.right) };
+        let merged = (whole.top..=whole.bottom).any(|y| (whole.left..=whole.right).any(|x| { let c = &t.rows[y][x]; c.colspan > 1 || c.rowspan > 1 || c.is_covered() }));
+        if merged { return false }
+        // one line at a time along the drag: (the source slots, the target slots nearest first)
+        let lines: Vec<(Vec<(usize, usize)>, Vec<(usize, usize)>)> = if vertical {
+            (r.left..=r.right).map(|x| ((r.top..=r.bottom).map(|y| (y, x)).collect(),
+                if down { (target.top..=target.bottom).map(|y| (y, x)).collect() } else { (target.top..=target.bottom).rev().map(|y| (y, x)).collect() })).collect()
+        } else {
+            (r.top..=r.bottom).map(|y| ((r.left..=r.right).map(|x| (y, x)).collect(),
+                if right { (target.left..=target.right).map(|x| (y, x)).collect() } else { (target.left..=target.right).rev().map(|x| (y, x)).collect() })).collect()
+        };
+        let back = up || left;
+        // a cell's words, when it is one line of plain text (no styles, links or objects in it)
+        let plain = |c: &TableCell| -> Option<String> {
+            let [b] = c.blocks.as_slice() else { return None };
+            (matches!(b.kind, BlockKind::Text) && b.children.is_empty() && b.text.runs.iter().all(|r| r.marks == Marks::default()) && !b.text.text.contains('\u{fffc}')).then(|| b.text.text.clone())
+        };
+        // a cell's words and their style, when it is one line of text all in one style (no links, comments or objects)
+        let styled = |c: &TableCell| -> Option<(String, Marks)> {
+            let [b] = c.blocks.as_slice() else { return None };
+            let m = b.text.runs.first().map(|r| r.marks.clone()).unwrap_or_default();
+            (matches!(b.kind, BlockKind::Text) && b.children.is_empty() && m.link.is_none() && m.inline.is_none() && m.comments.is_empty()
+                && b.text.runs.iter().all(|r| r.marks == m) && !b.text.text.contains('\u{fffc}')).then(|| (b.text.text.clone(), m))
+        };
+        let field = |ty| tm::Field { id: 0, name: String::new(), ty, opts: tm::FieldOpts::default(), desc: String::new() };
+        let mut writes: Vec<((usize, usize), TableCell)> = vec![];
+        for (src, dst) in &lines {
+            let cells: Vec<&TableCell> = src.iter().map(|&(y, x)| &t.rows[y][x]).collect();
+            // the source cell each target repeats (its look, and its content when copied)
+            let like = |k: usize| if back { cells[(cells.len() - 1) - (k % cells.len())] } else { cells[k % cells.len()] };
+            let words: Option<Vec<String>> = cells.iter().map(|c| styled(c).map(|(s, _)| s)).collect();
+            let series: Option<Vec<String>> = words.filter(|_| mode == fill::Fill::Series).map(|w| {
+                let nums: Option<Vec<f64>> = w.iter().map(|s| s.trim().parse::<f64>().ok().filter(|n| n.is_finite() && !s.trim().is_empty())).collect();
+                let (f, vals) = match nums {
+                    Some(n) => (field(tm::FieldType::Number), n.into_iter().map(tm::Value::Number).collect::<Vec<_>>()),
+                    None => (field(tm::FieldType::Text), w.into_iter().map(tm::Value::Text).collect()),
+                };
+                let out = fill::series(&f, &vals, dst.len(), back, fill::Fill::Series);
+                out.into_iter().map(|v| match v { tm::Value::Number(n) => if n.fract() == 0. && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n}") }, tm::Value::Text(s) => s, _ => String::new() }).collect()
+            });
+            for (k, slot) in dst.iter().enumerate() {
+                let from = like(k);
+                let mut cell = TableCell { blocks: from.blocks.iter().map(Block::fresh_ids).collect(), bg: from.bg.clone(), valign: from.valign.clone(), colspan: 1, rowspan: 1 };
+                if let Some(words) = &series && let Some((_, marks)) = styled(from) && let Some(b) = cell.blocks.first_mut() {
+                    b.text = RichText::plain(words[k].clone());
+                    for r in &mut b.text.runs { r.marks = marks.clone(); }
+                }
+                writes.push((*slot, cell));
+            }
+        }
+        let changed = writes.iter().any(|((y, x), c)| { let old = &t.rows[*y][*x]; plain(old) != plain(c) || old.bg != c.bg || old.valign != c.valign || plain(old).is_none() });
+        if !changed { return false }
+        self.edit_table(id, |t| for ((y, x), c) in writes { t.rows[y][x] = c; });
+        let anchor = if back { (whole.bottom, whole.right) } else { (whole.top, whole.left) };
+        let head = if back { (whole.top, whole.left) } else { (whole.bottom, whole.right) };
+        self.select_cells(CellSel { table: id, anchor, head, kind: CellSelKind::Range });
+        true
+    }
+
     /// The selected cells as a table of their own (copy).
     pub fn selected_cells_content(&self) -> Vec<Block> {
         let Some((id, r)) = self.cell_range() else { return vec![] };
@@ -389,7 +521,9 @@ impl Core {
             col_widths: t.col_widths[r.left..=r.right].to_vec(),
             header_rows: if r.top == 0 { t.header_rows } else { 0 },
             header_col: t.header_col && r.left == 0,
+            caption: None,
             rows: t.rows[r.top..=r.bottom].iter().map(|row| row[r.left..=r.right].to_vec()).collect(),
+            nowrap: (r.left..=r.right).map(|c| t.nowrap(c)).collect(),
         };
         sub.repair();
         vec![Block::new(BlockKind::Table(sub), RichText::default()).fresh_ids()]
@@ -399,7 +533,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::{CellSel, CellSelKind};
-    use crate::editor::core::Core;
+    use crate::editor::core::{Core, Pos, Selection};
     use crate::model::*;
 
     fn core_with(nr: usize, nc: usize) -> (Core, BlockId) {
@@ -407,9 +541,11 @@ mod tests {
             col_widths: vec![Table::DEFAULT_WIDTH; nc],
             header_rows: 0,
             header_col: false,
+            caption: None,
             rows: (0..nr)
                 .map(|r| (0..nc).map(|c| TableCell { blocks: vec![Block::text(&format!("{r}{c}"))], ..TableCell::empty() }).collect())
                 .collect(),
+            nowrap: vec![],
         };
         let b = Block::new(BlockKind::Table(t), RichText::default());
         let id = b.id;
@@ -419,6 +555,87 @@ mod tests {
 
     fn text(c: &Core, id: BlockId, r: usize, col: usize) -> String {
         c.table(id).unwrap().rows[r][col].blocks.iter().map(|b| b.text.text.clone()).collect::<Vec<_>>().join("|")
+    }
+
+    #[test]
+    fn a_range_dragged_by_its_corner_fills_on() {
+        use crate::table::fill::Fill;
+        let (mut c, id) = core_with(4, 3);
+        // 5, 7 down: numbers going up by 2
+        { let t = c.table_mut(id).unwrap(); t.rows[0][0].blocks = vec![Block::text("5")]; t.rows[1][0].blocks = vec![Block::text("7")]; }
+        c.select_cells(CellSel { table: id, anchor: (0, 0), head: (1, 0), kind: CellSelKind::Range });
+        assert!(c.table_fill((3, 0), Fill::Series));
+        assert_eq!((text(&c, id, 2, 0), text(&c, id, 3, 0)), ("9".into(), "11".into()));
+        assert_eq!(c.cell_range().map(|(_, r)| (r.top, r.bottom, r.left, r.right)), Some((0, 3, 0, 0)));
+        c.undo();
+        assert_eq!(text(&c, id, 2, 0), "20");
+        // copied instead
+        c.select_cells(CellSel { table: id, anchor: (0, 0), head: (1, 0), kind: CellSelKind::Range });
+        assert!(c.table_fill((3, 0), Fill::Copy));
+        assert_eq!((text(&c, id, 2, 0), text(&c, id, 3, 0)), ("5".into(), "7".into()));
+        // text with a number, to the left; and a linked cell repeats as it is
+        let t = c.table_mut(id).unwrap();
+        t.rows[0][2].blocks = vec![Block::text("第3章")];
+        t.rows[1][2].blocks[0].text.runs[0].marks.link = Some("https://a.b".into());
+        c.select_cells(CellSel { table: id, anchor: (0, 2), head: (1, 2), kind: CellSelKind::Range });
+        assert!(c.table_fill((0, 0), Fill::Series));
+        assert_eq!((text(&c, id, 0, 1), text(&c, id, 0, 0)), ("第2章".into(), "第1章".into()));
+        assert_eq!(text(&c, id, 1, 0), "12");
+        assert!(c.table(id).unwrap().rows[1][0].blocks[0].text.runs[0].marks.link.is_some());
+        // a merged cell in the way: nothing
+        c.select_cells(CellSel { table: id, anchor: (2, 1), head: (3, 2), kind: CellSelKind::Range });
+        c.table_merge();
+        c.select_cells(CellSel { table: id, anchor: (0, 1), head: (0, 1), kind: CellSelKind::Range });
+        assert!(!c.table_fill((3, 1), Fill::Series));
+    }
+
+    /// #707: one cell's words repeat and a whole number goes up by 1; 3, 4 go on as 5, 6, in a Markdown
+    /// table's bold, centred column too (they came out as 3, 4 again).
+    #[test]
+    fn one_cell_and_styled_numbers_fill_on() {
+        use crate::table::fill::Fill;
+        let (mut c, id) = core_with(4, 3);
+        let one = |r, col| CellSel { table: id, anchor: (r, col), head: (r, col), kind: CellSelKind::Range };
+        { let t = c.table_mut(id).unwrap(); t.rows[0][0].blocks = vec![Block::text("4")]; t.rows[0][1].blocks = vec![Block::text("列表")]; }
+        c.select_cells(one(0, 0));
+        assert!(c.table_fill((2, 0), Fill::Series));
+        assert_eq!((text(&c, id, 1, 0), text(&c, id, 2, 0), text(&c, id, 3, 0)), ("5".into(), "6".into(), "30".into()));
+        c.select_cells(one(0, 1));
+        assert!(c.table_fill((2, 1), Fill::Series));
+        assert_eq!((text(&c, id, 1, 1), text(&c, id, 2, 1)), ("列表".into(), "列表".into()));
+
+        let doc = crate::markdown::parse_file("| n | w |\n|:-:|---|\n| **3** | a |\n| **4** | b |\n|  |  |\n|  |  |\n", "t", None);
+        let id = doc.blocks.iter().find(|b| matches!(b.kind, BlockKind::Table(_))).unwrap().id;
+        let mut c = Core::new(doc);
+        c.select_cells(CellSel { table: id, anchor: (1, 0), head: (2, 1), kind: CellSelKind::Range });
+        assert!(c.table_fill((4, 1), Fill::Series));
+        assert_eq!((text(&c, id, 3, 0), text(&c, id, 4, 0)), ("5".into(), "6".into()));
+        assert_eq!((text(&c, id, 3, 1), text(&c, id, 4, 1)), ("a".into(), "b".into()));
+        let b = &c.table(id).unwrap().rows[4][0].blocks[0];
+        assert!(b.text.runs.iter().all(|r| r.marks.bold) && b.align == Align::Center);
+    }
+
+    /// #707: a caret or selected text in one cell is enough for its 填充柄.
+    #[test]
+    fn the_carets_cell_can_be_filled_from() {
+        let (mut c, id) = core_with(2, 2);
+        let leaf = |c: &Core, r: usize, col: usize| c.table(id).unwrap().rows[r][col].blocks[0].id;
+        let (a, b) = (leaf(&c, 1, 0), leaf(&c, 1, 1));
+        c.sel = Selection::caret(Pos::new(a, 1));
+        let s = c.caret_cell().unwrap();
+        assert_eq!((s.table, s.anchor, s.head, s.kind), (id, (1, 0), (1, 0), CellSelKind::Range));
+        c.sel.anchor = Pos::new(a, 0);
+        assert!(c.caret_cell().is_some());
+        // on into another cell, with cells selected, in an empty cell, outside the table: none
+        c.sel.head = Pos::new(b, 1);
+        assert!(c.caret_cell().is_none());
+        c.select_cells(s);
+        assert!(c.caret_cell().is_none());
+        c.cell_sel = None;
+        c.table_mut(id).unwrap().rows[1][0].blocks[0].text = RichText::default();
+        assert!(c.caret_cell().is_none());
+        c.sel = Selection::caret(Pos::new(c.doc.blocks[1].id, 0));
+        assert!(c.caret_cell().is_none());
     }
 
     #[test]

@@ -152,6 +152,16 @@ define_class!(
             CAMetalLayer::class()
         }
 
+        // quiet.md: a shake reaches the first responder and goes up from there;
+        // the text input view is this view's child (system.rs).
+        #[unsafe(method(motionEnded:withEvent:))]
+        fn motion_ended(&self, motion: isize, _event: Option<&UIEvent>) {
+            // UIEventSubtypeMotionShake
+            if motion == 1 {
+                super::system::shaken();
+            }
+        }
+
         // This callback also covers iOS 15/16, before UIKit's trait-registration API.
         #[unsafe(method(traitCollectionDidChange:))]
         fn trait_collection_did_change(&self, previous: Option<&UITraitCollection>) {
@@ -417,6 +427,8 @@ impl IosWindow {
         text_input_view.setAlpha(0.01);
         text_input_view.setUserInteractionEnabled(true);
         view.addSubview(&text_input_view);
+        // quiet.md: a status-bar tap reaches the app through a scroll view (system.rs).
+        super::system::install_scroll_to_top(&view);
 
         let state = IosWindowState {
             platform: Rc::downgrade(platform),
@@ -688,6 +700,7 @@ impl IosWindowState {
                 ..Default::default()
             },
             corner_radii: self.display_corner_radii(),
+            gestures: Edges::default(),
         }
     }
 
@@ -1058,6 +1071,17 @@ impl PlatformWindow for IosWindow {
 
     fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
         self.text_input_view.set_configuration(&configuration);
+    }
+
+    // quiet.md: the system edit menu, hung on the hidden text input view so its 粘贴 reaches
+    // the view's paste: (text_input.rs).
+    fn show_edit_menu(&self, position: Point<Pixels>, items: Vec<gpui::EditMenuItem>, pick: Box<dyn Fn(Option<usize>)>) -> bool {
+        self.text_input_view.show_edit_menu(CGPoint::new(f32::from(position.x) as f64, f32::from(position.y) as f64), items, pick);
+        true
+    }
+
+    fn hide_edit_menu(&self) {
+        self.text_input_view.hide_edit_menu();
     }
 }
 

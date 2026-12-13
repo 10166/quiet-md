@@ -1,7 +1,9 @@
 //! Static menu data: slash items with their search keywords, turn-into
 //! targets, code languages and callout emoji (behavior-spec §3, §8, §9).
 
-use crate::model::BlockKind;
+use crate::model::{BlockId, BlockKind};
+
+use super::core::{Core, TITLE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlashKind {
@@ -185,9 +187,10 @@ pub const SLASH_ITEMS: &[SlashItem] = &[
     SlashItem { kind: SlashKind::Countdown, label: "倒计时", icon: "timer", color: ORANGE, group: 3, keywords: &["倒计时", "djs", "timer", "daojishi", "countdown"] },
 ];
 
-/// What a Markdown file can hold: blocks Markdown writes back as they are.
+/// What a Markdown file can hold: blocks Markdown writes back as they are
+/// (an inline equation is `$…$` there, in a paragraph and a table cell alike).
 pub fn markdown_ok(kind: SlashKind) -> bool {
-    !matches!(kind, SlashKind::File | SlashKind::Grid | SlashKind::Callout | SlashKind::Formula | SlashKind::Button | SlashKind::Reminder | SlashKind::Countdown | SlashKind::Board | SlashKind::DataTable)
+    !matches!(kind, SlashKind::File | SlashKind::Grid | SlashKind::Callout | SlashKind::Button | SlashKind::Reminder | SlashKind::Countdown | SlashKind::Board | SlashKind::DataTable)
 }
 
 /// Whether a basic-group item shows in the icon grid. 文本 shows only where
@@ -219,6 +222,76 @@ pub fn basic_tip(kind: SlashKind) -> (Option<&'static str>, Option<&'static str>
     }
     .unwrap_or((None, None))
 }
+/// 平铺 (编辑 › 插入菜单样式, `settings::insert_tiles`): the "/" menu before anything is typed and the "+" panel, every item at
+/// once in columns by family (思源's layout, 2026-12-10). Each kind appears once; a filtered list stays
+/// the single column.
+pub struct TileGroup {
+    pub title: &'static str,
+    pub kinds: &'static [SlashKind],
+}
+
+pub const TILES: &[TileGroup] = &[
+    TileGroup { title: "文本", kinds: &[SlashKind::Text, SlashKind::Heading(1), SlashKind::Heading(2), SlashKind::Heading(3), SlashKind::Heading(4), SlashKind::Heading(5)] },
+    TileGroup { title: "列表与块", kinds: &[SlashKind::Bullet, SlashKind::Ordered, SlashKind::Todo, SlashKind::Quote, SlashKind::Callout, SlashKind::Code, SlashKind::Divider] },
+    TileGroup { title: "媒体", kinds: &[SlashKind::Image, SlashKind::File, SlashKind::Link, SlashKind::Formula] },
+    TileGroup { title: "表格与画板", kinds: &[SlashKind::Table, SlashKind::Grid, SlashKind::DataTable, SlashKind::Board] },
+    TileGroup { title: "小应用", kinds: &[SlashKind::Button, SlashKind::Reminder, SlashKind::Countdown] },
+];
+
+/// The grey hint at a tile's right: how to type it in Markdown, else its shortcut.
+pub fn tile_hint(kind: SlashKind) -> Option<String> {
+    Some(match kind {
+        SlashKind::Heading(l) => "#".repeat(l.clamp(1, 5) as usize),
+        SlashKind::Ordered => "1.".into(),
+        SlashKind::Bullet => "-".into(),
+        SlashKind::Todo => "[]".into(),
+        SlashKind::Code => "```".into(),
+        SlashKind::Quote => ">".into(),
+        SlashKind::Divider => "---".into(),
+        SlashKind::Formula => "$$".into(),
+        SlashKind::Link => crate::shortcuts::hint("editor::Link", "⌘ + K").replace(" + ", ""),
+        _ => return None,
+    })
+}
+
+/// The first `SLASH_ITEMS` entry of a kind (its label, icon and colour).
+pub fn item_of(kind: SlashKind) -> usize { SLASH_ITEMS.iter().position(|it| it.kind == kind).unwrap_or(0) }
+
+/// Rows a tile group takes in a column: its title, then its items.
+pub fn tile_rows(g: &[usize]) -> usize { g.len() + 1 }
+
+/// The tile groups (each a list of `SLASH_ITEMS` indices) split into `cols` columns in order, the
+/// tallest column as short as it can be (a column may stack small groups). Returns each column's
+/// range of groups.
+pub fn tile_columns(groups: &[Vec<usize>], cols: usize) -> Vec<std::ops::Range<usize>> {
+    let n = groups.len();
+    let cols = cols.clamp(1, n.max(1));
+    let h: Vec<usize> = groups.iter().map(|g| tile_rows(g)).collect();
+    // best[k][i]: the least tallest column splitting groups i.. into k columns, and where the first ends
+    let mut best = vec![vec![(usize::MAX, n); n + 1]; cols + 1];
+    best[0][n] = (0, n);
+    for k in 1..=cols {
+        for i in (0..n).rev() {
+            let mut sum = 0;
+            for j in i + 1..=n {
+                sum += h[j - 1];
+                let rest = best[k - 1][j].0;
+                if rest == usize::MAX { continue }
+                let m = sum.max(rest);
+                if m < best[k][i].0 { best[k][i] = (m, j) }
+            }
+        }
+    }
+    let (mut out, mut i, mut k) = (vec![], 0, cols);
+    while i < n && k > 0 {
+        let j = best[k][i].1;
+        out.push(i..j);
+        i = j;
+        k -= 1;
+    }
+    out
+}
+
 /// Rank: item prefix > group prefix > item contains > group contains; ties
 /// keep table order. Returns indices into `SLASH_ITEMS`.
 /// 拼音 of the characters the menu's labels use, and only those (hand-written: no table of every
@@ -339,8 +412,18 @@ pub fn heading(level: u8) -> BlockKind {
     BlockKind::Heading { level, seq_auto: false }
 }
 
+/// 两端对齐只提供给有自己正文的段落：文档标题、标题、表格单元格和引用容器
+/// （自己无文本、DocxXML 不记它的对齐）不提供。
+pub fn justify_offered(core: &Core, id: BlockId) -> bool {
+    id != TITLE
+        && !core.is_in_table(id)
+        && core.kind_of(id).is_some_and(|k| {
+            MenuShape::of(k) == MenuShape::Text && !matches!(k, BlockKind::Heading { .. } | BlockKind::Quote)
+        })
+}
+
 pub fn code_block(lang: &str) -> BlockKind {
-    BlockKind::Code { lang: lang.to_string(), caption: None, wrap: false, show_code: false }
+    BlockKind::code(lang)
 }
 
 pub fn callout(emoji: Option<&str>) -> BlockKind {
@@ -393,6 +476,20 @@ pub fn filter_languages(q: &str) -> Vec<&'static str> {
 mod tests {
     use super::*;
 
+    /// Tile groups split into columns in order, the tallest as short as it can be.
+    #[test]
+    fn tile_columns_balance() {
+        let groups: Vec<Vec<usize>> = TILES.iter().map(|g| g.kinds.iter().map(|k| item_of(*k)).collect()).collect();
+        let tallest = |cols: usize| tile_columns(&groups, cols).iter().map(|r| groups[r.clone()].iter().map(|g| tile_rows(g)).sum::<usize>()).max().unwrap();
+        assert_eq!(tile_columns(&groups, 5).len(), 5);
+        assert_eq!(tallest(5), 8);
+        assert_eq!(tallest(4), 9);
+        assert_eq!(tallest(3), 13);
+        assert_eq!(tile_columns(&groups, 3).iter().map(|r| r.len()).sum::<usize>(), TILES.len());
+        // every kind in the tiles is a menu item
+        for g in TILES { for k in g.kinds { assert_eq!(SLASH_ITEMS[item_of(*k)].kind, *k) } }
+    }
+
     /// Every label reads in 拼音 (a new label's characters are in `PINYIN`), and a prefix of it finds
     /// the item as the input method composes it: `biao`, `biaog` → 表格, `fenl` → 分栏, `daoji` → 倒计时.
     #[test]
@@ -420,5 +517,31 @@ mod tests {
         assert_eq!(SLASH_ITEMS[filter_slash("djs")[0]].label, "倒计时");
         let r = filter_slash("list");
         assert_eq!(SLASH_ITEMS[r[0]].label, "有序列表");
+    }
+
+    /// 两端对齐的入口只出现在有自己正文的段落上：标题与表格单元格跳过，
+    /// 引用容器自己不提供，引用里的段落和列表体仍可两端对齐。
+    #[test]
+    fn justify_only_on_plain_body_paragraphs() {
+        let c = Core::new(crate::docxml::parse(
+            "<title>T</title><h1>h</h1><ul><li>列表体<p>列表里的段落</p></li></ul>\
+             <blockquote><p>引用里的段落</p></blockquote>\
+             <callout emoji=\"💡\"><p>高亮块里的段落</p></callout>\
+             <table><tr><td><p>格</p></td></tr></table><p>正文</p>",
+        ).unwrap());
+        let find = |text: &str| {
+            c.block_order(false).into_iter().find(|id| c.text_of(*id).is_some_and(|t| t.text == text)).unwrap()
+        };
+        assert!(!justify_offered(&c, TITLE), "文档标题不提供");
+        let heading = c.block_order(false).into_iter().find(|id| matches!(c.kind_of(*id), Some(BlockKind::Heading { .. }))).unwrap();
+        assert!(!justify_offered(&c, heading));
+        let quote = c.block_order(false).into_iter().find(|id| matches!(c.kind_of(*id), Some(BlockKind::Quote))).unwrap();
+        assert!(!justify_offered(&c, quote), "引用容器自己没有正文");
+        assert!(!justify_offered(&c, find("格")), "表格单元格跳过");
+        let item = c.block_order(false).into_iter().find(|id| c.kind_of(*id).is_some_and(|k| k.is_list())).unwrap();
+        assert!(justify_offered(&c, item), "列表体有自己的正文");
+        assert!(justify_offered(&c, find("引用里的段落")));
+        assert!(justify_offered(&c, find("高亮块里的段落")));
+        assert!(justify_offered(&c, find("正文")));
     }
 }

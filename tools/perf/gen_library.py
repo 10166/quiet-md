@@ -7,6 +7,7 @@ compilation that the benchmark opens, types into and scrolls.
     python3 tools/perf/gen_library.py --tall-start /tmp/quiet-perf/tall
     python3 tools/perf/gen_library.py --vault 15000 /tmp/quiet-big/vault   # 15,000 Markdown notes
     python3 tools/perf/gen_library.py --tables 60 /tmp/quiet-perf/tables    # a folder of 60 数据库 (and 20 pages with one)
+    python3 tools/perf/gen_library.py --gallery 3000 /tmp/quiet-perf/gallery  # a folder of 3,000 pictures (the 瀑布流)
 
 `--tall-start` opens the compilation with three images, a 60-row table
 and two 120-line code blocks: rows far taller than the rest, which the
@@ -106,6 +107,59 @@ def tables(out, n):
             f.write(f'<title>页面 {i + 1:03d}</title>\n<p>这一页里放着一张数据库。</p>\n<datatable src="数据库/表 {i + 1:03d}.sqlite" height="420"/>\n<p>表格下面的一段文字。</p>\n')
     print(f"{n} tables and {n // 3} pages with one under {d}")
 
+
+def gallery(out, n):
+    """A folder of n pictures of mixed shapes and sizes (portrait, landscape, square,
+    panoramas and long screenshots, 300–2400 px), a few subfolders of more and three
+    pages among them: the 瀑布流's scrolling and memory test. Plain PNGs written here,
+    no imaging library needed: soft gradients with a band or two, so they compress."""
+    import struct, zlib
+    R = random.Random(20261128)
+    SHAPES = [(3, 4), (4, 3), (1, 1), (2, 3), (3, 2), (9, 16), (16, 9), (3, 1), (1, 3), (4, 5)]
+
+    def png(path, w, h, seed):
+        r = random.Random(seed)
+        top = [r.randint(40, 230) for _ in range(3)]
+        bottom = [min(255, max(0, c + r.randint(-120, 120))) for c in top]
+        band = [r.randint(0, 255) for _ in range(3)]
+        b0, b1 = sorted(r.sample(range(h), 2))
+        bx0, bx1 = sorted(r.sample(range(w), 2))
+        rows = []
+        for y in range(h):
+            t = y / max(1, h - 1)
+            c = bytes(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
+            row = c * w
+            if b0 <= y < b1 and y % 3:
+                row = row[:bx0 * 3] + bytes(band) * (bx1 - bx0) + row[bx1 * 3:]
+            rows.append(b"\0" + row)
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+        with open(path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(b"".join(rows), 1)) + chunk(b"IEND", b""))
+
+    def pictures(d, k, start):
+        os.makedirs(d, exist_ok=True)
+        for i in range(k):
+            sw, sh = R.choice(SHAPES)
+            long = R.choice([300, 480, 720, 1080, 1600, 2400])
+            w, h = (long, max(1, long * sh // sw)) if sw >= sh else (max(1, long * sw // sh), long)
+            png(os.path.join(d, f"IMG_{start + i:05d}.png"), w, h, start + i)
+
+    subs = ["Moodboard", "Screenshots", "Travel", "Posters"]
+    per = min(24, n // 20)
+    pictures(out, n - per * len(subs), 1)
+    for k, s in enumerate(subs):
+        pictures(os.path.join(out, s), per, 100000 + k * 1000)
+    for i, title in enumerate(["Shot list", "Palette notes", "Credits"]):
+        with open(os.path.join(out, f"{title}.md"), "w") as f:
+            f.write(f"# {title}\n\nA page among the pictures ({i + 1}).\n")
+    print(f"{n} pictures ({per} in each of {len(subs)} subfolders) and 3 pages under {out}")
+
+
+if sys.argv[1:2] == ["--gallery"]:
+    gallery(sys.argv[3] if len(sys.argv) > 3 else "/tmp/quiet-perf/gallery", int(sys.argv[2]))
+    sys.exit()
 
 if sys.argv[1:2] == ["--tables"]:
     tables(sys.argv[3] if len(sys.argv) > 3 else "/tmp/quiet-perf/tables", int(sys.argv[2]))

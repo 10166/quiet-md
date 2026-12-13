@@ -38,6 +38,12 @@ impl std::error::Error for AgentError {}
 
 /// Compute a stable 16-hex revision token from the canonical serialized document.
 pub fn document_revision(doc: &Document, is_markdown: bool, front_matter: &str) -> String {
+    let mut refreshed;
+    let doc = if doc.comments.is_empty() { doc } else {
+        refreshed = doc.clone();
+        crate::comments::refresh_quotes(&mut refreshed);
+        &refreshed
+    };
     let body = if is_markdown {
         markdown::write_file(doc, front_matter, None)
     } else {
@@ -48,6 +54,11 @@ pub fn document_revision(doc: &Document, is_markdown: bool, front_matter: &str) 
     h.update(doc.title.text.as_bytes());
     h.update(b"\0");
     h.update(body.as_bytes());
+    // Markdown itself omits comments. A stale agent edit must not erase a new thread or reply.
+    if is_markdown && !doc.comments.is_empty() {
+        h.update(b"\0comments:");
+        h.update(docxml::serialize(doc).as_bytes());
+    }
     let hex = h.digest().to_string();
     hex[..16].to_string()
 }
@@ -222,8 +233,8 @@ fn collect_protected(blocks: &[Block], open_comments: &[&str], path_prefix: &[us
     for (i, b) in blocks.iter().enumerate() {
         let mut p = path_prefix.to_vec();
         p.push(i);
-        let has_open_comment = b.comment_ids.iter().any(|c| open_comments.contains(&c.as_str()))
-            || b.text.runs.iter().any(|r| r.marks.comment_ids.iter().any(|c| open_comments.contains(&c.as_str())));
+        let has_open_comment = b.comments.iter().any(|c| open_comments.contains(&c.as_str()))
+            || b.text.runs.iter().any(|r| r.marks.comments.iter().any(|c| open_comments.contains(&c.as_str())));
         let has_inline = has_inline_objects(b);
         if is_protected_rich_block(b) || has_open_comment {
             out.push(json!({
@@ -281,7 +292,7 @@ pub fn project_doc(doc: &Document, is_markdown: bool, front_matter: &str, opts: 
     let start = opts.start_block.min(total);
     let limit = opts.limit.clamp(1, 500);
     let end = (start + limit).min(total);
-    let open_ids: Vec<&str> = doc.comments.iter().filter(|t| !t.resolved).map(|t| t.id.as_str()).collect();
+    let open_ids: Vec<&str> = doc.comments.iter().filter(|t| t.solved.is_none()).map(|t| t.id.as_str()).collect();
 
     let mut out = String::new();
     let mut path = Vec::new();
@@ -307,12 +318,13 @@ pub fn project_doc(doc: &Document, is_markdown: bool, front_matter: &str, opts: 
     }
 
     let comments = if opts.include_comments {
+        let spans = crate::comments::spans(doc);
         doc.comments.iter().map(|t| CommentSummary {
             id: t.id.clone(),
             quote: t.quote.clone(),
-            resolved: t.resolved,
+            resolved: t.solved.is_some(),
             replies_count: t.replies.len(),
-            block_ref: doc.comment_anchor(&t.id).and_then(|bid| block_ref_for_id(doc, bid)),
+            block_ref: spans.iter().find(|s| s.id == t.id).map(|s| s.block).and_then(|bid| block_ref_for_id(doc, bid)),
         }).collect()
     } else {
         Vec::new()
@@ -332,11 +344,11 @@ pub fn project_doc(doc: &Document, is_markdown: bool, front_matter: &str, opts: 
 
 fn open_comment_count_on(b: &Block, open_ids: &[&str]) -> usize {
     let mut seen = Vec::new();
-    for cid in &b.comment_ids {
+    for cid in &b.comments {
         if open_ids.contains(&cid.as_str()) && !seen.contains(&cid.as_str()) { seen.push(cid.as_str()); }
     }
     for r in &b.text.runs {
-        for cid in &r.marks.comment_ids {
+        for cid in &r.marks.comments {
             if open_ids.contains(&cid.as_str()) && !seen.contains(&cid.as_str()) { seen.push(cid.as_str()); }
         }
     }
@@ -700,13 +712,13 @@ fn check_rich_loss(doc: &Document, parent_path: &[usize], start: usize, end: usi
             .ok_or_else(|| AgentError::new("BLOCK_NOT_FOUND", "parent block not found"))?
             .children
     };
-    let open_ids: Vec<&str> = doc.comments.iter().filter(|t| !t.resolved).map(|t| t.id.as_str()).collect();
+    let open_ids: Vec<&str> = doc.comments.iter().filter(|t| t.solved.is_none()).map(|t| t.id.as_str()).collect();
     let mut protected = Vec::new();
     for (offset, b) in siblings[start..=end].iter().enumerate() {
         let mut p = parent_path.to_vec();
         p.push(start + offset);
-        let has_open_comment = b.comment_ids.iter().any(|c| open_ids.contains(&c.as_str()))
-            || b.text.runs.iter().any(|r| r.marks.comment_ids.iter().any(|c| open_ids.contains(&c.as_str())));
+        let has_open_comment = b.comments.iter().any(|c| open_ids.contains(&c.as_str()))
+            || b.text.runs.iter().any(|r| r.marks.comments.iter().any(|c| open_ids.contains(&c.as_str())));
         let has_inline = has_inline_objects(b);
         if is_protected_rich_block(b) || has_open_comment {
             protected.push(json!({
@@ -800,15 +812,7 @@ mod tests {
         // Anchor a comment on "加粗重点".
         let start = core.doc.blocks[1].text.text.find("加粗重点").unwrap();
         let end = start + "加粗重点".len();
-        let cid = core.add_comment(
-            crate::editor::core::CommentTarget::Inline {
-                start: crate::editor::core::Pos::new(p_id, start),
-                end: crate::editor::core::Pos::new(p_id, end),
-            },
-            "User".into(),
-            "确认措辞".into(),
-            100,
-        ).unwrap();
+        let cid = { use crate::editor::core::Selection; core.sel = Selection { anchor: crate::editor::core::Pos::new(p_id, start), head: crate::editor::core::Pos::new(p_id, end) }; core.add_comment("User", crate::model::RichText::plain("确认措辞")) }.unwrap();
 
         let bref = block_ref_for_id(&core.doc, p_id).unwrap();
         let updated_ref = apply_edit_block_text(&mut core, &bref, "加粗重点", "核心要点", None).unwrap();
@@ -817,7 +821,12 @@ mod tests {
         let mid = core.doc.blocks[1].text.text.find("核心要点").unwrap() + 1;
         let marks = core.doc.blocks[1].text.marks_at(mid);
         assert!(marks.bold, "bold mark must survive edit_block_text");
-        assert!(marks.comment_ids.contains(&cid), "comment anchor must survive edit_block_text");
+        assert!(marks.comments.contains(&cid), "comment anchor must survive edit_block_text");
+
+        let mut saved = core.doc.clone();
+        crate::comments::refresh_quotes(&mut saved);
+        let reloaded = docxml::parse(&docxml::serialize(&saved)).unwrap();
+        assert_eq!(document_revision(&core.doc, false, ""), document_revision(&reloaded, false, ""));
 
         // Undo reverts cleanly.
         assert!(core.undo());
@@ -884,19 +893,11 @@ mod tests {
         let p_id = core.doc.blocks[0].id;
         let s = core.doc.blocks[0].text.text.find("目标词").unwrap();
         let e = s + "目标词".len();
-        let cid = core.add_comment(
-            crate::editor::core::CommentTarget::Inline {
-                start: crate::editor::core::Pos::new(p_id, s),
-                end: crate::editor::core::Pos::new(p_id, e),
-            },
-            "User".into(),
-            "注意".into(),
-            10,
-        ).unwrap();
+        let cid = { use crate::editor::core::Selection; core.sel = Selection { anchor: crate::editor::core::Pos::new(p_id, s), head: crate::editor::core::Pos::new(p_id, e) }; core.add_comment("User", crate::model::RichText::plain("注意")) }.unwrap();
         let p_ref = block_ref_for_id(&core.doc, p_id).unwrap();
         // Replacement starts in unannotated "前缀 " and consumes the commented "目标词".
         apply_edit_block_text(&mut core, &p_ref, "前缀 目标词", "新前缀 新目标", None).unwrap();
-        assert!(core.doc.blocks[0].text.runs.iter().any(|r| r.marks.comment_ids.contains(&cid)));
+        assert!(core.doc.blocks[0].text.runs.iter().any(|r| r.marks.comments.contains(&cid)));
     }
 
     #[test]
@@ -925,6 +926,14 @@ mod tests {
         let id = store.create_markdown(&doc, "").unwrap();
         let loaded = store.load(&id).unwrap();
         let rev = document_revision(&loaded, true, "");
+
+        let mut commented = loaded.clone();
+        commented.comments.push(crate::comments::Thread::new(String::new(), true, "Alice", RichText::plain("Check")));
+        store.save(&id, &commented).unwrap();
+        assert!(store.save_if_revision_matches(&id, &loaded, &rev).unwrap_err().to_string().starts_with("REVISION_CONFLICT:"));
+        let commented = store.load(&id).unwrap();
+        assert_eq!(commented.comments.len(), 1);
+        let rev = document_revision(&commented, true, "");
 
         // External editor modifies the Markdown file directly on disk.
         let path = store.file_path(&id).unwrap();

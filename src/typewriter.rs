@@ -14,11 +14,12 @@ actions!(workspace, [ToggleTypewriter, ToggleParagraphFocus]);
 
 /// The "…" menu row's glyph: a line held between two arrows.
 pub const ICON: &str = "valign-middle";
-/// 段落聚焦's glyph: a framed line between faded ones (project artwork).
-pub const FOCUS_ICON: &str = "paragraph-focus";
 
+/// ⌃⌘T, Bear's and Scrivener's (⇧⌘T is 重新打开关闭的标签页, as in browsers); Alt+Shift+T elsewhere,
+/// where Ctrl+T is 新建标签页 and Ctrl+Alt reads as AltGr (#290).
+const KEYS: &str = if cfg!(target_os = "macos") { "ctrl-cmd-t" } else { "alt-shift-t" };
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-shift-t", ToggleTypewriter, None), KeyBinding::new("cmd-shift-f", ToggleParagraphFocus, None)]);
+    cx.bind_keys([KeyBinding::new(KEYS, ToggleTypewriter, None), KeyBinding::new("cmd-shift-f", ToggleParagraphFocus, None)]);
 }
 
 impl Workspace {

@@ -25,7 +25,13 @@ jobs:
     name: test + clippy
     # Exercise AppKit and Metal on macOS; Windows checks run separately.
     runs-on: macos-15
-    timeout-minutes: 90
+    # Packaging is two fat-LTO `dist` builds (Apple Silicon, then Intel), close to an hour each since
+    # 2026-12-06 (the codebase grew); with the tests that is about 2.5 hours, and 90 / 120 cut it off.
+    timeout-minutes: 180
+    # actions: read for the web-panel job's artifact, fetched while this run goes on
+    permissions:
+      contents: read
+      actions: read
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
@@ -50,7 +56,7 @@ jobs:
         if: steps.filter.outputs.skip != 'true'
         run: |
           rustup component add clippy
-          rustup target add x86_64-apple-darwin
+          rustup target add x86_64-apple-darwin aarch64-apple-ios-sim
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.filter.outputs.skip != 'true'
@@ -65,10 +71,30 @@ jobs:
 
       - name: Tests, bundled guides and clippy
         if: steps.filter.outputs.skip != 'true'
-        run: scripts/check.sh
+        run: scripts/check.sh --full
+
+      # The iOS app's code (packaging/ios), for the simulator: lint only, no app (the quick job does the same on pushes).
+      - name: Clippy (iOS simulator)
+        if: steps.filter.outputs.skip != 'true'
+        run: IPHONEOS_DEPLOYMENT_TARGET=17.0 cargo clippy --locked --target aarch64-apple-ios-sim -p quiet_md -p fdl_core -- -D warnings
+
+      # Three devices syncing through a bad network, many more seeds than check.sh's four
+      # (docs/testing/cloud-sync-matrix.md).
+      - name: Sync fuzz (multi-device, faulty network)
+        if: steps.filter.outputs.skip != 'true'
+        env:
+          FDL_FUZZ_SEEDS: "200"
+        run: cargo test --release --locked -p fdl_core devices_converge_through_a_bad_network
 
       # Both packages share this ARM runner; do not allocate a second Mac job.
       # Ad-hoc CI packages are for validation, not public distribution.
+      # The agent panel's web build for the app's Resources/web, from the web-panel job.
+      - name: Fetch the web build for the agent panel
+        if: steps.filter.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-web-build.sh
+
       - name: Package Apple Silicon
         if: steps.filter.outputs.skip != 'true'
         env:
@@ -125,7 +151,7 @@ jobs:
   windows-build:
     name: Windows x64 build
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -165,7 +191,7 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           & cargo build --release --locked
           if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }
-          & python scripts/check.py
+          & python scripts/check.py --full
           if ($LASTEXITCODE -ne 0) { throw 'Windows checks failed' }
           & scripts/package-windows.ps1 -Iscc "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
           if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
@@ -200,13 +226,24 @@ jobs:
           path: |
             dist/windows/unsigned/quiet-md-*-windows-x64-setup.exe
             dist/windows/unsigned/quiet-md-*-windows-x64-setup.exe.sha256
+            dist/windows/unsigned/quiet-md-*-windows-x64-portable.zip
+            dist/windows/unsigned/quiet-md-*-windows-x64-portable.zip.sha256
           if-no-files-found: error
           retention-days: 14
 
   linux-build:
     name: Linux x64 build + checks
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    # actions: read for the web-panel job's artifact, fetched while this run goes on
+    permissions:
+      contents: read
+      actions: read
+    # The AppImage shipped with a release comes from this job: build Google sign-in's desktop secret in (signin.rs).
+    env:
+      QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
+      # The commit a crash report names (src/crash.rs).
+      QUIET_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -240,22 +277,32 @@ jobs:
 
       - name: Install clippy
         if: steps.filter.outputs.skip != 'true'
-        run: rustup component add clippy
+        # check.py lints the website's wasm32 build (web/README.md) when the target is installed.
+        run: rustup component add clippy && rustup target add wasm32-unknown-unknown
 
       - name: Tests, bundled guides and clippy
         if: steps.filter.outputs.skip != 'true'
-        run: python3 scripts/check.py
+        run: python3 scripts/check.py --full
 
-      # The website's demo (web/README.md) builds the app for wasm32; type-check it so it can't break unnoticed.
+      # The website's demo and the web client (web/README.md) build the app and the sync worker for wasm32; type-check it so it can't break unnoticed.
       - name: Web (wasm32) check
         if: steps.filter.outputs.skip != 'true'
         run: |
           rustup target add wasm32-unknown-unknown
           cargo check --locked --target wasm32-unknown-unknown -p quiet_md --bin quiet_md
+          cargo check --locked --target wasm32-unknown-unknown -p quiet_web_sync
 
       - name: Verify Linux package
         if: steps.filter.outputs.skip != 'true'
         run: scripts/package-linux.sh
+
+      # The web build for Quiet in an agent's side panel (the web-panel job, built meanwhile), packaged in the
+      # AppImage and the .deb (usr/share/quiet/web).
+      - name: Fetch the web build for the agent panel
+        if: steps.filter.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-web-build.sh
 
       - name: Build and inspect AppImage
         if: steps.filter.outputs.skip != 'true'
@@ -267,5 +314,146 @@ jobs:
         with:
           name: linux-x86_64-packages
           path: dist/linux/*
+          if-no-files-found: error
+          retention-days: 14
+
+      # The AppImage's binary with its symbol files, for scripts/upload-symbols.sh <version> linux-x86_64
+      # at a release (crash reports' stacks, src/crash.rs); never published.
+      - name: Upload Linux debug symbols
+        if: steps.filter.outputs.skip != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-x86_64-symbols
+          path: |
+            target/dist/quiet_md
+            target/dist/quiet_md.dwp
+          if-no-files-found: warn
+          retention-days: 30
+
+      # The .deb (#651): the same build, installed and run once here; after the AppImage's upload, so a
+      # failure here never holds a release's AppImage back.
+      - name: Build and install .deb
+        if: steps.filter.outputs.skip != 'true'
+        run: scripts/package-deb.sh
+
+      - name: Upload .deb
+        if: steps.filter.outputs.skip != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-x86_64-deb
+          path: dist/linux/*.deb*
+          if-no-files-found: error
+          retention-days: 14
+
+  # The web build for Quiet in an agent's side panel (web/build.sh), beside the Linux job so its time
+  # doesn't add to that one's: the AppImage and the .deb take it from here. wasm-bindgen-cli of
+  # Cargo.lock's version and binaryen's wasm-opt, as web/build.sh wants them.
+  web-panel:
+    name: Web build (agent panel)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check for code changes
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            CHANGED=$(gh pr diff ${{ github.event.pull_request.number }} --name-only || true)
+            if [ -n "$CHANGED" ] && ! echo "$CHANGED" | grep -q -v -E '^(.*\.md$|docs/|site/)'; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "Only docs/site/markdown changed; skipping build."
+            fi
+          fi
+
+      - if: steps.filter.outputs.skip != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
+      - name: Build
+        if: steps.filter.outputs.skip != 'true'
+        run: scripts/ci-build-panel.sh
+
+      - name: Upload
+        if: steps.filter.outputs.skip != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-panel
+          path: ${{ runner.temp }}/web-panel
+          if-no-files-found: error
+          retention-days: 14
+
+  # The Android app (packaging/android, docs/design/android.md): the Rust library for arm64 and the
+  # APK around it, unsigned (debug-signed); release APKs are signed on the maintainer's machine
+  # (packaging/android/apk.sh). The APK is kept as an artifact for testing on a phone or emulator.
+  android-build:
+    name: Android build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Google sign-in's browser fallback (signin.rs), as the Linux job builds it in.
+    env:
+      QUIET_GOOGLE_DESKTOP_SECRET: ${{ secrets.QUIET_GOOGLE_DESKTOP_SECRET }}
+      # The commit a crash report names (src/crash.rs).
+      QUIET_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check for code changes
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            CHANGED=$(gh pr diff ${{ github.event.pull_request.number }} --name-only || true)
+            if [ -n "$CHANGED" ] && ! echo "$CHANGED" | grep -q -v -E '^(.*\.md$|docs/|site/)'; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "Only docs/site/markdown changed; skipping build."
+            fi
+          fi
+
+      - name: Install toolchains
+        if: steps.filter.outputs.skip != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y zsh
+          rustup target add aarch64-linux-android
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.1.12297006" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.filter.outputs.skip != 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.filter.outputs.skip != 'true'
+        with:
+          key: android
+          cache-on-failure: true
+
+      - name: Clippy (Android)
+        if: steps.filter.outputs.skip != 'true'
+        run: zsh -c 'source packaging/android/env.sh; cargo clippy --locked --target aarch64-linux-android -p quiet_md -p fdl_core -- -D warnings'
+
+      - name: Rust library
+        if: steps.filter.outputs.skip != 'true'
+        run: CARGO_BUILD_JOBS=4 packaging/android/build-rust.sh
+
+      - name: APK
+        if: steps.filter.outputs.skip != 'true'
+        run: |
+          cd packaging/android && ./gradlew --no-daemon -q assembleDebug
+          f=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME"/build-tools/36.0.0/zipalign -c -P 16 4 $f
+          ls -l $f
+
+      - name: Upload APK
+        if: steps.filter.outputs.skip != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-arm64-debug-apk
+          path: packaging/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14

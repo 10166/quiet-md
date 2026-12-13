@@ -4,7 +4,8 @@
 
 pub use super::table_ops::{CellSel, CellSelKind, first_row_text};
 use super::core::Selection;
-use super::render::{Env, R};
+use super::render::{Env, R, Reveal};
+use super::table_rows::{LONG, Near, Rows};
 use super::view::Editor;
 use crate::model::*;
 use crate::editor_theme::{self as theme, Theme};
@@ -15,6 +16,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 use web_time::Instant;
+use crate::design::Pointer;
 
 /// Width of the row bar / height of the column bar.
 const BAR: f32 = 10.;
@@ -34,16 +36,40 @@ pub struct TableUi {
     /// The hovered insert point: (table, between columns?, boundary).
     pub insert: Option<(BlockId, bool, usize)>,
     pub drag: Option<Drag>,
+    /// Lines being moved, as carried with the pointer (worked out as it moves: the bars' places
+    /// are cleared before the table is drawn).
+    pub lift: Option<Lift>,
+    /// A table whose rows or columns were picked from outside it (its bars, a grip): its empty
+    /// 表注 line stays hidden, so the table doesn't move down under the pointer, till the next
+    /// click in the page.
+    pub quiet_caption: Option<BlockId>,
     /// The pointer is on the toolbar's delete button: what would go turns red.
     pub danger: bool,
+    pub filled: Option<Filled>,
     pub geo: Geo,
     /// Header rows pinned below the page top this frame, by table.
     pub stuck: Stuck,
     /// When a moving drag last scrolled the page (it runs while the pointer
     /// stays near the page's top or bottom edge).
     pub scrolled: Option<Instant>,
+    /// Long tables' rows (table_rows.rs), and for them: the page's scroll and height this frame, what it
+    /// shows of the list row being drawn, and where that row's top came out.
+    pub rows: Rc<RefCell<HashMap<BlockId, Rows>>>,
+    pub page: (ListOffset, f32),
+    pub near: Option<Near>,
+    pub row_top: Rc<Cell<Option<Pixels>>>,
     /// Each table's sideways scroll and its scrollbar.
     pub hscroll: RefCell<HashMap<BlockId, (ScrollHandle, Rc<super::scrollbar::Scrollbar>)>>,
+}
+
+impl TableUi {
+    /// List row `ix` is drawn next: what the page can show of it, a page more each way (the list may
+    /// still move by as much before it draws).
+    pub(super) fn row_at(&mut self, ix: usize) {
+        let (top, h) = self.page;
+        let off = f32::from(top.offset_in_item);
+        self.near = Some(if ix == top.item_ix { Near::Span(off - h, off + 2. * h) } else if ix > top.item_ix { Near::Span(-h, 2. * h) } else { Near::End(2. * h) });
+    }
 }
 
 pub type Stuck = Rc<RefCell<HashMap<BlockId, Bounds<Pixels>>>>;
@@ -57,6 +83,33 @@ pub enum Drag {
     /// once the pointer is more than 2px from `from`; a press that never
     /// moves selects just `line`.
     Move { table: BlockId, cols: bool, line: usize, a: usize, b: usize, from: Point<Pixels>, at: Point<Pixels>, started: bool, drop: Option<TableDrop> },
+    /// 填充柄 (#599): the selected range's corner dragged; `to` the slot the cells would carry on to
+    /// (down or up first, else right or left; None while the pointer is still over the range).
+    Fill { table: BlockId, to: Option<(usize, usize)> },
+}
+
+/// The last 填充柄 drop, while nothing has changed since: its options button fills the same cells the other way.
+#[derive(Clone, Copy)]
+pub struct Filled {
+    pub before: CellSel,
+    pub to: (usize, usize),
+    pub mode: fdl_core::table::fill::Fill,
+    pub generation: u64,
+    /// Its menu (复制单元格 / 填充序列) is open.
+    pub menu: bool,
+}
+
+/// Lines `a..=b` of `table` carried `off` along it with the pointer; `lo..hi` is where they are
+/// at rest, from the grid's corner (across the columns or down the rows).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lift {
+    pub table: BlockId,
+    pub cols: bool,
+    pub a: usize,
+    pub b: usize,
+    pub off: Pixels,
+    pub lo: Pixels,
+    pub hi: Pixels,
 }
 
 /// Where moving lines would go: before line boundary `to`, with the 2px
@@ -70,7 +123,7 @@ pub struct TableDrop {
 impl Drag {
     pub fn table(&self) -> BlockId {
         match self {
-            Drag::Resize { table, .. } | Drag::Bars { table, .. } | Drag::Move { table, .. } => *table,
+            Drag::Resize { table, .. } | Drag::Bars { table, .. } | Drag::Move { table, .. } | Drag::Fill { table, .. } => *table,
         }
     }
 }
@@ -173,6 +226,7 @@ impl Editor {
         self.slash = None;
         self.toolbar_hidden = false;
         self.tables.danger = false;
+        if self.core.cell_of(self.core.sel.head.block).is_none_or(|c| c.0 != table) && self.core.cell_sel.is_none_or(|s| s.table != table) { self.tables.quiet_caption = Some(table) }
         let kind = if cols { CellSelKind::Cols } else { CellSelKind::Rows };
         let head = if cols { (0, i) } else { (i, 0) };
         if !shift
@@ -196,6 +250,43 @@ impl Editor {
         cx.notify();
     }
 
+    /// Mouse down on a line's grip (shown on its bar segment while hovered, as the 数据表's row
+    /// handle and Feishu's): that line (or the selected lines it is one of) is picked up at once to
+    /// move; a press that never moves just selects it.
+    fn grip_down(&mut self, table: BlockId, cols: bool, i: usize, p: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.menu = None;
+        self.slash = None;
+        self.tables.danger = false;
+        if self.core.cell_of(self.core.sel.head.block).is_none_or(|c| c.0 != table) { self.tables.quiet_caption = Some(table) }
+        let kind = if cols { CellSelKind::Cols } else { CellSelKind::Rows };
+        let held = self.core.cell_sel.is_some_and(|s| s.kind == kind)
+            && self.core.cell_range().is_some_and(|(t, r)| t == table && if cols { (r.left..=r.right).contains(&i) } else { (r.top..=r.bottom).contains(&i) });
+        if !held {
+            let head = if cols { (0, i) } else { (i, 0) };
+            self.core.select_cells(CellSel { table, anchor: head, head, kind });
+        }
+        let Some((_, r)) = self.core.cell_range() else { return };
+        let (a, b) = if cols { (r.left, r.right) } else { (r.top, r.bottom) };
+        self.tables.drag = Some(Drag::Move { table, cols, line: i, a, b, from: p, at: p, started: false, drop: None });
+        cx.notify();
+    }
+
+    /// While lines move, how far they are carried with the pointer (along the table only, kept
+    /// within it), from last frame's bar segments.
+    fn table_lift(&self) -> Option<Lift> {
+        let &Some(Drag::Move { table, cols, a, b, from, at, started: true, .. }) = &self.tables.drag else { return None };
+        let geo = self.tables.geo.borrow();
+        let n = (0..).take_while(|i| geo.contains_key(&(table, cols, *i))).count();
+        let (first, last) = (geo.get(&(table, cols, 0))?, geo.get(&(table, cols, n.checked_sub(1)?))?);
+        let (sa, sb) = (geo.get(&(table, cols, a))?, geo.get(&(table, cols, b))?);
+        let o = point(geo.get(&(table, false, 0))?.left(), geo.get(&(table, true, 0))?.top());
+        let d = if cols { at.x - from.x } else { at.y - from.y };
+        let (min, max) = if cols { (first.left() - sa.left(), last.right() - sb.right()) } else { (first.top() - sa.top(), last.bottom() - sb.bottom()) };
+        let (lo, hi) = if cols { (sa.left() - o.x, sb.right() - o.x) } else { (sa.top() - o.y, sb.bottom() - o.y) };
+        Some(Lift { table, cols, a, b, off: d.max(min).min(max), lo, hi })
+    }
+
     pub(super) fn table_drag_move(&mut self, p: Point<Pixels>, pressed: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !pressed {
             return self.end_table_drag(window, cx);
@@ -213,6 +304,12 @@ impl Editor {
                 s.head = head;
                 cx.notify();
             }
+        } else if let Some(Drag::Fill { table, .. }) = self.tables.drag {
+            let to = self.fill_target(table, p);
+            if let Some(Drag::Fill { to: t, .. }) = &mut self.tables.drag && *t != to {
+                *t = to;
+                cx.notify();
+            }
         } else if let Some(Drag::Move { from, at, started, .. }) = &mut self.tables.drag {
             *at = p;
             if !*started && ((p.x - from.x).abs() > px(2.) || (p.y - from.y).abs() > px(2.)) {
@@ -224,7 +321,43 @@ impl Editor {
         }
     }
 
+    /// Where a 填充柄 drag over `p` would fill to: the axis the pointer has gone further out along
+    /// (rows first on a tie), the far edge of the range kept on the other.
+    fn fill_target(&self, table: BlockId, p: Point<Pixels>) -> Option<(usize, usize)> {
+        let (_, g) = self.core.cell_range().filter(|(t, _)| *t == table)?;
+        let (r, c) = self.slot_at(table, p, true)?;
+        let dr = if r > g.bottom { r - g.bottom } else { g.top.saturating_sub(r) };
+        let dc = if c > g.right { c - g.right } else { g.left.saturating_sub(c) };
+        if dr == 0 && dc == 0 { return None }
+        Some(if dr >= dc { (r, g.right) } else { (g.bottom, c) })
+    }
+
+    /// The cells a 填充柄 drag to `to` would write, beside the range `g`.
+    pub(super) fn fill_region(g: CellRange, to: (usize, usize)) -> Option<CellRange> {
+        let (r, c) = to;
+        Some(if r > g.bottom { CellRange { top: g.bottom + 1, bottom: r, ..g } } else if r < g.top { CellRange { top: r, bottom: g.top - 1, ..g } }
+            else if c > g.right { CellRange { left: g.right + 1, right: c, ..g } } else if c < g.left { CellRange { left: c, right: g.left - 1, ..g } } else { return None })
+    }
+
+    /// Fill the selected cells to `to` (`Core::table_fill`), keeping what the options button needs.
+    fn table_fill(&mut self, to: (usize, usize), mode: fdl_core::table::fill::Fill, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(before) = self.core.cell_sel else { return };
+        if !self.core.table_fill(to, mode) { return }
+        self.changed(window, cx);
+        self.tables.filled = Some(Filled { before, to, mode, generation: self.core.generation, menu: false });
+    }
+
+    /// The options button's choice: the last fill undone and done again the other way.
+    pub(super) fn table_refill(&mut self, mode: fdl_core::table::fill::Fill, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = self.tables.filled.take() else { return };
+        if f.mode == mode || f.generation != self.core.generation { return }
+        self.core.undo();
+        self.core.select_cells(f.before);
+        self.table_fill(f.to, mode, window, cx);
+    }
+
     fn update_table_drop(&mut self) {
+        if let Some(l) = self.table_lift() { self.tables.lift = Some(l) }
         let Some(Drag::Move { table, cols, a, b, at, started: true, .. }) = self.tables.drag else { return };
         let d = self.table_drop_at(table, cols, a, b, at);
         if let Some(Drag::Move { drop, .. }) = &mut self.tables.drag {
@@ -329,9 +462,11 @@ impl Editor {
     pub(super) fn end_table_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.tables.drag.take() else { return };
         self.tables.scrolled = None;
+        self.tables.lift = None;
         match d {
             Drag::Resize { table, col, live, avail, .. } if self.core.table_set_width(table, col, live, avail) => {
                 self.changed_preserving_viewport(window, cx);
+                self.hold_long_table(table);
             }
             Drag::Move { started: true, drop, .. } => {
                 self.toolbar_hidden = false;
@@ -341,6 +476,7 @@ impl Editor {
                     self.changed(window, cx);
                 }
             }
+            Drag::Fill { to: Some(to), .. } => self.table_fill(to, fdl_core::table::fill::Fill::Series, window, cx),
             // A click on a selected segment selects just its line.
             Drag::Move { table, cols, line, .. } => {
                 let head = if cols { (0, line) } else { (line, 0) };
@@ -352,16 +488,27 @@ impl Editor {
         cx.notify();
     }
 
-    /// While a column is resized, a layer over the page keeps the cursor;
-    /// moving lines, it also carries the 「共 N 行」 snapshot at the pointer.
+    /// A long table's rows above the page are about to be measured again: the row at its top stays there.
+    fn hold_long_table(&mut self, table: BlockId) {
+        if !self.tables.rows.borrow().contains_key(&table) { return }
+        let top = self.list.viewport_bounds().top();
+        let geo = self.tables.geo.borrow();
+        let at = (0..).map_while(|r| geo.get(&(table, false, r)).map(|b| (r, *b))).find(|(_, b)| b.bottom() > top);
+        let hold = at.filter(|(r, b)| *r > 0 && b.top() <= top + px(200.)).and_then(|(r, _)| {
+            let id = self.core.table(table)?.rows.get(r)?.iter().find_map(|c| c.blocks.first())?.id;
+            Some((id, f32::from(self.block_bounds.borrow().get(&id)?.top() - top)))
+        });
+        drop(geo);
+        if let Some((id, y)) = hold { self.reveal = Some((Reveal::Keep(id, 0., y), 0)); }
+    }
+
+    /// While a column is resized or lines are moved, a layer over the page keeps the cursor.
     pub(super) fn table_drag_overlay(&self) -> Option<AnyElement> {
         let layer = |c: CursorStyle| div().id("table-drag-overlay").absolute().inset_0().occlude().cursor(c);
         let el = match &self.tables.drag {
             Some(Drag::Resize { .. }) => layer(CursorStyle::ResizeLeftRight),
-            &Some(Drag::Move { cols, a, b, at, started: true, .. }) => {
-                let o = self.content_origin.get();
-                layer(CursorStyle::ClosedHand).child(move_snapshot(cols, b - a + 1).left(at.x - o.x).top(at.y - o.y))
-            }
+            Some(Drag::Move { started: true, .. }) => layer(CursorStyle::ClosedHand),
+            Some(Drag::Fill { .. }) => layer(CursorStyle::Crosshair),
             _ => return None,
         };
         Some(deferred(el).with_priority(4).into_any_element())
@@ -376,37 +523,42 @@ impl Editor {
     }
 }
 
-/// The snapshot under the pointer while lines move: a primary bar with a
-/// 「共 N 行 / 列」 label beside (rows) or below (columns) it.
-fn move_snapshot(cols: bool, n: usize) -> Div {
-    let label = div()
-        .flex()
-        .justify_center()
-        .px(px(10.))
-        .text_size(px(12.))
-        .text_color(Theme::text())
-        .opacity(0.8)
-        .bg(Theme::primary_fill_1())
-        .border_color(Theme::primary())
-        .border_r_1()
-        .border_b_1()
-        .rounded_br(px(2.))
-        .child(if cols { crate::localized_count!(n, "共 {n} 列", "{n} column", "{n} columns") } else { crate::localized_count!(n, "共 {n} 行", "{n} row", "{n} rows") });
-    let bar = div().bg(Theme::primary()).rounded_tl(px(2.));
-    if cols {
-        div()
-            .absolute()
-            .flex()
-            .flex_col()
-            .child(bar.absolute().top(px(-BAR)).left_0().w_full().min_w(px(50.)).h(px(BAR)).rounded_tr(px(2.)))
-            .child(label.min_w(px(50.)).h(px(80.)).line_height(px(70.)).border_l_1().rounded_bl(px(2.)))
-    } else {
-        div()
-            .absolute()
-            .flex()
-            .child(bar.w(px(BAR)).h(px(40.)).rounded_bl(px(2.)))
-            .child(label.min_w(px(100.)).h(px(40.)).line_height(px(40.)).border_t_1().rounded_tr(px(2.)))
-    }
+/// 填充柄: the small square on the selected range's (or the caret's cell's) bottom right corner (the crosshair over it),
+/// over the cells round it; after a drop, its options button beside it and, open, its menu.
+fn fill_knob(table: BlockId, filled: Option<Filled>, cx: &mut Context<Editor>) -> AnyElement {
+    use fdl_core::table::fill::Fill;
+    let size = 8.;
+    let knob = div().id(("table-fill", table.0)).absolute().right(px(-size / 2. - 0.5)).bottom(px(-size / 2. - 0.5)).size(px(size)).rounded(px(1.))
+        .bg(Theme::primary()).border_1().border_color(Theme::bg_body()).cursor(CursorStyle::Crosshair)
+        .on_mouse_down(MouseButton::Left, cx.listener(move |e, _, window, cx| {
+            cx.stop_propagation();
+            window.prevent_default();
+            // from the caret's cell: that cell becomes the selection the drag goes on from
+            if let Some(s) = e.core.caret_cell().filter(|s| s.table == table) {
+                (e.menu, e.slash, e.marked) = (None, None, None);
+                e.core.select_cells(s);
+            }
+            e.tables.filled = None;
+            e.tables.drag = Some(Drag::Fill { table, to: None });
+            cx.notify();
+        }));
+    let opts = filled.map(|f| {
+        let item = |id: &'static str, glyph: &'static str, name: &str, mode: Fill| crate::design::MenuItem::new(id).icon(glyph.to_string()).label(crate::settings::label(name)).checked(f.mode == mode)
+            .on_click(cx.listener(move |e, _, window, cx| e.table_refill(mode, window, cx)));
+        div().absolute().right(px(-30.)).bottom(px(-28.)).size(px(22.))
+            .child(div().id(("table-fill-opts", table.0)).size_full().rounded(px(crate::design::geo().tool_r)).flex().items_center().justify_center()
+                .bg(Theme::bg_body()).shadow(crate::design::shadow::popover()).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
+                .child(crate::ui::icon("copy", 13., Theme::icon())).tip(&crate::settings::label("填充选项"), None)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|e, _, _, cx| { if let Some(f) = &mut e.tables.filled { f.menu = !f.menu; } cx.notify(); })))
+            .when(f.menu, |d| d.child(deferred(anchored().anchor(Anchor::TopLeft).snap_to_window_with_margin(crate::design::menu::margin()).offset(point(px(0.), px(26.)))
+                .child(crate::design::Popover::new("table-fill-menu").occlude().w(px(crate::design::menu_w::SM)).py(px(4.))
+                    .on_mouse_down_out(cx.listener(|e, _, _, cx| { if let Some(f) = &mut e.tables.filled { f.menu = false; } cx.notify(); }))
+                    .child(item("table-fill-copy", "copy", "复制单元格", Fill::Copy))
+                    .child(item("table-fill-series", "list-ordered", "填充序列", Fill::Series)))).with_priority(6)))
+    });
+    // over the cells after this one, which paint later
+    deferred(div().absolute().inset_0().child(knob).children(opts)).with_priority(3).into_any_element()
 }
 
 /// Places a child of a row-bar segment `top` px below its top edge, or, for
@@ -415,8 +567,19 @@ fn place(d: Stateful<Div>, top: f32, h: f32, at_bottom: bool) -> Stateful<Div> {
     if at_bottom { d.bottom(px(-(top + h))).h(px(h)) } else { d.top(px(top)).h(px(h)) }
 }
 
-fn dot() -> Div {
-    div().absolute().size(px(3.)).rounded_full().bg(Theme::block_placeholder())
+/// A line's grip, centred on its bar segment: a small card of six dots (three along the bar, two
+/// across), shown while the segment is hovered or its line selected; pressed, it picks the line up.
+fn grip(cols: bool, on: bool, group: SharedString, id: (&'static str, u64)) -> Stateful<Div> {
+    let dots = |n: usize| div().flex().gap(px(2.)).when(!cols, |d| d.flex_col()).children((0..n).map(|_| div().size(px(2.)).rounded_full().bg(Theme::text_placeholder())));
+    let (w, h) = if cols { (20., 12.) } else { (12., 20.) };
+    let card = div().id(id).flex().items_center().justify_center().gap(px(2.)).when(cols, |d| d.flex_col()).w(px(w)).h(px(h))
+        .rounded(px(3.)).bg(Theme::bg_body()).border_1().border_color(Theme::table_line()).cursor(CursorStyle::OpenHand)
+        .child(dots(3)).child(dots(3))
+        .when(!on, |d| d.invisible().group_hover(group, |s| s.visible()));
+    // its own row: across the bar, the card's middle on the bar's
+    div().id((id.0, id.1 ^ 1)).absolute().flex().items_center().justify_center()
+        .map(|d| if cols { d.left_0().right_0().top(px((BAR - h) / 2.)).h(px(h)) } else { d.top_0().bottom_0().left(px((BAR - w) / 2.)).w(px(w)) })
+        .child(card)
 }
 
 /// Shared by the pinned parts of one table during a frame.
@@ -500,7 +663,7 @@ impl R<'_> {
     pub(super) fn table(&self, b: &Block, t: &Table, root: bool, avail: f32, cx: &mut Context<Editor>) -> AnyElement {
         let ed = self.ed;
         let id = b.id;
-        let env = Env { depth: 0, cell: true, color: None, in_callout: false, root: false, column: false, quote: false, width: 0. };
+        let env = Env { depth: 0, cell: true, color: None, in_callout: false, root: false, column: false, row: false, quote: false, width: 0., nowrap: false };
         let widths = ed.table_widths(id, t, avail);
         let n = widths.len();
         let nrows = t.rows.len();
@@ -515,13 +678,54 @@ impl R<'_> {
             Some(Drag::Move { table, cols, started: true, drop, .. }) if *table == id => Some((*cols, *drop)),
             _ => None,
         };
+        // 填充柄: the cells a drag of the range's corner would fill, framed dashed round them all
+        let filling = match (&ed.tables.drag, range) { (Some(Drag::Fill { table, to: Some(to) }), Some(g)) if *table == id => Editor::fill_region(g, *to), _ => None };
+        let corner = range.filter(|_| !ed.read_only && self.focused && !danger && moving.is_none() && sel.is_some_and(|s| s.kind == CellSelKind::Range))
+            .filter(|_| ed.tables.drag.as_ref().is_none_or(|d| matches!(d, Drag::Fill { .. })))
+            .map(|g| (g.bottom, g.right));
+        // one cell needs no selecting first: the caret's has the 填充柄 too (#707; not on a touch screen, where the text's own handles are)
+        let own = ed.core.caret_cell().filter(|s| s.table == id && self.focused && !ed.read_only && !ed.touch.on && !ed.dragging && ed.tables.drag.is_none());
+        let corner = corner.or_else(|| own.map(|s| t.expand(s.raw(t))).map(|g| (g.bottom, g.right)));
+        let filled = ed.tables.filled.filter(|f| f.before.table == id && f.generation == ed.core.generation && ed.tables.drag.is_none());
         let caret_in = !ed.core.in_block_mode() && ed.core.cell_of(ed.core.sel.head.block).is_some_and(|c| c.0 == id);
         // The whole table selected as a block (or inside a text range).
         let whole = self.selected.contains(&id)
             || (!ed.core.in_block_mode() && !ed.core.sel.is_collapsed() && ed.core.atomic_selected(id, &self.units));
         let active = !ed.read_only && (whole || (self.focused && caret_in) || sel.is_some() || busy || insert.is_some() || (ed.hover == Some(id) && !ed.dragging));
-        let key = |kind: u64, i: usize| id.0.wrapping_mul(8192).wrapping_add(kind * 2048 + i as u64);
+        let key = |kind: u64, i: usize| id.0.wrapping_mul(1 << 24).wrapping_add(kind * (1 << 20) + i as u64);
         let x_of = |c: usize| widths[..c].iter().sum::<f32>();
+
+        // A long one draws the rows near the page, gaps for the rest (table_rows.rs). The rows the caret, a
+        // selection's ends, moving lines and what is scrolled to are in are always there to be found.
+        let long = (nrows >= LONG).then(|| {
+            let head = |s: super::core::BlockSel| [s.anchor, s.head];
+            let mut held: Vec<usize> = [ed.core.sel.anchor.block, ed.core.sel.head.block].into_iter().chain(ed.core.block_sel.into_iter().flat_map(head))
+                .filter_map(|b| ed.core.cell_in(id, b)).map(|c| c.0).collect();
+            held.sort_unstable(); held.dedup();
+            let mut keep: Vec<usize> = held.iter().flat_map(|&r| [r.saturating_sub(1), r, r + 1]).collect();
+            keep.extend(sel.iter().flat_map(|s| [s.anchor.0, s.head.0]).chain(range.into_iter().flat_map(|g| [g.top, g.bottom])));
+            keep.extend(ed.reveal_block().and_then(|b| ed.core.cell_in(id, b)).map(|c| c.0));
+            if let Some(Drag::Move { table, cols: false, a, b, .. }) = ed.tables.drag && table == id { keep.extend(a..=b) }
+            let seed = {
+                use std::hash::{Hash, Hasher};
+                let mut h = rustc_hash::FxHasher::default();
+                widths.iter().for_each(|w| w.to_bits().hash(&mut h));
+                (t.header_rows, t.header_col, &t.nowrap, crate::settings::feishu(), ed.height_seed()).hash(&mut h);
+                h.finish()
+            };
+            let mut all = ed.tables.rows.borrow_mut();
+            let rows = all.entry(id).or_default();
+            // While a column is dragged the rows out of sight keep the height they had: measured again once it is let go.
+            let live = matches!(ed.tables.drag, Some(Drag::Resize { table, .. }) if table == id);
+            let seed = if live { rows.seed().unwrap_or(seed) } else { seed };
+            let keys = rows.sync(t, seed, ed.core.generation, &held);
+            let known = rows.known(&keys);
+            let near = if self.ghost { Near::Span(0., 2. * ed.tables.page.1) } else { ed.tables.near.unwrap_or(Near::Span(0., 2. * ed.tables.page.1)) };
+            let plan = rows.plan(t, &known, near, &keep);
+            (Rc::new(plan), if live { vec![] } else { keys }, known)
+        });
+        let plan = long.as_ref().map(|l| l.0.clone());
+        let line = |r: usize| plan.as_ref().map_or(r, |p| p.line[r.min(nrows)]);
 
         let mut cols_tpl = vec![BAR];
         cols_tpl.extend(&widths);
@@ -538,8 +742,14 @@ impl R<'_> {
             grid = grid.child(canvas(move |b, _, _| st.grid.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full());
         }
 
+        // Lines being moved ride the pointer over the rest (as the 数据表's rows and columns do): drawn
+        // last, carried along the table, opaque (the pinned header row's would show through), with a shadow under them.
+        let lift = ed.tables.lift.filter(|l| l.table == id && ed.tables.drag.is_some());
+        let (mut lifted, mut head_lifted): (Vec<AnyElement>, Vec<AnyElement>) = (vec![], vec![]);
         for (r, c, cell) in t.cells() {
             let (rs, cs) = (cell.rowspan.max(1) as usize, cell.colspan.max(1) as usize);
+            if plan.as_ref().is_some_and(|p| !p.any(r, r + rs)) { continue }
+            let carried = lift.filter(|l| if l.cols { c >= l.a && c + cs - 1 <= l.b } else { r >= l.a && r + rs - 1 <= l.b }).map(|l| (l.cols, l.off));
             let w: f32 = widths[c..(c + cs).min(n)].iter().sum();
             let header = r < t.header_rows || (t.header_col && c == 0);
             let selected = range.is_some_and(|g| g.contains(r, c));
@@ -548,12 +758,22 @@ impl R<'_> {
             } else {
                 cell.bg.as_ref().and_then(|x| theme::block_bg(&x.0)).or(header.then(Theme::table_header))
             };
-            let table_r = if crate::settings::feishu() { 0. } else { theme::style().num("table.radius") };
+            let table_r = theme::style().num("table.radius");
+            // 自动换行 off and not being typed in: the whole text on hover once the ellipsis cut it
+            let nowrap = cs == 1 && t.nowrap(c) && !(caret_in && ed.core.cell_of(ed.core.sel.head.block).is_some_and(|x| x.1 == r && x.2 == c));
+            let cut_tip = nowrap.then(|| {
+                fn walk(bs: &[Block], ids: &mut Vec<BlockId>, text: &mut Vec<String>) { for b in bs { ids.push(b.id); if !b.text.is_empty() { text.push(b.text.text.replace('\n', " ")); } walk(&b.children, ids, text); } }
+                let (mut ids, mut text) = (vec![], vec![]);
+                walk(&cell.blocks, &mut ids, &mut text);
+                (ids, text.join("\n"))
+            });
             let el = div()
+                    .id(("table-cell", (id.0 << 36) ^ (r as u64) << 12 ^ c as u64))
+                    .map(|d| match cut_tip { Some((ids, text)) => crate::ui::tip_cut_text(d, text.into(), move || ids.iter().any(|b| super::text::was_cut(*b))), None => d })
                     .relative()
                     // (`row_span` / `col_span` would reset the start line.)
-                    .row_start(r as i16 + 2)
-                    .row_end((r + rs) as i16 + 2)
+                    .row_start(line(r) as i16 + 2)
+                    .row_end(line(r + rs) as i16 + 2)
                     .col_start(c as i16 + 2)
                     .col_end((c + cs) as i16 + 2)
                     .w(px(w))
@@ -578,10 +798,21 @@ impl R<'_> {
                     .when(r + rs >= t.rows.len() && c == 0, |d| d.rounded_bl(px(table_r)))
                     .when(r + rs >= t.rows.len() && c + cs >= n, |d| d.rounded_br(px(table_r)))
                     .when_some(bg, |d, c| d.bg(c))
-                    .when(selected && moving.is_some(), |d| d.opacity(0.8))
-                    .child(self.blocks(&cell.blocks, Env { width: w - if crate::settings::feishu() { 17. } else { 21. }, ..env }, cx))
-                    .when(selected && !danger, |d| d.child(div().absolute().inset_0().bg(Theme::selection())));
-            if sticky && r == 0 {
+                    .when(selected && moving.is_some() && carried.is_none(), |d| d.opacity(0.8))
+                    .when_some(carried, |d, (cols, off)| d.map(|d| if cols { d.left(off) } else { d.top(off) }).bg(bg.unwrap_or_else(Theme::bg_body)))
+                    // 自动换行 off: one row a line, cut with an ellipsis; the cell being typed in wraps, so all of it can be edited
+                    .child(self.blocks(&cell.blocks, Env { width: w - if crate::settings::feishu() { 17. } else { 21. }, nowrap, ..env }, cx))
+                    .when(selected && !danger, |d| d.child(div().absolute().inset_0().bg(Theme::selection())))
+                    .when_some(filling.filter(|g| g.contains(r, c)), |d, g| d.child(div().absolute().inset_0().border_dashed().border_color(Theme::primary())
+                        .when(r == g.top, |d| d.border_t_2()).when(r + rs - 1 == g.bottom, |d| d.border_b_2())
+                        .when(c == g.left, |d| d.border_l_2()).when(c + cs - 1 == g.right, |d| d.border_r_2())))
+                    .when(corner == Some((r + rs - 1, c + cs - 1)), |d| d.child(fill_knob(id, filled, cx)));
+            if carried.is_some() && sticky && r == 0 {
+                // (over the pinned header row, painted with it)
+                head_lifted.push(pin_el(el.into_any_element(), false));
+            } else if carried.is_some() {
+                lifted.push(el.into_any_element());
+            } else if sticky && r == 0 {
                 head.push(pin_el(el.into_any_element(), head.is_empty()));
             } else {
                 grid = grid.child(el);
@@ -620,11 +851,15 @@ impl R<'_> {
                 e.table_insert_at(id, cols, k, window, cx);
             }
         };
-        // The pin grows from its centre (scale 0 → 1, 0.2s).
-        let pin = |src: &'static str, w: f32, h: f32, k: u64| {
-            img(src).absolute().with_animation(("table-pin", k), Animation::new(Duration::from_millis(200)), move |im, t| {
-                im.left(px(w / 2. * (1. - t))).top(px(h / 2. * (1. - t))).w(px(w * t)).h(px(h * t))
-            })
+        // Only where the pointer is: a round "+" centred at (cx, cy) of its zone, growing from its centre
+        // (scale 0 → 1, 0.15s), as 飞书's table does. Nothing marks the other insert points.
+        let plus = |cx0: f32, cy0: f32, k: u64| {
+            const D: f32 = 16.;
+            div().absolute().rounded_full().bg(Theme::primary_500()).flex().items_center().justify_center()
+                .child(crate::ui::icon("plus", 11., gpui::white()))
+                .with_animation(("table-plus", k), Animation::new(Duration::from_millis(150)), move |d, t| {
+                    d.left(px(cx0 - D / 2. * t)).top(px(cy0 - D / 2. * t)).size(px(D * t))
+                })
         };
         let segment_color = |on: bool| {
             if whole {
@@ -642,8 +877,10 @@ impl R<'_> {
         let mut col_segs: Vec<AnyElement> = vec![];
         for c in 0..n {
             let on = bar_sel == Some(CellSelKind::Cols) && range.is_some_and(|g| (g.left..=g.right).contains(&c));
+            let gname = SharedString::from(format!("tcol-g-{}", key(0, c)));
             let mut seg = div()
                 .id(("tcol", key(0, c)))
+                .group(gname.clone())
                 .relative()
                 .row_start(1)
                 .col_start(c as i16 + 2)
@@ -661,19 +898,26 @@ impl R<'_> {
                             cx.stop_propagation();
                             e.bar_down(id, true, c, ev.position, ev.modifiers.shift, window, cx);
                         }),
-                    );
+                    )
+                    .when(moving.is_none(), |d| d.child(grip(true, on, gname, ("tcol-grip", key(6, c))).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            e.grip_down(id, true, c, ev.position, window, cx);
+                        }),
+                    )));
                 let ks: &[usize] = if c + 1 == n { &[c, c + 1] } else { &[c] };
                 for &k in ks {
                     let bx = if k == c { 0. } else { widths[c] };
                     let hovered = insert == Some((id, true, k));
                     let dl = if k == 0 { 0.5 } else { bx - 2.5 };
-                    let zone = div().id(("tcol-ins", key(1, k))).absolute().cursor_pointer();
-                    // Dot zone 15 × 16 over T−24..T−8 (the segment top is T−10);
-                    // hovered, it grows to the 22 × 24 pin at T−25.4.
+                    let zone = div().id(("tcol-ins", key(1, k))).absolute().cursor_control();
+                    // An unmarked zone 15 × 16 over the boundary, above the bar; hovered, it grows to
+                    // 22 × 24 with the round "+" on the boundary.
                     let zone = if hovered {
-                        zone.left(px(bx - 11.)).top(px(-15.4)).w(px(22.)).h(px(24.)).child(pin("editor-icons/column-add.svg", 22., 24., key(1, k)))
+                        zone.left(px(bx - 11.)).top(px(-15.4)).w(px(22.)).h(px(24.)).child(plus(11., 9., key(1, k)))
                     } else {
-                        zone.left(px(dl - 6.)).top(px(-14.)).w(px(15.)).h(px(16.)).child(dot().left(px(6.)).top(px(6.6)))
+                        zone.left(px(dl - 6.)).top(px(-14.)).w(px(15.)).h(px(16.))
                     };
                     seg = seg.child(
                         zone.tip_above(crate::settings::text("插入列"), None)
@@ -687,8 +931,11 @@ impl R<'_> {
 
         // Row bar.
         for r in 0..nrows {
+            if plan.as_ref().is_some_and(|p| !p.drawn[r]) { continue }
             let on = bar_sel == Some(CellSelKind::Rows) && range.is_some_and(|g| (g.top..=g.bottom).contains(&r));
-            let mut seg = div().id(("trow", key(2, r))).relative().col_start(1).row_start(r as i16 + 2).child(geo(false, r));
+            let gname = SharedString::from(format!("trow-g-{}", key(2, r)));
+            let mut seg = div().id(("trow", key(2, r))).group(gname.clone()).relative().col_start(1).row_start(line(r) as i16 + 2).child(geo(false, r))
+                .when_some(plan.as_ref().map(|p| p.least[r]).filter(|h| *h > 0.), |d, h| d.min_h(px(h)));
             if active {
                 seg = seg
                     .when(r == 0, |d| d.rounded_tl(px(4.)))
@@ -701,18 +948,25 @@ impl R<'_> {
                             cx.stop_propagation();
                             e.bar_down(id, false, r, ev.position, ev.modifiers.shift, window, cx);
                         }),
-                    );
+                    )
+                    .when(moving.is_none(), |d| d.child(grip(false, on, gname, ("trow-grip", key(7, r))).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |e, ev: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            e.grip_down(id, false, r, ev.position, window, cx);
+                        }),
+                    )));
                 let ks: &[usize] = if r + 1 == nrows { &[r, r + 1] } else { &[r] };
                 for &k in ks {
                     let below = k > r;
                     let hovered = insert == Some((id, false, k));
-                    let zone = div().id(("trow-ins", key(3, k))).absolute().cursor_pointer();
-                    // Dot zone 19 × 15 centred on the dot at L−17.5; hovered, the
-                    // 24 × 22 pin at L−25.5.
+                    let zone = div().id(("trow-ins", key(3, k))).absolute().cursor_control();
+                    // An unmarked zone 19 × 15 left of the bar on the boundary; hovered, 24 × 22 with
+                    // the round "+" on the boundary.
                     let zone = if hovered {
-                        place(zone.left(px(-15.5)).w(px(24.)), -11.5, 22., below).child(pin("editor-icons/row-add.svg", 24., 22., key(3, k)))
+                        place(zone.left(px(-15.5)).w(px(24.)), -11.5, 22., below).child(plus(9., 11.5, key(3, k)))
                     } else {
-                        place(zone.left(px(-15.5)).w(px(19.)), -8., 15., below).child(dot().left(px(8.)).top(px(6.)))
+                        place(zone.left(px(-15.5)).w(px(19.)), -8., 15., below)
                     };
                     seg = seg.child(
                         zone.tip_above(crate::settings::text("插入行"), None)
@@ -726,7 +980,33 @@ impl R<'_> {
             }
             grid = grid.child(seg);
         }
-        grid = grid.children(head).children(col_segs);
+        // The rows not drawn: as tall as they are, their places worked out from the drawn ones'.
+        if let Some((plan, keys, known)) = long {
+            grid = grid.children(plan.gaps.iter().map(|&(l, h)| div().col_start(1).row_start(l as i16 + 2).h(px(h))));
+            let (geo, rows, top, ghost) = (ed.tables.geo.clone(), ed.tables.rows.clone(), ed.tables.row_top.clone(), self.ghost);
+            grid = grid.child(canvas(move |b, _, _| {
+                if ghost { return }
+                let (mut geo, mut rows) = (geo.borrow_mut(), rows.borrow_mut());
+                let Some(rows) = rows.get_mut(&id) else { return };
+                if let Some(top) = top.get() { rows.lead = f32::from(b.top() - top) + BAR; }
+                let mut y = b.top() + px(BAR);
+                for r in 0..plan.drawn.len() {
+                    if let Some(at) = geo.get(&(id, false, r)).filter(|_| plan.drawn[r]) {
+                        if let Some(k) = keys.get(r) { rows.keep(*k, f32::from(at.size.height)); }
+                        y = at.bottom();
+                    } else if let Some(h) = known[r] {
+                        geo.insert((id, false, r), Bounds::new(point(b.left(), y), size(px(BAR), px(h))));
+                        y += px(h);
+                    }
+                }
+            }, |_, _, _, _| {}).absolute().top_0().left_0().size_full());
+        }
+        // Under the lines being moved: the place they left, shaded, and their shadow where they are.
+        if let Some(Lift { cols, off, lo, hi, .. }) = lift {
+            let rect = |d: Pixels| if cols { div().absolute().top(px(BAR)).bottom_0().left(lo + d).w(hi - lo) } else { div().absolute().left(px(BAR)).w(px(total)).top(lo + d).h(hi - lo) };
+            grid = grid.child(rect(px(0.)).bg(Theme::fill_hover())).child(rect(off).bg(Theme::bg_body()).shadow(crate::design::shadow::toast()));
+        }
+        grid = grid.children(lifted).children(head).children(head_lifted).children(col_segs);
 
         // The blue line of a hovered column insert point.
         if let Some((_, true, k)) = insert {
@@ -815,6 +1095,34 @@ impl R<'_> {
             }
         });
         let (scroll, bar) = ed.tables.hscroll.borrow_mut().entry(id).or_insert_with(|| (ScrollHandle::new(), Default::default())).clone();
+        // 表注: one centred line above the table, as wide as the grid, like an
+        // image description under its image. Inline formulas render unless the
+        // field is being typed in. An empty one only shows while the table is
+        // selected or its caption edited, so it never outshines the table.
+        let caption_text = t.caption.as_deref().unwrap_or_default();
+        let caption_active = !ed.read_only && ed.tables.quiet_caption != Some(id) && (whole || caret_in || sel.is_some() || ed.caption_is_editing(id));
+        let show_caption = root && (!caption_text.trim().is_empty() || caption_active);
+        let caption_row = (show_caption && !self.ghost)
+            .then(|| ed.caption_field(id))
+            .flatten()
+            .map(|_| {
+                div()
+                    .id(("table-caption", id.0))
+                    .w_full()
+                    .flex()
+                    .mb(px(6.))
+                    .font_family(theme::DOC_UI_FONT)
+                    .child(ed.caption_view(id, super::caption::CaptionKind::Table, BAR + total, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|e, _, _, cx| {
+                            cx.stop_propagation();
+                            e.core.clear_block_sel();
+                            e.menu = None;
+                            cx.notify();
+                        }),
+                    )
+            });
         div()
             .flex()
             .child(
@@ -836,7 +1144,7 @@ impl R<'_> {
                             .pb(px(12.))
                             .overflow_x_scroll()
                             .track_scroll(&scroll)
-                            .child(grid),
+                            .child(div().flex().flex_col().w(px(BAR + total)).when_some(caption_row, |d, c| d.child(c)).child(grid)),
                     )
                     .child(edges.absolute().top_0().left_0().size_full())
                     // In the 12 below the cells, under the text column.

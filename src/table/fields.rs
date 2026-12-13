@@ -181,9 +181,11 @@ fn confirm(v: &mut TableView, window: &mut Window, cx: &mut Context<TableView>) 
     // a 笔记 column: the table lives in a folder of its own from here on, its notes beside it
     match orig {
         Some(old) => {
-            v.edit(cx, |d| {
+            // a 文件夹表's column renamed or retyped rewrites its pages: asked first (`pages_ask`)
+            v.edit_pages(crate::settings::tr("修改列", "Change column"), false, cx, move |d| {
+                let mut opts = opts.clone();
                 for o in &mut opts.options { if o.id == 0 { o.id = d.base.new_id(); } }
-                d.change_field(tid, Field { id: old.id, name, ty, opts, desc: old.desc })
+                d.change_field(tid, Field { id: old.id, name: name.clone(), ty, opts, desc: old.desc.clone() });
             });
         }
         None => {
@@ -224,7 +226,7 @@ fn switch_row(id: &'static str, name: &str, on: bool, enabled: bool, cx: &Contex
     div().flex_none().child(div().id(id).h(px(24.)).flex().items_center().gap(px(8.))
         .child(div().flex_1().min_w_0().text_color(if enabled { Theme::text() } else { Theme::text_disabled() }).child(label(name)))
         .child(switch(on, enabled))
-        .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| set(f, !on))))))
+        .when(enabled, |d| d.cursor_control().on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| set(f, !on))))))
 }
 
 /// A select box whose choices drop down from it, as wide as it is.
@@ -284,7 +286,7 @@ fn date_format(o: &FieldOpts, cx: &Context<TableView>) -> Div {
 /// 字段类型: the current type; the grouped list opens under it.
 fn type_box(f: &FieldForm, cx: &Context<TableView>) -> Div {
     let open = f.types_open;
-    let head = crate::design::Field::new("tb-ff-type").focused(open).cursor_pointer()
+    let head = crate::design::Field::new("tb-ff-type").focused(open).cursor_control().hover(|s| s.bg(crate::design::color::field_hover()))
         .child(icon(field_glyph(f.ty), 15., Theme::icon()))
         .child(div().flex_1().min_w_0().child(label(f.ty.label())))
         // (there is no chevron-up in the set: the one chevron, turned)
@@ -305,7 +307,7 @@ fn type_box(f: &FieldForm, cx: &Context<TableView>) -> Div {
                     .child(icon(field_glyph(ty), 15., if ok { Theme::icon() } else { Theme::text_disabled() }))
                     .child(div().flex_1().min_w_0().text_color(if ok { Theme::text() } else { Theme::text_disabled() }).child(label(ty.label())))
                     .when(ty == f.ty, |d| d.child(icon("check", 14., crate::design::color::foreground())))
-                    .when(ok, |d| d.cursor_pointer().hover(|s| s.bg(Theme::fill_hover())).on_click(cx.listener(move |v, _, window, cx| { if let Some(f) = form(v) { f.retype(ty, window, cx); } cx.notify(); }))));
+                    .when(ok, |d| d.cursor_default().hover(|s| s.bg(Theme::fill_hover())).on_click(cx.listener(move |v, _, window, cx| { if let Some(f) = form(v) { f.retype(ty, window, cx); } cx.notify(); }))));
             }
         }
         out = out.child(list.child(crate::design::scroll::bar("tb-ff-types", &crate::design::scroll::handle("tb-ff-types"), crate::design::geo().menu_r)));
@@ -320,7 +322,7 @@ fn options(f: &FieldForm, cx: &Context<TableView>) -> Div {
     for (i, (o, row)) in f.opts.options.iter().zip(&f.rows).enumerate() {
         let (bg, fg) = tag_colors(o.color);
         list = list.child(div().flex_none().flex().items_center().gap(px(6.))
-            .when(!person, |d| d.child(div().id(("tb-ff-opt-color", i)).flex_none().size(px(18.)).rounded_full().bg(bg).flex().items_center().justify_center().cursor_pointer()
+            .when(!person, |d| d.child(div().id(("tb-ff-opt-color", i)).flex_none().size(px(18.)).rounded_full().bg(bg).flex().items_center().justify_center().cursor_control()
                 .child(icon("triangle-down", 8., fg))
                 .on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| f.palette = if f.palette == Some(i) { None } else { Some(i) })))))
             .child(text_input(row).flex_1().min_w_0())
@@ -330,7 +332,7 @@ fn options(f: &FieldForm, cx: &Context<TableView>) -> Div {
             let mut swatches = div().flex_none().p(px(8.)).rounded(px(crate::design::geo().menu_row_r)).bg(Theme::bg_body()).border_1().border_color(Theme::line_border()).flex().flex_wrap().gap(px(6.));
             for slot in 0..SLOTS as u8 {
                 let (bg, fg) = tag_colors(slot);
-                swatches = swatches.child(div().id(("tb-ff-swatch", slot as usize)).size(px(20.)).rounded(px(crate::design::geo().tool_r)).bg(bg).flex().items_center().justify_center().cursor_pointer()
+                swatches = swatches.child(div().id(("tb-ff-swatch", slot as usize)).size(px(20.)).rounded(px(crate::design::geo().tool_r)).bg(bg).flex().items_center().justify_center().cursor_control()
                     .when(o.color == slot, |d| d.child(icon("check", 12., fg)))
                     .on_click(cx.listener(move |v, _, _, cx| with(v, cx, |f| { if let Some(o) = f.opts.options.get_mut(i) { o.color = slot; } f.palette = None; }))));
             }
@@ -367,7 +369,7 @@ fn formula_blocks(f: &FieldForm, t: &Table, problem: &Option<String>, cx: &Conte
     list = list.child(head(label("字段引用")));
     for (i, fld) in t.fields.iter().enumerate().filter(|(_, fld)| f.orig.as_ref().is_none_or(|o| o.id != fld.id)) {
         let (name, add) = (fld.name.clone(), append);
-        list = list.child(div().id(("tb-ff-ref-field", i)).flex_none().h(px(28.)).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(6.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
+        list = list.child(div().id(("tb-ff-ref-field", i)).flex_none().h(px(28.)).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(6.)).rounded(px(crate::design::geo().menu_row_r)).cursor_default().hover(|s| s.bg(Theme::fill_hover()))
             .child(icon(field_glyph(fld.ty), 14., Theme::icon()))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(fld.name.clone())))
             .on_click(cx.listener(move |v, _, window, cx| add(v, format!("{{{name}}}"), window, cx))));
@@ -376,7 +378,7 @@ fn formula_blocks(f: &FieldForm, t: &Table, problem: &Option<String>, cx: &Conte
     for (i, d) in fns.iter().enumerate() {
         if d.group != group { group = d.group; list = list.child(head(format!("{}{}", label(d.group), label("函数")))); }
         let add = append;
-        list = list.child(div().id(("tb-ff-ref-fn", i)).flex_none().h(px(28.)).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().menu_row_r)).cursor_pointer().hover(|s| s.bg(Theme::fill_hover()))
+        list = list.child(div().id(("tb-ff-ref-fn", i)).flex_none().h(px(28.)).mx(px(4.)).px(px(6.)).flex().items_center().gap(px(8.)).rounded(px(crate::design::geo().menu_row_r)).cursor_default().hover(|s| s.bg(Theme::fill_hover()))
             .when(f.hint == Some(i), |x| x.bg(Theme::primary_fill_1()))
             .child(div().flex_none().font_family(crate::feishu_theme::MONO_FONT).text_size(px(12.)).child(d.name))
             .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(Theme::text_caption()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(d.sig))
@@ -462,6 +464,6 @@ pub(crate) fn render(_v: &TableView, base: &Base, t: &Table, form: &FieldForm, c
         .child(body.child(crate::design::scroll::bar("tb-ff-body", &crate::design::scroll::handle("tb-ff-body"), 0.)))
         .child(div().flex_none().p(px(PAD)).flex().justify_end().gap(px(8.))
             .child(plain_btn("tb-ff-cancel", label("取消")).on_click(cx.listener(|v, _, window, cx| v.close_popup(window, cx))))
-            .child(primary_btn("tb-ff-ok", label("确定")).when(!ok, |d| d.opacity(0.5).cursor_default()).when(ok, |d| d.on_click(cx.listener(|v, _, window, cx| confirm(v, window, cx))))))
+            .child(primary_btn("tb-ff-ok", label("确定")).disabled(!ok).when(ok, |d| d.on_click(cx.listener(|v, _, window, cx| confirm(v, window, cx))))))
         .into_any_element()
 }

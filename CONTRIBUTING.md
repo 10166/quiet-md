@@ -2,6 +2,28 @@
 
 Code style and commit conventions are in [AGENTS.md](AGENTS.md) (the same as CLAUDE.md). Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before you start.
 
+## What to work on
+
+Contributions are welcome, and some kinds are much more likely to be merged than others.
+
+**Most welcome:**
+
+- Bug fixes, including small UI fixes: a crash, a wrong result, a misaligned or clipped element, a wrong color in dark mode, a typo or a missing translation.
+- Performance, reliability and platform fixes (Windows, Linux, older macOS).
+- Features that leave the interface as it is: import and export formats, the `quiet` CLI, the document engine in `crates/core`, sync back ends, tests, tooling and documentation.
+
+**Please talk to us first:** changes to the UI or UX, which means how things look or how they behave when used. Examples: new buttons, menus, panels or settings; a different layout; changing what a click, drag or shortcut does; a different default order or default behavior. The interaction design is still changing quickly and is kept consistent across desktop, phone and web. Most large UI/UX changes we receive can't be merged as they are, even when the code is good, and we'd rather not waste your time. Open an issue describing the problem and your idea, and wait for a reply before writing the code.
+
+### Declare UI/UX impact in your pull request
+
+Every pull request says how much it changes the UI or UX, in the template's **UI/UX impact** line. Pick one:
+
+- `none`: nothing a user sees or does changes (engine, CLI, tests, docs, performance).
+- `fix`: puts the UI back to how it was meant to look or behave (a bug fix), with no new element or behavior.
+- `change`: adds, removes or changes something users see or do. Link the issue where it was discussed, list what changes, and attach before-and-after screenshots in light and dark mode for each platform affected.
+
+Reviews are grouped by this line: `none` and `fix` go through the usual code review and CI, while `change` also needs the maintainer's design review before merging. A pull request whose change is larger than it declares will be sent back to be declared again, so if you're unsure, choose the larger one.
+
 ## Building from source
 
 macOS needs the Xcode Command Line Tools; Windows needs the Visual Studio 2022 C++ Build Tools and the Windows SDK. The Rust version is pinned in `rust-toolchain.toml`, and rustup picks it up automatically.
@@ -19,9 +41,11 @@ The repository is a Cargo workspace: `crates/core` is the document engine (`fdl_
 ## Testing
 
 ```sh
-scripts/check.sh                                        # tests + clippy with zero warnings; run before committing
-cargo test --release -p fdl_core                        # the document engine only, without building GPUI
-FDL_FUZZ_SEEDS=2000 cargo test --release random_edits   # more random edits, for the editing core
+scripts/check.sh --dev                                  # clippy, while working
+scripts/check.sh                                        # clippy with zero warnings and tests for what changed; run before committing
+scripts/check.sh --full                                 # everything, release profile; before a release
+cargo test --profile quick -p fdl_core                  # the document engine only, without building GPUI
+FDL_FUZZ_SEEDS=2000 cargo test --profile quick -p fdl_core random_edits   # more random edits, for the editing core
 ```
 
 - The editing core has a random test: starting from a document with every block type, it makes random selections, typing, structural, style, table and undo edits, checks the model's invariants after each step, and saves and reloads every 25 steps.
@@ -43,7 +67,7 @@ CI runs the full checks (tests, packages and self-tests on macOS, Windows and Li
 
 ## Building release packages
 
-Before a release, `scripts/check.sh` must pass and a full CI run must be green on that commit. To check the current main branch, run `gh workflow run ci.yml --ref main`. After packaging, verify the signatures, notarization (macOS) and the SHA-256 of the downloads. The Windows CI build does not replace installing, uninstalling and editing on a real machine.
+Before a release, `scripts/check.sh --full` must pass and a full CI run must be green on that commit: pushes to main run only the quick job, so start one with `gh workflow run ci.yml --ref main`. After packaging, verify the signatures, notarization (macOS) and the SHA-256 of the downloads. The Windows CI build does not replace installing, uninstalling and editing on a real machine.
 
 Packaging scripts build with `cargo build --profile dist` (Cargo.toml: fat LTO, no symbol table) into `target/dist`, about a third smaller than `--release`, which stays the quick everyday build. A full `dist` build takes about four minutes, and so does relinking after a change. Line tables go to a separate file that is kept but never published: `release.sh` writes `dSYM-quiet-md-<version>-macos-<arch>.zip`, `package-windows.ps1` writes `quiet-md-<version>-windows-x64.pdb`. A panic in the log carries `base … frames: …`; on macOS, resolve them with `atos -o <unzipped dSYM> -arch <arch> -l <base> <frames>`.
 

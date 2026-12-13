@@ -73,6 +73,7 @@ struct StateInner {
     measuring_behavior: ListMeasuringBehavior,
     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
     follow_state: FollowState,
+    keep: Option<(usize, f32, Pixels)>,
 }
 
 #[derive(Clone, Copy)]
@@ -325,6 +326,7 @@ impl ListState {
             measuring_behavior: ListMeasuringBehavior::default(),
             item_measurement_ready: None,
             follow_state: FollowState::default(),
+            keep: None,
         })));
         state.splice(0..0, item_count);
         state
@@ -658,6 +660,14 @@ impl ListState {
             self.0.borrow().follow_state,
             FollowState::Tail { is_following: true }
         )
+    }
+
+    /// At the next layout, scroll so that `share` of item `ix`'s height lands `y` below the
+    /// top of the list's bounds, measuring that item and the ones above it first: the point
+    /// stays put through a change of every item's height (a text zoom), drawn in place in the
+    /// frame that changes them rather than a frame later.
+    pub fn keep_at(&self, ix: usize, share: f32, y: Pixels) {
+        self.0.borrow_mut().keep = Some((ix, share, y));
     }
 
     /// Scroll the list to the given offset
@@ -1133,6 +1143,23 @@ impl StateInner {
             }),
             AvailableSpace::MinContent,
         );
+
+        // `keep_at`: walk up from the kept item to the one at the top, measuring each.
+        if let Some((ix, share, y)) = self.keep.take()
+            && ix < self.items.summary().count
+        {
+            let mut height = |i: usize, window: &mut Window, cx: &mut App| {
+                render_item(i, window, cx).layout_as_root(available_item_space, window, cx).height
+            };
+            let room = y - height(ix, window, cx) * share - padding.top;
+            let (mut k, mut above) = (ix, px(0.));
+            while above < room && k > 0 {
+                k -= 1;
+                above += height(k, window, cx);
+            }
+            scroll_top = ListOffset { item_ix: k, offset_in_item: (above - room).max(px(0.)) };
+            self.set_scroll_anchor(Some(scroll_top));
+        }
 
         let mut cursor = old_items.cursor::<Count>(());
 

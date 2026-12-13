@@ -31,6 +31,7 @@ impl TestClient {
         let lib_dir = base.join("library");
         let sync_dir = base.join("sync");
         let store = Arc::new(Mutex::new(Store::open_at(lib_dir.clone()).unwrap()));
+        fdl_core::objects::settle(&lib_dir);
         let adapter = Arc::new(FsLibraryAdapter::new(store.clone()));
         let (handle, events) = SyncHandle::start_on(&tokio::runtime::Handle::current(), sync_dir, adapter, None).unwrap();
         assert_eq!(handle.sync_interval_secs(), quiet_sync_client::DEFAULT_SYNC_INTERVAL_SECS);
@@ -122,10 +123,31 @@ async fn realtime_ws_doc_and_board_sync() {
     // Client B should receive all three via WebSocket broadcast automatically!
     b.wait_until(|s| {
         s.load(&xml_id).is_ok_and(|d| d.blocks[0].text.text == "Hello WS")
-            && s.load(&md_id).is_ok_and(|d| d.blocks[0].text.text == "MD Line")
+            && s.load(&md_id).is_ok_and(|d| d.blocks[0].text.text == "# MD Line")
             && s.load(&bd_id).is_ok()
     })
     .await;
+
+    // A comment-only edit must propagate without embedding anything in the Markdown.
+    let path = b.lib_dir.join("Readme.md");
+    let before = std::fs::read(&path).unwrap();
+    {
+        let mut store = a.store.lock().unwrap();
+        let mut doc = store.load(&md_id).unwrap();
+        doc.comments.push(fdl_core::comments::Thread::new(String::new(), true, "Alice", RichText::plain("讨论")));
+        store.save(&md_id, &doc).unwrap();
+    }
+    a.handle.notify_changes(vec![LocalChangeHint::Upsert { kind: EntityKind::Document, entity_id: md_id.clone() }]);
+    b.wait_until(|s| s.load(&md_id).is_ok_and(|d| d.comments.first().is_some_and(|t| t.replies[0].text.text == "讨论"))).await;
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    {
+        let mut store = b.store.lock().unwrap();
+        let mut doc = store.load(&md_id).unwrap();
+        doc.comments.clear();
+        store.save(&md_id, &doc).unwrap();
+    }
+    b.handle.notify_changes(vec![LocalChangeHint::Upsert { kind: EntityKind::Document, entity_id: md_id.clone() }]);
+    a.wait_until(|s| s.load(&md_id).is_ok_and(|d| d.comments.is_empty())).await;
 
     a.cleanup().await;
     b.cleanup().await;
@@ -389,6 +411,8 @@ async fn full_scope_assets_trash_history_config() {
     let snap_name = a.store.lock().unwrap().versions(&doc_id)[0].name.clone();
     a.store.lock().unwrap().set_version_label(&doc_id, &snap_name, Some("Milestone 1")).unwrap();
 
+    let snapshot = a.store.lock().unwrap().version_text(&doc_id, &snap_name).unwrap();
+
     // 2. Config (shortcuts.json + custom theme).
     std::fs::write(a.lib_dir.join(".quiet/shortcuts.json"), r#"{"workspace::NewDoc":"cmd-shift-t"}"#).unwrap();
     std::fs::create_dir_all(a.lib_dir.join(".quiet/themes")).unwrap();
@@ -411,6 +435,12 @@ async fn full_scope_assets_trash_history_config() {
     })
     .await;
     assert_eq!(std::fs::read(b.lib_dir.join(asset_rel)).unwrap(), asset_bytes);
+
+    {
+        let store = b.store.lock().unwrap();
+        let received = store.versions(&doc_id).remove(0);
+        assert_eq!(store.version_text(&doc_id, &received.name).unwrap(), snapshot);
+    }
 
     // 3. Trash item sync.
     a.store.lock().unwrap().delete(&doc_id, None).unwrap();

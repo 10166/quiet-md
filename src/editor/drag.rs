@@ -361,7 +361,8 @@ impl Editor {
         let size = union.map_or(size(px(0.), px(0.)), |b| b.size);
         // The card starts as the blocks' slot: where they are, PAD wider.
         let card = union.map_or(at, |b| point(b.left() - px(PAD), b.top()));
-        let handle = self.handle_rect(id, false).map_or(point(px(-48. - PAD), px(0.)), |h| h.origin - card);
+        // The card carries the full handle: a narrow one's grip (分栏) is its right end.
+        let handle = self.handle_rect(id, false).map_or(point(px(-48. - PAD), px(0.)), |h| point(h.right() - px(42.), h.top()) - card);
         let run = self.run_of(&ids);
         // The margin that goes with them: below them (above the block
         // after), or above them when they end their list.
@@ -389,6 +390,8 @@ impl Editor {
                 return;
             }
             d.started = true;
+            // Pressed on a picture, the press also began a text drag: the move is the block's.
+            self.dragging = false;
             if let Some(sel) = d.sel {
                 self.core.block_sel = Some(sel);
             }
@@ -411,7 +414,7 @@ impl Editor {
         if f32::from(m.x).hypot(f32::from(m.y)) > 10.
             && let Some(drop) = d.drop
             && match drop.side {
-                Some(before) => self.core.move_image_beside(d.ids[0], drop.target, before),
+                Some(before) => self.core.move_beside(&d.ids, drop.target, before),
                 None => self.core.move_blocks(&d.ids, drop.target, drop.place),
             }
         {
@@ -447,12 +450,15 @@ impl Editor {
         // column and nesting) at its middle.
         let card = d.at - d.grab;
         let p = point(card.x + px(PAD), card.y + d.size.height.min(px(CARD_MAX_H)) / 2.);
+        // Blocks go beside another where the pointer is (a picture beside a picture, any
+        // block at another's right edge): far from the card's left.
+        let beside = self.find_drop(d.at, &d.ids).filter(|b| b.side.is_some());
         // Over the slot, it stays: the blocks around it moved for it.
         let slot = d.land.as_ref().and_then(|l| l.rect.or_else(|| self.drag_fx.borrow().spacer.as_ref().and_then(|(_, r)| r.get())));
-        if d.drop.is_some() && slot.is_some_and(|r| r.contains(&p)) {
+        if beside.is_none() && d.drop.as_ref().is_some_and(|o| o.side.is_none()) && slot.is_some_and(|r| r.contains(&p)) {
             return;
         }
-        let drop = self.find_drop(p, &d.ids);
+        let drop = beside.or_else(|| self.find_drop(p, &d.ids));
         let key = drop.as_ref().filter(|d| d.side.is_none()).map(|d| (d.target, d.place));
         let land = match (key, &d.land) {
             (Some(k), Some(l)) if l.key == k => Some(l.clone()),
@@ -471,6 +477,8 @@ impl Editor {
             l
         });
         if let Some(d) = &mut self.block_drag {
+            // Touch: a tick as the line snaps to another place.
+            if drop.as_ref().map(|n| (n.target, n.place)) != d.drop.as_ref().map(|o| (o.target, o.place)) && drop.is_some() { crate::phone::haptic(crate::phone::Haptic::Selection); }
             d.drop = drop;
             d.land = land;
         }
@@ -791,6 +799,9 @@ impl Editor {
                 }
             }
         }
+        if !ids.is_empty() && let Some(d) = self.side_drop(p, ids) {
+            return Some(d);
+        }
         let laid = self.block_bounds.borrow();
         // A slot laid out in a container grows it and those it is in: find
         // the drop against them as they were.
@@ -864,6 +875,37 @@ impl Editor {
         Some(BlockDrop { target: hit.target, place: hit.place, side: None, line, area })
     }
 
+    /// Held at the right edge of a block (its last eighth or so, or just past it), the
+    /// blocks go beside it as a column of their own, as in Feishu (#569): a top-level
+    /// block or one in a column; a tall block keeps its top and bottom fifth for moves.
+    fn side_drop(&self, p: Point<Pixels>, ids: &[BlockId]) -> Option<BlockDrop> {
+        let bb = self.block_bounds.borrow();
+        let blocks = &self.core.doc.blocks;
+        let top = self.rendered_top.get().map_or(0..blocks.len(), |(a, z)| {
+            let z = (z + 2).min(blocks.len());
+            a.saturating_sub(1).min(z)..z
+        });
+        let in_columns = |b: &'_ Block| b.children.iter().flat_map(|c| c.children.iter().map(|b| b.id)).collect::<Vec<_>>();
+        let candidates = blocks[top].iter().flat_map(|b| match b.kind {
+            BlockKind::Grid => in_columns(b),
+            _ => vec![b.id],
+        });
+        for target in candidates {
+            if ids.contains(&target) { continue; }
+            let Some(own) = bb.get(&target) else { continue };
+            let (w, h) = (f32::from(own.size.width), f32::from(own.size.height));
+            let edge = px((w * 0.12).clamp(24., 96.));
+            let inset = if h > 48. { own.size.height * 0.2 } else { px(0.) };
+            let y = p.y >= own.top() + inset && p.y <= own.bottom() - inset;
+            let x = p.x >= own.right() - edge && p.x <= own.right() + px(32.);
+            if !(x && y) || !self.core.can_move_beside(ids, target) { continue; }
+            let x = own.right() + px(2.);
+            let line = Bounds::from_corners(point(x, own.top()), point(x + px(2.), own.bottom()));
+            return Some(BlockDrop { target, place: DropPlace::After, side: Some(false), line, area: None });
+        }
+        None
+    }
+
     /// Within 20px of the page's top or bottom edge the page scrolls 6px
     /// every 10ms; the drop follows the page.
     pub(super) fn block_autoscroll(&mut self, window: &mut Window) {
@@ -929,21 +971,18 @@ impl Editor {
         let o = self.content_origin.get();
         let mut layer = div().id("block-drag-overlay").absolute().inset_0().occlude().cursor(CursorStyle::ClosedHand);
         let rect = |b: Bounds<Pixels>| div().absolute().left(b.left() - o.x).top(b.top() - o.y).w(b.size.width).h(b.size.height);
-        if let Some(drop) = &d.drop {
-            if let Some((id, a)) = drop.area {
-                // As drawn: moved with the blocks around it, around the slot.
-                let (t, b) = self.painted_span(id);
-                let mut a = Bounds::from_corners(point(a.left(), a.top() + px(t)), point(a.right(), a.bottom() + px(b)));
-                if let Some(r) = d.land.as_ref().and_then(|l| l.rect) {
-                    a = a.union(&r);
-                }
-                layer = layer.child(rect(a).rounded(px(3.)).bg(Theme::primary().opacity(25. / 255.)));
+        if let Some((id, a)) = d.drop.as_ref().and_then(|drop| drop.area) {
+            // As drawn: moved with the blocks around it, around the slot.
+            let (t, b) = self.painted_span(id);
+            let mut a = Bounds::from_corners(point(a.left(), a.top() + px(t)), point(a.right(), a.bottom() + px(b)));
+            if let Some(r) = d.land.as_ref().and_then(|l| l.rect) {
+                a = a.union(&r);
             }
-            // Beside an image: the 2pt accent line, its ends rounded.
-            if drop.side.is_some() {
-                layer = layer.child(rect(drop.line).rounded(px(1.)).bg(Theme::primary()));
-            }
+            layer = layer.child(rect(a).rounded(px(3.)).bg(Theme::primary().opacity(25. / 255.)));
         }
+        // Beside a block: the 2pt accent line, its ends rounded, over the card (the pointer is on
+        // the line, so the card would hide it).
+        let line = d.drop.as_ref().filter(|drop| drop.side.is_some()).map(|drop| rect(drop.line).rounded(px(1.)).bg(Theme::primary()));
         if let Some((s, a)) = &self.drag_fx.borrow().slot {
             let [x, y, w, h] = s.p;
             layer = layer.child(
@@ -954,7 +993,7 @@ impl Editor {
         }
         // The card keeps the pointer where it grabbed the handle.
         let card = d.at - d.grab - o;
-        Some(deferred(layer.child(self.drag_ghost(d, cx)?.left(card.x).top(card.y))).with_priority(4).into_any_element())
+        Some(deferred(layer.child(self.drag_ghost(d, cx)?.left(card.x).top(card.y)).children(line)).with_priority(4).into_any_element())
     }
 
     /// How far the top and the bottom of block `id` (with any rows under it)

@@ -116,3 +116,35 @@ mod tests {
         for p in [here(".assets/x.png"), here("a/b/c.pdf")] { assert_eq!(resolve(&portable(&p, &here("a")).unwrap(), &here("a")), p); }
     }
 }
+
+/// A path kept on disk from an earlier run, onto this run's app container. iOS gives
+/// an app's data container a new name (`…/Containers/Data/Application/<id>/`) when the
+/// app is installed again or updated, so what was written down points into the old one;
+/// the rest of the path is the same under the new `HOME`. Other systems: as it is.
+pub fn rehome(path: PathBuf) -> PathBuf {
+    if !cfg!(target_os = "ios") { return path }
+    rehome_onto(path, &std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default())
+}
+
+fn rehome_onto(path: PathBuf, home: &Path) -> PathBuf {
+    const MARK: &str = "/Containers/Data/Application/";
+    let (Some(p), Some(h)) = (path.to_str(), home.to_str()) else { return path };
+    let (Some(i), Some(_)) = (p.find(MARK), h.find(MARK)) else { return path };
+    let after = &p[i + MARK.len()..];
+    let rest = after.find('/').map(|j| &after[j + 1..]).unwrap_or("");
+    let moved = if rest.is_empty() { home.to_path_buf() } else { home.join(rest) };
+    if moved.as_path() == path.as_path() { path } else { moved }
+}
+
+#[cfg(test)]
+mod rehome_tests {
+    use super::*;
+    #[test]
+    fn rehome_moves_into_this_container() {
+        let home = Path::new("/Users/a/Library/Developer/CoreSimulator/Devices/D/data/Containers/Data/Application/NEW");
+        assert_eq!(rehome_onto(PathBuf::from("/Users/a/Library/Developer/CoreSimulator/Devices/D/data/Containers/Data/Application/OLD/Documents/notes"), home), home.join("Documents/notes"));
+        assert_eq!(rehome_onto(PathBuf::from("/private/var/mobile/Containers/Data/Application/OLD/Documents"), Path::new("/private/var/mobile/Containers/Data/Application/NEW")), PathBuf::from("/private/var/mobile/Containers/Data/Application/NEW/Documents"));
+        assert_eq!(rehome_onto(PathBuf::from("/Users/a/notes"), home), PathBuf::from("/Users/a/notes"), "outside a container: as it is");
+        assert_eq!(rehome_onto(PathBuf::from("/x/Containers/Data/Application/OLD/Documents"), Path::new("/Users/a")), PathBuf::from("/x/Containers/Data/Application/OLD/Documents"), "not running in one: as it is");
+    }
+}

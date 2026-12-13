@@ -21,15 +21,19 @@ const URL: &str = "https://telemetry.quiet.md/v1/cli";
 /// Days kept waiting to be sent (a computer offline for longer loses the oldest).
 const KEEP: usize = 31;
 /// The commands counted by name; anything else counts as `other`.
-const NAMES: &[&str] = &["ls", "find", "outline", "read", "blocks", "links", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set",
+const NAMES: &[&str] = &["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set",
     "rename", "mv", "rm", "table", "table add", "table update", "table delete", "table import", "table field", "table view", "table new", "table rename", "table remove", "board", "board add", "board rm", "history", "restore", "trash",
-    "untrash", "import", "run", "call", "skill", "help", "telemetry", "mcp", "folders", "folders add", "folders remove", "open", "pin", "unpin", "duplicate", "guide import"];
+    "untrash", "import", "run", "call", "skill", "help", "telemetry", "mcp", "folders", "folders add", "folders remove", "open", "pin", "unpin", "duplicate", "guide import",
+    "sync", "sync login", "sync logout", "sync devices", "sync status", "sync check", "sync on", "sync off", "sync now", "sync list-remote", "sync clone", "sync history", "sync restore", "sync export", "sync space",
+    "folders rename", "folders order", "trash purge", "trash empty", "settings", "assets", "assets clean", "history save", "history label", "history delete", "history copy",
+    "info", "props", "convert", "export", "replace-text", "tidy-spacing", "table duplicate", "table move", "board set", "board duplicate", "board front", "board back",
+    "board forward", "board backward", "board group", "board ungroup", "board align", "board distribute", "board flip", "board lock", "board unlock", "batch", "templates", "template save"];
 
 const NOTICE: &str = "quiet counts how often its commands run (which ones and how many, under a random id; never your notes or arguments) and sends those counts once a day to telemetry.quiet.md. Turn it off with `quiet telemetry off` or in Quiet's Settings › General › Anonymous usage statistics; `quiet telemetry status` shows what is sent.";
 
 fn file() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("QUIET_TELEMETRY_FILE") { return Some(PathBuf::from(p)); }
-    Some(dirs::data_local_dir()?.join("quiet-md").join("cli-usage.json"))
+    Some(fdl_core::app_dirs::data_local()?.join("quiet-md").join("cli-usage.json"))
 }
 
 fn url() -> String { std::env::var("QUIET_TELEMETRY_URL").unwrap_or_else(|_| URL.to_string()) }
@@ -115,7 +119,7 @@ pub fn count(command: &str, ok: bool) {
     write(&path, &v);
     if due && let Ok(me) = std::env::current_exe() {
         let mut c = Command::new(me);
-        c.arg("__send-usage").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        c.args(["--cli", "__send-usage"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000 | 0x0000_0008); } // no window, detached
         let _ = c.spawn();

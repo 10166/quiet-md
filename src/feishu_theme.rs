@@ -120,9 +120,6 @@ impl Theme {
     pub fn block_hover() -> Hsla { ta(20, 86, 240, 0.10) }
     /// `--ccmtoken-doc-block-bg-selected`: selected blocks' `.selected-mask` (radius 6).
     pub fn block_selected() -> Hsla { ta(20, 86, 240, 0.18) }
-    pub fn comment_bg() -> Hsla { ta(255, 165, 61, 0.18) }
-    pub fn comment_bg_active() -> Hsla { ta(255, 165, 61, 0.34) }
-    pub fn comment_underline() -> Hsla { ta(222, 120, 2, 0.78) }
     /// Handle while hovered / its menu is open (fill-hover over white, opaque).
     pub fn handle_active() -> Hsla { c(ud::N200) }
     /// Insert-size picker cells: `--bg-base` in a 2px `--N200` frame; picked
@@ -152,6 +149,10 @@ impl Theme {
     pub fn danger_bar() -> Hsla { c(ud::R350) }
     pub fn danger_cell() -> Hsla { c(ud::R50) }
     pub fn danger() -> Hsla { c(ud::R400) }
+    /// 拼写检查's wavy line under a misspelled word (`--R400`).
+    pub fn spelling() -> Hsla { c(ud::R400) }
+    /// The one under a grammar issue: green, as macOS draws it.
+    pub fn grammar() -> Hsla { c(ud::old::G500) }
 }
 
 pub use crate::palette::{HUES, FONT_COLORS, BG_COLORS, CALLOUT_BG_COLORS, CELL_BG_COLORS, bg_canon};
@@ -166,7 +167,17 @@ pub fn text_color(name: &str) -> Option<Hsla> {
 }
 
 pub fn bg_color(name: &str) -> Option<Hsla> {
-    crate::palette::bg_color(name).map(|c| crate::theme::mark(crate::theme::rgbaf(c.r, c.g, c.b, c.a)))
+    let c = crate::palette::bg_color(name)?;
+    if crate::theme::dark() {
+        // Feishu's own dark tokens, row for row (`theme::DARK_MARKS`): 浅灰 is its fainter neutral
+        let (hue, strong) = match name {
+            "light-gray" => ("gray-faint", false),
+            "medium-gray" => ("gray", false),
+            n => n.strip_prefix("light-").map(|h| (h, false)).unwrap_or((n.strip_prefix("medium-").unwrap_or(n), true)),
+        };
+        return crate::theme::dark_mark(hue, strong);
+    }
+    Some(crate::theme::rgbaf(c.r, c.g, c.b, c.a))
 }
 
 pub fn block_bg(name: &str) -> Option<Hsla> {
@@ -240,6 +251,10 @@ impl Theme { pub fn sidebar_section() -> Hsla { c(0x333739) } }
 impl Theme { pub fn button_border() -> Hsla { ca(craft::N1000, 0.075) } }
 
 impl Theme { pub fn code_chip() -> Hsla { c(0xf8f8f8) } }
+/// 评论's marker: as the base style's (`theme::Theme::comment_bg`).
+impl Theme { pub fn comment_bg() -> Hsla { crate::theme::Theme::comment_bg() } }
+impl Theme { pub fn comment_bg_active() -> Hsla { crate::theme::Theme::comment_bg_active() } }
+impl Theme { pub fn comment_line() -> Hsla { crate::theme::Theme::comment_line() } }
 
 impl Theme { pub fn code_chip_border() -> Hsla { c(0xe2e3e3) } }
 

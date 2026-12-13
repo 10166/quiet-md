@@ -39,7 +39,7 @@ pub fn hang(b: Bounds<Pixels>, align: Align, menu_h: Option<f32>) -> (Point<Pixe
     let vh = viewport();
     let x = if align == Align::Start { b.left() } else { b.right() };
     let below = f32::from(vh - b.bottom()) - SIDE_OFFSET - EDGE;
-    let above = f32::from(b.top()) - SIDE_OFFSET - EDGE;
+    let above = f32::from(b.top()) - INSETS.with(|i| i.get()).0 - SIDE_OFFSET - EDGE;
     let up = match menu_h { Some(h) => h > below && (h <= above || above > below), None => below < 160. && above > below };
     let corner = match (up, align) { (false, Align::Start) => Anchor::TopLeft, (false, Align::End) => Anchor::TopRight, (true, Align::Start) => Anchor::BottomLeft, (true, Align::End) => Anchor::BottomRight };
     (point(x, if up { b.top() - px(SIDE_OFFSET) } else { b.bottom() + px(SIDE_OFFSET) }), corner)
@@ -54,7 +54,7 @@ pub fn hang(b: Bounds<Pixels>, align: Align, menu_h: Option<f32>) -> (Point<Pixe
 /// its menu's parent).
 pub fn beside(menu: Bounds<Pixels>, gap: f32, left: bool) -> Anchored {
     let (corner, anchor, dx) = if left { (Anchor::TopLeft, Anchor::TopRight, -gap) } else { (Anchor::TopRight, Anchor::TopLeft, gap) };
-    anchored().attach(menu, corner).anchor(anchor).offset(point(px(dx), px(0.))).snap_to_window_with_margin(px(EDGE))
+    anchored().attach(menu, corner).anchor(anchor).offset(point(px(dx), px(0.))).snap_to_window_with_margin(margin())
 }
 
 /// `beside` for a submenu `el` drawn in its menu's `relative()` parent, the menu `menu_w` wide at the
@@ -69,19 +69,33 @@ pub fn beside_in(menu_w: f32, top: f32, gap: f32, el: impl IntoElement) -> AnyEl
 /// The most a menu `anchored` at `pos` by `corner` may be tall in the window, `EDGE` short of
 /// the window's edge (for `Popover::fit`).
 pub fn room(pos: Point<Pixels>, corner: Anchor) -> f32 {
-    let vh = viewport();
+    let (vh, top) = (viewport(), px(INSETS.with(|i| i.get()).0));
     match corner {
-        Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => f32::from(pos.y) - EDGE,
+        Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => f32::from(pos.y - top) - EDGE,
         _ => f32::from(vh - pos.y) - EDGE,
     }.max(ROW_H_MIN)
+}
+
+/// The margin a menu keeps inside the window (`snap_to_window_with_margin`): `EDGE`, plus a phone's
+/// status bar above and home indicator below (`set_viewport`), so no row lies under either.
+pub fn margin() -> Edges<Pixels> {
+    let (top, bottom) = INSETS.with(|i| i.get());
+    Edges { top: px(EDGE + top), right: px(EDGE), bottom: px(EDGE + bottom), left: px(EDGE) }
 }
 thread_local! {
     /// The window's height, as last laid out (`set_viewport`): `hang` and `room` are asked where no
     /// window is at hand (a click handler, a state change).
     static VIEWPORT: Cell<f32> = const { Cell::new(f32::MAX) };
+    /// The safe area's top and bottom insets (zero on a desktop).
+    static INSETS: Cell<(f32, f32)> = const { Cell::new((0., 0.)) };
 }
 /// Notes the window's height for `hang` and `room`: the window's root calls it as it renders.
-pub fn set_viewport(window: &Window) { VIEWPORT.with(|v| v.set(f32::from(window.viewport_size().height))); }
+/// `VIEWPORT` stops at the safe area's bottom (a phone's home indicator), so a menu measured against it ends above it.
+pub fn set_viewport(window: &Window) {
+    let safe = window.insets().safe_area;
+    INSETS.with(|i| i.set((f32::from(safe.top), f32::from(safe.bottom))));
+    VIEWPORT.with(|v| v.set(f32::from(window.viewport_size().height - safe.bottom)));
+}
 fn viewport() -> Pixels { px(VIEWPORT.with(|v| v.get())) }
 /// A capped menu still shows a row or two.
 const ROW_H_MIN: f32 = 64.;
@@ -103,11 +117,11 @@ pub const MIN_W: f32 = 128.;
 /// It has an opaque ground, which the shadow-drawn edge needs. `menu()` makes it a column of rows
 /// (`DropdownMenuContent`: p-1, at least 128 wide).
 #[derive(IntoElement)]
-pub struct Popover { id: ElementId, base: Stateful<Div>, menu: bool, padded: bool, fit: Option<f32>, handle: Option<ScrollHandle>, inset: Option<f32>, sub: bool }
+pub struct Popover { id: ElementId, base: Stateful<Div>, menu: bool, padded: bool, fit: Option<f32>, handle: Option<ScrollHandle>, inset: Option<f32>, sub: bool, keys: Option<Rc<dyn Fn(&mut Window, &mut App)>> }
 element!(Popover, parent);
 
 impl Popover {
-    pub fn new(id: impl Into<ElementId>) -> Self { let id = id.into(); Popover { base: div().id(id.clone()), id, menu: false, padded: false, fit: None, handle: None, inset: None, sub: false } }
+    pub fn new(id: impl Into<ElementId>) -> Self { let id = id.into(); Popover { base: div().id(id.clone()), id, menu: false, padded: false, fit: None, handle: None, inset: None, sub: false, keys: None } }
     /// A column of menu rows, `PAD` above and below them (rows keep `PAD` from the sides), `min-w-32`.
     pub fn menu(mut self) -> Self { self.menu = true; self }
     /// A popover holding a form: padded 16 (p-4), a column with 16 between its fields (gap-4).
@@ -123,6 +137,13 @@ impl Popover {
     /// The open submenu of a row (`DropdownMenuSubContent`): where it is is the far end of the
     /// pointer's grace area (`submenu_area`).
     pub fn submenu(mut self) -> Self { self.sub = true; self }
+    /// The keyboard's menu (Radix's DropdownMenu): opened from the keyboard the focus goes to its
+    /// first row, from the pointer to the menu (unless a page or a field has the caret); ↑ ↓ Home End
+    /// move it through the rows that aren't disabled, a letter to the next row starting with it, ↩
+    /// and space click the row, → opens a row's submenu (`MenuItem::opens`) with the focus on its
+    /// first row, ← and Esc on a submenu shut it (`close`) back to its row, Esc on a menu runs
+    /// `close`; Tab stays put. Once it is gone the focus goes back where it was (`focus::restore`).
+    pub fn keyboard(mut self, close: impl Fn(&mut Window, &mut App) + 'static) -> Self { self.keys = Some(Rc::new(close)); self }
 }
 
 impl RenderOnce for Popover {
@@ -136,6 +157,20 @@ impl RenderOnce for Popover {
             (h, (self.handle.clone().unwrap_or(own), bar))
         });
         let inset = self.inset.unwrap_or(if padded { g.popover_pad } else { PAD });
+        let (keys, rows) = match self.keys.clone() {
+            Some(close) => {
+                let k = window.use_keyed_state((self.id.clone(), "keys"), cx, |_, cx| Keys { handle: cx.focus_handle(), rows: Shared::default(), opened: false, back: None }).clone();
+                let first = !k.read(cx).opened;
+                if first { k.update(cx, |k, _| k.opened = true); }
+                let (handle, rows) = { let k = k.read(cx); (k.handle.clone(), k.rows.clone()) };
+                rows.borrow_mut().keys = true;
+                if first { open_keys(&k, self.sub, window, cx); }
+                // → on its row asked for it: the submenu takes the focus, though it was open already
+                if self.sub && FOCUS_SUB.with(|f| f.take()) { focus_first_later(&rows, &handle, window); }
+                (Some((handle, close, k)), Some(rows))
+            }
+            None => (None, None),
+        };
         // the scrollbar's lane goes on the outside: a width the caller set grows by it, the content keeps its own
         let room = fit.as_ref().map_or(0., |(_, (_, bar))| bar.room(inset));
         let mut base = self.base;
@@ -148,9 +183,136 @@ impl RenderOnce for Popover {
                 .when(own_right, |d| d.pr(px(if padded { g.popover_pad } else { 0. } + room)))
                 .when_some(fit, |d, (h, (handle, bar))| d.max_h(px(h)).overflow_y_scroll().track_scroll(&handle).child(bar.render(&handle)))
                 .when(self.sub, |d| d.child(submenu_area()))
+                // a menu (not a submenu) painted: the submenus painted after it are its own
+                .when(menu && !self.sub, |d| d.child(canvas(|_, _, _| SUB.with(|s| s.borrow_mut().clear()), |_, _, _, _| {}).absolute().inset_0()))
         });
-        MenuScope { id: self.id, child: d.into_any_element() }
+        let sub = self.sub;
+        let d = match (keys, rows.clone()) {
+            (Some((handle, close, k)), Some(rows)) => d.track_focus(&handle).key_context("Menu")
+                .on_key_down(move |ev, window, cx| menu_key(ev, &rows, &handle, sub, &close, &k, window, cx)),
+            _ => d,
+        };
+        MenuScope { id: self.id, child: d.into_any_element(), rows }
     }
+}
+
+// ---- the keyboard in a menu ----
+//
+// Radix's DropdownMenu moves the DOM focus through the rows: the focused row is the lit one. Here a
+// keyboard menu's rows (`Popover::keyboard`) each hold a focus handle, out of the tab order; the
+// menu's own handle has the focus when no row does (opened by the pointer). The rows' order, their
+// handles and what → does come from the last frame's check-in (`Rows::now`).
+
+thread_local! {
+    /// → asked a row for its submenu: the next submenu drawn takes the focus.
+    static FOCUS_SUB: Cell<bool> = const { Cell::new(false) };
+    /// What was typed for a row's first letters, and when (Radix's typeahead, reset after 1 s).
+    static TYPED: RefCell<(String, Option<web_time::Instant>)> = const { RefCell::new((String::new(), None)) };
+}
+
+/// A keyboard menu's state, kept while it is drawn.
+struct Keys { handle: FocusHandle, rows: Shared, opened: bool, back: Option<FocusHandle> }
+
+/// The menu just opened: it takes the focus (a submenu only for the keyboard; a menu from the pointer
+/// leaves it in a page or a field that has the caret), and gives it back once gone (`focus::restore`).
+fn open_keys(k: &Entity<Keys>, sub: bool, window: &mut Window, cx: &mut App) {
+    let keyboard = super::focus::visible() || FOCUS_SUB.with(|f| f.get());
+    let typing = window.context_stack().iter().any(|c| c.contains("Editor") || c.contains("TextField"));
+    if !sub { FOCUS_SUB.with(|f| f.set(false)); }
+    if sub && !keyboard || !keyboard && typing { return }
+    let (handle, rows) = { let k = k.read(cx); (k.handle.clone(), k.rows.clone()) };
+    let back = window.focused(cx);
+    k.update(cx, |k, _| k.back = back.clone());
+    super::focus::took(&handle, back, window);
+    window.focus(&handle, cx);
+    if keyboard { FOCUS_SUB.with(|f| f.set(false)); focus_first_later(&rows, &handle, window); }
+}
+
+/// Whether a menu with the keys (`Popover::keyboard`) has the focus: its own Esc shuts it and gives
+/// the focus back, so the window's Esc leaves it alone.
+pub fn menu_has_focus(window: &Window) -> bool { window.context_stack().iter().any(|c| c.contains("Menu")) }
+
+/// Once the menu is drawn (its rows checked in), the focus goes to its first row that isn't disabled.
+fn focus_first_later(rows: &Shared, handle: &FocusHandle, window: &mut Window) {
+    let (rows, handle) = (rows.clone(), handle.clone());
+    window.on_next_frame(move |window, cx| {
+        if !handle.contains_focused(window, cx) && !FOCUS_SUB.with(|f| f.get()) && window.focused(cx).is_some_and(|f| f.is_rendered(window)) { return }
+        let first = rows.borrow().now.iter().find_map(|r| r.focus.clone().filter(|_| !r.off));
+        if let Some(f) = first { window.focus(&f, cx); window.refresh(); }
+    });
+}
+
+/// The row a key moves to from `at` among the rows `on` says may take the focus: with `step` 1 the
+/// next, with -1 the previous (round the end), with `i32::MIN` the first, with `i32::MAX` the last;
+/// from nowhere ↓ goes to the first and ↑ to the last.
+pub(crate) fn next_row(on: &[bool], at: Option<usize>, step: i32) -> Option<usize> {
+    let ok: Vec<usize> = on.iter().enumerate().filter(|x| *x.1).map(|x| x.0).collect();
+    if ok.is_empty() { return None }
+    let pos = at.and_then(|a| ok.iter().position(|&i| i == a));
+    Some(match (step, pos) {
+        (i32::MIN, _) | (1, None) => ok[0],
+        (i32::MAX, _) => ok[ok.len() - 1],
+        (_, None) => ok[ok.len() - 1],
+        (1, Some(p)) => ok[(p + 1) % ok.len()],
+        (_, Some(p)) => ok[(p + ok.len() - 1) % ok.len()],
+    })
+}
+
+/// The next row after `at` whose label starts with `typed` (any case), round the end; a repeated
+/// single letter cycles through the rows starting with it.
+pub(crate) fn typed_row(labels: &[Option<&str>], at: Option<usize>, typed: &str) -> Option<usize> {
+    let n = labels.len();
+    if n == 0 || typed.is_empty() { return None }
+    let t = typed.to_lowercase();
+    // one letter pressed again: the next one; a longer prefix may stay where it is
+    let start = at.map_or(0, |a| if t.chars().count() == 1 { a + 1 } else { a });
+    (0..n).map(|k| (start + k) % n).find(|&i| labels[i].is_some_and(|l| l.to_lowercase().starts_with(&t)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn menu_key(ev: &KeyDownEvent, rows: &Shared, handle: &FocusHandle, sub: bool, close: &Rc<dyn Fn(&mut Window, &mut App)>, k: &Entity<Keys>, window: &mut Window, cx: &mut App) {
+    let (key, m) = (ev.keystroke.key.as_str(), &ev.keystroke.modifiers);
+    if m.platform || m.control || m.alt { return }
+    let (on, at, opens, labels): (Vec<bool>, Option<usize>, Option<Rc<dyn Fn(&mut Window, &mut App)>>, Vec<Option<SharedString>>) = {
+        let r = rows.borrow();
+        let focused = r.now.iter().position(|x| x.focus.as_ref().is_some_and(|f| f.is_focused(window)));
+        // the lit row (the pointer's, or the keyboard's), else the focused one
+        let at = r.lit.as_ref().and_then(|l| r.now.iter().position(|x| &x.id == l)).or(focused);
+        (r.now.iter().map(|x| x.focus.is_some() && !x.off).collect(), at, at.and_then(|i| r.now[i].opens.clone()), r.now.iter().map(|x| x.label.clone()).collect())
+    };
+    let go = |i: Option<usize>, window: &mut Window, cx: &mut App| {
+        let f = i.and_then(|i| rows.borrow().now.get(i).and_then(|r| r.focus.clone()));
+        if let Some(f) = f { rows.borrow_mut().pointer = false; window.focus(&f, cx); window.refresh(); }
+    };
+    let back = |window: &mut Window, cx: &mut App| if let Some(b) = k.read(cx).back.clone() { window.focus(&b, cx); };
+    match key {
+        "down" => go(next_row(&on, at, 1), window, cx),
+        "up" => go(next_row(&on, at, -1), window, cx),
+        "home" | "pageup" => go(next_row(&on, at, i32::MIN), window, cx),
+        "end" | "pagedown" => go(next_row(&on, at, i32::MAX), window, cx),
+        "right" => match opens {
+            Some(f) => { if let Some(i) = at { go(Some(i), window, cx); } FOCUS_SUB.with(|s| s.set(true)); f(window, cx); window.refresh(); }
+            None => return,
+        },
+        "left" if sub => { back(window, cx); close(window, cx); }
+        "escape" => { if sub { back(window, cx); } close(window, cx); }
+        // a row focused clicks on the key's release (GPUI); the key goes no further
+        "enter" | "space" => if !rows.borrow().now.iter().any(|x| x.focus.as_ref().is_some_and(|f| f.is_focused(window))) && !handle.is_focused(window) { return },
+        "tab" => {}
+        _ => {
+            let Some(ch) = ev.keystroke.key_char.as_deref().filter(|c| c.chars().count() == 1 && !c.trim().is_empty()) else { return };
+            let typed = TYPED.with(|t| {
+                let mut t = t.borrow_mut();
+                if t.1.is_none_or(|at| at.elapsed().as_millis() > 1000) { t.0.clear(); }
+                t.0.push_str(ch);
+                t.1 = Some(web_time::Instant::now());
+                t.0.clone()
+            });
+            let labels: Vec<Option<&str>> = labels.iter().zip(&on).map(|(l, ok)| l.as_deref().filter(|_| *ok)).collect();
+            match typed_row(&labels, at, &typed) { Some(i) => go(Some(i), window, cx), None => return }
+        }
+    }
+    cx.stop_propagation();
 }
 
 // ---- one lit row per menu ----
@@ -168,8 +330,10 @@ impl RenderOnce for Popover {
 /// A menu's rows this frame and what was lit, kept across frames under the popover's id.
 #[derive(Default)]
 struct Rows {
-    /// (id, hitbox, `selected`) for each row, in order.
-    now: Vec<(ElementId, Hitbox, bool)>,
+    /// Each row, in order.
+    now: Vec<Row>,
+    /// A keyboard menu (`Popover::keyboard`): its rows take the focus.
+    keys: bool,
     lit: Option<ElementId>,
     /// The pointer has the say (else the keyboard: the `selected` row).
     pointer: bool,
@@ -181,6 +345,10 @@ struct Rows {
     last_sel: Option<ElementId>,
 }
 type Shared = Rc<RefCell<Rows>>;
+
+/// One row as it checked in: its hitbox, whether it is `selected` (or focused), and for a keyboard
+/// menu its focus, what → does on it and its label (for a letter typed).
+struct Row { id: ElementId, hit: Hitbox, selected: bool, off: bool, focus: Option<FocusHandle>, opens: Option<Rc<dyn Fn(&mut Window, &mut App)>>, label: Option<SharedString> }
 
 thread_local! {
     /// Popovers being laid out around the current element (rows inside one leave `hover` to it).
@@ -199,14 +367,21 @@ fn in_scope<R>(rows: Shared, f: impl FnOnce() -> R) -> R {
 }
 fn scope() -> Option<Shared> { SCOPE.with(|s| s.borrow().clone()) }
 
-struct MenuScope { id: ElementId, child: AnyElement }
+struct MenuScope { id: ElementId, child: AnyElement, rows: Option<Shared> }
+impl MenuScope {
+    /// The rows: a keyboard menu's own (its key handler reads them too), else kept under its id.
+    fn rows(&self, id: Option<&GlobalElementId>, window: &mut Window) -> Shared {
+        if let Some(r) = &self.rows { return r.clone() }
+        window.with_element_state(id.unwrap(), |s: Option<Shared>, _| { let s = s.unwrap_or_default(); (s.clone(), s) })
+    }
+}
 impl Element for MenuScope {
     type RequestLayoutState = ();
     type PrepaintState = bool;
     fn id(&self) -> Option<ElementId> { Some(self.id.clone()) }
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
     fn request_layout(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let rows = window.with_element_state(id.unwrap(), |s: Option<Shared>, _| { let s = s.unwrap_or_default(); (s.clone(), s) });
+        let rows = self.rows(id, window);
         rows.borrow_mut().stale = false;
         DEPTH.with(|d| d.set(d.get() + 1));
         let prev = LAYOUT.with(|s| s.replace(Some(rows)));
@@ -217,18 +392,18 @@ impl Element for MenuScope {
     }
     /// Whether a scrollbar inside found its room a frame behind (`scroll::unsettled`): this frame isn't painted.
     fn prepaint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> bool {
-        let rows = window.with_element_state(id.unwrap(), |s: Option<Shared>, _| { let s = s.unwrap_or_default(); (s.clone(), s) });
+        let rows = self.rows(id, window);
         rows.borrow_mut().now.clear();
         super::scroll::unsettled(|| { in_scope(rows, || self.child.prepaint(window, cx)); })
     }
     fn paint(&mut self, id: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), unsettled: &mut bool, window: &mut Window, cx: &mut App) {
         if *unsettled { return; }
-        let rows = window.with_element_state(id.unwrap(), |s: Option<Shared>, _| { let s = s.unwrap_or_default(); (s.clone(), s) });
+        let rows = self.rows(id, window);
         {
             let r = &mut *rows.borrow_mut();
             // on the way to an open submenu the rows it crosses don't light (Radix's pointer grace)
-            let hover = if holding() { None } else { r.now.iter().find(|x| x.1.is_hovered(window)).map(|x| x.0.clone()) };
-            let sel = r.now.iter().find(|x| x.2).map(|x| x.0.clone());
+            let hover = if holding() { None } else { r.now.iter().find(|x| x.hit.is_hovered(window)).map(|x| x.id.clone()) };
+            let sel = r.now.iter().find(|x| x.selected).map(|x| x.id.clone());
             // the pointer took a row, left them all, or moved on one: it has the say
             if hover != r.last_hover || r.moved { r.pointer = true; }
             // the keyboard moved the selection: it has
@@ -273,8 +448,8 @@ struct Grace {
 thread_local! {
     static GRACE: RefCell<Option<Grace>> = const { RefCell::new(None) };
     static GEN: Cell<u64> = const { Cell::new(0) };
-    /// The open submenu as last painted.
-    static SUB: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
+    /// The open submenus as last painted, outermost first: a submenu's row may open one of its own.
+    static SUB: RefCell<Vec<Bounds<Pixels>>> = const { RefCell::new(vec![]) };
     /// The pointer's last point, and whether it last moved right (Radix's `pointerDirRef`).
     static LAST: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
     static DIR_RIGHT: Cell<Option<bool>> = const { Cell::new(None) };
@@ -313,7 +488,15 @@ fn end_grace(run: bool, window: &mut Window, cx: &mut App) {
 
 /// Marks where the open submenu is, for its row's grace area (`Popover::submenu` adds it).
 pub fn submenu_area() -> impl IntoElement {
-    canvas(|b, _, _| SUB.with(|s| s.set(Some(b))), |_, _, _, _| {}).absolute().inset_0()
+    // a few at most: under a popover that isn't a menu nothing clears them
+    canvas(|b, _, _| SUB.with(|s| { let mut s = s.borrow_mut(); if s.len() >= 4 { s.remove(0); } s.push(b) }), |_, _, _, _| {}).absolute().inset_0()
+}
+
+/// The open submenu `row` opens: the one beside it, nearest across (a submenu holding the row is
+/// the one the row is in, not its own); of two as near, the one painted last.
+fn row_sub(row: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    let gap = |s: &Bounds<Pixels>| f32::from(if s.center().x > row.center().x { s.left() - row.right() } else { row.left() - s.right() });
+    SUB.with(|s| s.borrow().iter().rev().filter(|s| !s.contains(&row.center())).copied().min_by(|a, b| gap(a).abs().total_cmp(&gap(b).abs())))
 }
 
 /// Follows the pointer for the open submenu's row painted at `row`.
@@ -322,7 +505,7 @@ fn watch_grace(row: Bounds<Pixels>, window: &mut Window) {
         if phase != DispatchPhase::Capture { return }
         let (p, last) = (ev.position, LAST.with(|l| l.replace(Some(ev.position))));
         if let Some(l) = last.filter(|l| l.x != p.x) { DIR_RIGHT.with(|d| d.set(Some(p.x > l.x))); }
-        let sub = SUB.with(|s| s.get());
+        let sub = row_sub(row);
         // back on the row, or there: no grace
         if row.contains(&p) || sub.is_some_and(|s| s.contains(&p)) { end_grace(false, window, cx); return }
         let Some(sub) = sub else { return };
@@ -389,13 +572,14 @@ pub fn sub_move(f: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static) ->
 /// A row's fill under a menu's rule: checks in while prepainting (a disabled row too: the pointer on it
 /// lights none), paints `fill` if lit, and redraws
 /// when the pointer comes or goes (or moves on it while the keyboard has the say).
-fn lit_fill(id: ElementId, selected: bool, open: bool, sub: bool, off: bool, fill: Hsla, r: f32) -> impl IntoElement {
+/// What a keyboard menu's row adds to its check-in.
+type RowKeys = (Option<FocusHandle>, Option<Rc<dyn Fn(&mut Window, &mut App)>>, Option<SharedString>);
+fn lit_fill(id: ElementId, selected: bool, open: bool, sub: bool, off: bool, fill: Hsla, r: f32, keys: RowKeys) -> impl IntoElement {
     canvas(move |bounds, window, _| {
-        // the open submenu's row: its submenu records itself afresh after it (`submenu_area`)
-        if open && sub { SUB.with(|s| s.set(None)); }
         let rows = scope()?;
         let hit = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        rows.borrow_mut().now.push((id.clone(), hit.clone(), selected));
+        let (focus, opens, label) = keys;
+        rows.borrow_mut().now.push(Row { id: id.clone(), hit: hit.clone(), selected, off, focus, opens, label });
         Some((rows, hit, id))
     }, move |bounds, state, window, _| {
         let Some((rows, hit, id)) = state else { return };
@@ -433,6 +617,7 @@ pub struct MenuItem {
     open: bool,
     destructive: bool,
     disabled: bool,
+    opens: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 element!(MenuItem);
 impl ParentElement for MenuItem {
@@ -442,7 +627,7 @@ impl ParentElement for MenuItem {
 impl MenuItem {
     pub fn new(id: impl Into<ElementId>) -> Self {
         MenuItem { base: div().id(id), icon: None, editor_icon: false, leading: None, label: None, description: None, extra: vec![], shortcut: None, checked: None, switch: None,
-            submenu: false, inset: false, selected: false, open: false, destructive: false, disabled: false }
+            submenu: false, inset: false, selected: false, open: false, destructive: false, disabled: false, opens: None }
     }
     pub fn label(mut self, s: impl Into<SharedString>) -> Self { self.label = Some(s.into()); self }
     /// A 16pt glyph before the label, in the text's colour.
@@ -471,15 +656,24 @@ impl MenuItem {
     pub fn open(mut self, on: bool) -> Self { self.open = on; self }
     pub fn destructive(mut self, on: bool) -> Self { self.destructive = on; self }
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
+    /// What → does on this row in a keyboard menu (`Popover::keyboard`): opens its submenu, as the
+    /// pointer resting on it does. The submenu then takes the focus.
+    pub fn opens(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self { self.opens = Some(Rc::new(f)); self }
 }
 
 impl RenderOnce for MenuItem {
-    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let g = geo();
-        let (danger, off, sel, open) = (self.destructive, self.disabled, self.selected, self.open);
+        let (danger, off, open) = (self.destructive, self.disabled, self.open);
         // inside a popover the menu decides which one row is lit; elsewhere the pointer and `selected`
         let scoped = DEPTH.with(|d| d.get()) > 0;
         let id = self.base.interactivity().element_id.clone();
+        // a keyboard menu's row takes the focus (out of the tab order: the arrows move it); focused, it is the keyboard's row
+        let keyed = scoped && LAYOUT.with(|s| s.borrow().as_ref().is_some_and(|r| r.borrow().keys));
+        let focus = id.clone().filter(|_| keyed && !off).map(|id| window.use_keyed_state((id, "focus"), cx, |_, cx| cx.focus_handle()).read(cx).clone());
+        let sel = self.selected || focus.as_ref().is_some_and(|f| f.is_focused(window));
+        if let Some(f) = &focus { self.base = self.base.track_focus(f); }
+        let row_keys: RowKeys = (focus, self.opens.take(), self.label.clone());
         let lit = !off && (open || scoped && id.as_ref().is_some_and(|id| LAYOUT.with(|s| s.borrow().as_ref().is_some_and(|r| r.borrow().lit.as_ref() == Some(id)))));
         // `focus:**:text-accent-foreground`: the label, its glyph, the shortcut, the caption
         let fg = if danger { color::destructive() } else if lit { color::accent_foreground() } else { color::foreground() };
@@ -493,8 +687,8 @@ impl RenderOnce for MenuItem {
             d.relative().children(probe).flex_none().when(!two_lines, |d| d.h(px(g.menu_row_h))).when(two_lines, |d| d.min_h(px(g.menu_row_h)).py(px(6.)))
                 .mx(px(g.menu_pad)).px(px(g.menu_row_px)).flex().items_center().gap(px(g.menu_gap)).rounded(px(g.menu_row_r))
                 .text_size(px(g.text)).line_height(px(super::text::SM_LINE)).text_color(fg)
-                .when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_pointer())
-                .when_some(id.filter(|_| scoped), |d, id| d.child(lit_fill(id, sel, open, submenu, off, fill, g.menu_row_r)))
+                .when(off, |d| d.opacity(0.5)).when(!off, |d| d.cursor_default())
+                .when_some(id.filter(|_| scoped), |d, id| d.child(lit_fill(id, sel, open, submenu, off, fill, g.menu_row_r, row_keys)))
                 .when(!scoped && !off, |d| d.hover(move |s| s.bg(fill)).when(sel || open, |d| d.bg(fill)))
                 .when_some(ic, |d, n| d.child(if editor_icon { crate::editor_ui::icon(&n, 16., fg) } else { icon(&n, 16., fg) }))
                 .when_some(leading, |d, el| d.child(el))
@@ -512,6 +706,8 @@ impl RenderOnce for MenuItem {
                 .when_some(checked, |d, on| d.child(div().flex_none().w(px(16.)).flex().justify_center().when(on, |d| d.child(icon("check", 16., fg)))))
                 .when(submenu, |d| d.child(icon("chevron-right", 16., fg)))
                 .when_some(switch, |d, on| d.child(match key { Some(k) => super::Switch::new(on).keyed(k), None => super::Switch::new(on) }))
+                // `data-disabled:pointer-events-none`: a sheet over it takes the pointer, so its click never fires
+                .when(off, |d| d.child(div().absolute().inset_0().occlude()))
         })
     }
 }
@@ -555,7 +751,32 @@ impl RenderOnce for MenuSeparator {
 
 #[cfg(test)]
 mod tests {
-    use super::{grace_area, in_polygon};
+    use super::{grace_area, in_polygon, next_row, typed_row};
+
+    #[test]
+    fn arrows_skip_disabled_rows_and_wrap() {
+        let on = [true, false, true, true];
+        assert_eq!(next_row(&on, None, 1), Some(0), "↓ from the menu itself: the first row");
+        assert_eq!(next_row(&on, None, -1), Some(3), "↑ from the menu itself: the last row");
+        assert_eq!(next_row(&on, Some(0), 1), Some(2), "past the disabled one");
+        assert_eq!(next_row(&on, Some(3), 1), Some(0), "round the end");
+        assert_eq!(next_row(&on, Some(0), -1), Some(3));
+        assert_eq!(next_row(&on, Some(1), 1), Some(0), "from a disabled row the pointer lit: as from nowhere");
+        assert_eq!(next_row(&on, Some(2), i32::MIN), Some(0));
+        assert_eq!(next_row(&on, Some(0), i32::MAX), Some(3));
+        assert_eq!(next_row(&[false, false], None, 1), None);
+    }
+
+    #[test]
+    fn letters_find_rows() {
+        let l = [Some("Rename"), Some("Copy"), Some("Refresh"), None, Some("Delete")];
+        assert_eq!(typed_row(&l, None, "r"), Some(0));
+        assert_eq!(typed_row(&l, Some(0), "r"), Some(2), "the same letter again: the next");
+        assert_eq!(typed_row(&l, Some(2), "r"), Some(0), "round the end");
+        assert_eq!(typed_row(&l, Some(0), "ref"), Some(2), "a longer prefix");
+        assert_eq!(typed_row(&l, Some(2), "d"), Some(4));
+        assert_eq!(typed_row(&l, None, "x"), None);
+    }
     use gpui::{Bounds, Pixels, point, px, size};
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> { Bounds::new(point(px(x), px(y)), size(px(w), px(h))) }

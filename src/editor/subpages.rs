@@ -9,6 +9,7 @@ use crate::model::Block;
 use crate::editor_theme::Theme;
 use crate::editor_ui::{icon, ui_text};
 use gpui::{prelude::FluentBuilder, *};
+use crate::design::Pointer;
 
 /// Containers inside the page keep crisp corners: the box at 5, the
 /// hover under a row at 4.
@@ -85,7 +86,7 @@ impl R<'_> {
                     .flex()
                     .items_start()
                     .rounded(px(ROW))
-                    .cursor_pointer()
+                    .cursor_control()
                     .hover(|s| s.bg(Theme::fill_hover()))
                     .child(div().w(px(20.)).h(px(22.)).mr(px(6.)).p(px(2.)).flex_none().flex().items_center().justify_center().child(page_icon(&p.icon)))
                     // A page block's title: body size.

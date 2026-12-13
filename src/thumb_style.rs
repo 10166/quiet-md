@@ -4,7 +4,16 @@ use crate::model::BlockKind;
 use crate::editor_theme::{self as theme, Theme};
 use gpui::*;
 
+/// A card's page drawn at 0.28 of the editor's size: the whole width of the page.
 pub const SCALE: f32 = 0.28;
+/// The least a card's body text is drawn at, so it reads (#70: at 0.28 a 16pt body was 4.5pt
+/// under a 14pt title): the card's scale grows to it and the text wraps to the card instead.
+pub const BODY_MIN: f32 = 9.;
+/// A card's headings stay below its title (14pt, `thumb_page_with`), however big the scale makes them.
+pub const HEADING_MAX: f32 = 13.;
+
+/// What a card draws the page at: `SCALE`, raised until the body is `BODY_MIN`.
+pub fn scale() -> f32 { (BODY_MIN / theme::body_size().max(1.)).max(SCALE) }
 pub const RADIUS: f32 = 10.;
 // Keep the existing callout's closed border: a focus decoration is a separate
 // quote treatment, not a replacement for a stored border colour.
@@ -50,8 +59,6 @@ pub fn gap(kind: &BlockKind) -> (f32, f32) {
 // Retain the user's hue while giving old saturated highlight colours the
 // same light/dark surface contrast as the document's other decorations.
 pub fn highlight(c: Hsla) -> Hsla { c }
-pub fn fill(name: Option<&str>) -> Hsla { name.and_then(theme::callout_bg).unwrap_or_else(transparent_black) }
-pub fn border(name: Option<&str>) -> Hsla { name.and_then(theme::callout_border).unwrap_or_else(transparent_black) }
 pub fn code_surface() -> Hsla { Theme::code_bg() }
 pub fn code_header() -> Hsla { Theme::code_gutter() }
 pub fn table_line() -> Hsla { Theme::line_border() }

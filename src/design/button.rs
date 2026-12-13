@@ -6,7 +6,7 @@
 //! ```
 
 use super::base::{element, icon, label, under};
-use super::{color, geo, shadow};
+use super::{Pointer, color, geo, shadow};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -44,10 +44,11 @@ pub enum ButtonSize {
 }
 
 impl ButtonSize {
-    fn h(self) -> f32 { let g = geo(); match self { ButtonSize::Default => g.button_h, ButtonSize::Sm => g.button_sm_h, ButtonSize::Tool => g.tool_h, ButtonSize::Xs => 24., ButtonSize::Lg => 40. } }
+    fn h(self) -> f32 { let g = geo(); match self { ButtonSize::Default => g.button_h, ButtonSize::Sm => g.button_sm_h, ButtonSize::Tool => g.tool_h, ButtonSize::Xs => if super::touch() { 32. } else { 24. }, ButtonSize::Lg => if super::touch() { 44. } else { 40. } } }
     /// `[&_svg]:size-4`, `size-3` at xs beside a label. An icon-only xs button keeps the 16pt glyph
     /// (maintainer 2026-11-24: shadcn's 12 read thin and small where the app had 15–16).
-    fn icon(self, square: bool) -> f32 { match self { ButtonSize::Xs if !square => 12., _ => 16. } }
+    /// Touch: 22pt glyphs alone, 18 beside a label (the HIG's bar glyphs).
+    fn icon(self, square: bool) -> f32 { match self { _ if super::touch() => if square { 22. } else { 18. }, ButtonSize::Xs if !square => 12., _ => 16. } }
     /// px-2.5, px-2 at xs.
     fn px(self) -> f32 { match self { ButtonSize::Default | ButtonSize::Sm | ButtonSize::Lg => geo().button_px, ButtonSize::Tool | ButtonSize::Xs => 8. } }
     /// The side a glyph is on (`has-data-[icon=inline-start]`): pl-2, pl-1.5 at sm and xs.
@@ -62,20 +63,24 @@ pub struct Button {
     variant: ButtonVariant,
     size: ButtonSize,
     icon: Option<SharedString>,
+    /// A mark from the assets (a provider's logo, `branding/…svg`) in place of an icon.
+    mark: Option<SharedString>,
     editor: bool,
     icon_end: Option<SharedString>,
     label: Option<SharedString>,
     selected: bool,
+    has_popup: bool,
     disabled: bool,
     on_wash: bool,
     still: bool,
     optical: bool,
+    autofocus: bool,
 }
 element!(Button, parent);
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, variant: ButtonVariant) -> Self {
-        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, editor: false, icon_end: None, label: None, selected: false, disabled: false, on_wash: false, still: false, optical: false }
+        Button { base: div().id(id), variant, size: ButtonSize::Default, icon: None, mark: None, editor: false, icon_end: None, label: None, selected: false, has_popup: false, disabled: false, on_wash: false, still: false, optical: false, autofocus: false }
     }
     pub fn primary(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Primary) }
     pub fn outline(id: impl Into<ElementId>) -> Self { Self::new(id, ButtonVariant::Outline) }
@@ -91,6 +96,8 @@ impl Button {
     pub fn label(mut self, s: impl Into<SharedString>) -> Self { self.label = Some(s.into()); self }
     /// A glyph before the label; alone, the button is square.
     pub fn icon(mut self, name: impl Into<SharedString>) -> Self { let n = name.into(); if !n.is_empty() { self.icon = Some(n) } self }
+    /// A mark from the assets before the label, drawn in the text's colour like an icon (Sign in with Apple's logo).
+    pub fn mark(mut self, path: impl Into<SharedString>) -> Self { self.mark = Some(path.into()); self }
     /// The editor's glyph of that name before the label (its set draws the marks and block types).
     pub fn editor_icon(mut self, name: impl Into<SharedString>) -> Self { self.editor = true; self.icon(name) }
     /// A glyph after the label (a chevron); with `icon` and no label, a menu's trigger (not square).
@@ -98,6 +105,9 @@ impl Button {
     /// Pressed or in use (a toolbar tool with a filter on, a menu's trigger while it is open:
     /// `aria-expanded` / `aria-pressed`): `muted` (one step up on a raised surface in the dark).
     pub fn selected(mut self, on: bool) -> Self { self.selected = on; self }
+    /// Opens a menu or a popover (`aria-haspopup`): it never sinks when pressed (shadcn's
+    /// `active:not-aria-[haspopup]:translate-y-px`), so what hangs from it opens where it rests.
+    pub fn has_popup(mut self) -> Self { self.has_popup = true; self }
     /// A ghost on a sidebar row that has its own hover wash: under the pointer and when on it takes
     /// `background` instead of `muted`, which on the wash over the glass sidebar reads as no step at
     /// all (docs/design/SHADCN_AUDIT.md).
@@ -108,12 +118,16 @@ impl Button {
     /// The label centred by its look (`UiText::optical`): on the header row, level with the
     /// traffic lights and the crumbs.
     pub fn optical(mut self) -> Self { self.optical = true; self }
-    /// Not available: the whole button at 50% (`disabled:opacity-50`), no pointer.
+    /// Not available: the whole button at 50% (`disabled:opacity-50`), no pointer; its click and
+    /// tooltip don't fire (`disabled:pointer-events-none`).
     pub fn disabled(mut self, on: bool) -> Self { self.disabled = on; self }
+    /// Takes the focus when the dialog or popover around it opens (`focus::autofocus`): the
+    /// primary button of a confirmation, so ↩ answers it as before and Tab goes on from there.
+    pub fn autofocus(mut self) -> Self { self.autofocus = true; self }
 }
 
 impl RenderOnce for Button {
-    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (g, dark, v, sz) = (geo(), crate::theme::dark(), self.variant, self.size);
         // the press nudge moves a relative box; one the caller placed absolutely keeps still
         let placed = self.base.style().position == Some(Position::Absolute) || self.base.style().inset.top.is_some();
@@ -127,16 +141,17 @@ impl RenderOnce for Button {
         };
         // `rounded-md`; `rounded-[min(var(--radius-md),8px)]` at xs and `…10px` at sm: 8 either way at R = 10
         let r = g.button_r.min(if sz == ButtonSize::Xs { 8. } else { 10. });
-        let (icon_l, icon_r, label_s, disabled, selected, editor) = (self.icon, self.icon_end, self.label, self.disabled, self.selected, self.editor);
-        let (still, optical) = (self.still, self.optical);
+        let (icon_l, icon_r, label_s, disabled, selected, editor, has_popup, mark) = (self.icon, self.icon_end, self.label, self.disabled, self.selected, self.editor, self.has_popup, self.mark);
+        let (still, optical, autofocus) = (self.still, self.optical, self.autofocus);
         // a ghost's fills: `muted` (`muted/50` under the pointer in the dark); on a raised surface in the dark, a step up
         let (ghost_hover, ghost_on) = if self.on_wash { (color::background(), color::background()) } else { super::toolbar::ghost_fills(false) };
-        under(self.base, |d| {
+        let id = self.base.interactivity().element_id.clone();
+        let out = under(self.base, |d| {
             let d = d.flex_none().h(px(sz.h())).flex().items_center().justify_center().gap(px(sz.gap())).rounded(px(r))
                 .text_size(px(if sz == ButtonSize::Xs { g.text_xs } else { g.text })).text_color(fg).whitespace_nowrap()
                 .when(square, |d| d.w(px(sz.h())))
-                .when(!square, |d| d.pl(px(if icon_l.is_some() { sz.px_icon() } else { sz.px() })).pr(px(if icon_r.is_some() { sz.px_icon() } else { sz.px() })))
-                .when(!disabled, |d| d.cursor_pointer()).when(disabled, |d| d.opacity(0.5));
+                .when(!square, |d| d.pl(px(if icon_l.is_some() || mark.is_some() { sz.px_icon() } else { sz.px() })).pr(px(if icon_r.is_some() { sz.px_icon() } else { sz.px() })))
+                .when(!disabled, |d| d.cursor_control()).when(disabled, |d| d.opacity(0.5));
             let d = match v {
                 ButtonVariant::Primary => d.bg(color::primary()).when(!disabled, |d| d.hover(|s| s.bg(color::primary_hover()))),
                 ButtonVariant::Outline => d.border_1().border_color(if dark { color::input() } else { color::border() })
@@ -148,11 +163,20 @@ impl RenderOnce for Button {
                 ButtonVariant::Destructive => d.bg(color::destructive_soft()).when(!disabled, |d| d.hover(|s| s.bg(color::destructive_hover()))),
                 ButtonVariant::Link => d.when(!disabled, |d| d.hover(|s| s.underline())),
             };
-            // `active:translate-y-px`, not on a menu's trigger (`aria-haspopup`): those come `selected` while open
-            let d = d.when(!disabled && !selected && !placed, |d| d.relative().active(|s| s.top(px(1.))));
-            d.when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, sz.icon(square), fg) } else { icon(&n, sz.icon(square), fg) }))
+            // `active:not-aria-[haspopup]:translate-y-px` (shadcn style-vega's .cn-button): a menu's trigger never sinks,
+            // open or not; `selected` only paints
+            let d = d.when(!disabled && !has_popup && !placed, |d| d.relative().active(|s| s.top(px(1.))));
+            // in the tab order with its ring; a disabled button leaves it (as `disabled` does in a browser)
+            let d = if disabled { d } else { super::focus::control(d, r, v == ButtonVariant::Outline, autofocus, window, cx) };
+            d.when_some(mark, |d, p| d.child(svg().path(p).size(px(sz.icon(square))).flex_none().text_color(fg)))
+                .when_some(icon_l, |d, n| d.child(if editor { crate::editor_ui::icon(&n, sz.icon(square), fg) } else { icon(&n, sz.icon(square), fg) }))
                 .when_some(label_s, |d, s| d.child(if optical { label(s).optical() } else { label(s) }))
                 .when_some(icon_r, |d, n| d.child(icon(&n, sz.icon(square), fg)))
-        })
+                // `disabled:pointer-events-none`: a sheet over it takes the pointer, so its click, its
+                // tooltip and its hover never fire
+                .when(disabled, |d| d.when(!placed, |d| d.relative()).child(div().absolute().inset_0().occlude()))
+        });
+        // one that shows on hover only (a row's 「…」 and "+", faded by the caller) shows while it has the keys
+        match id { Some(id) if !disabled && super::focus::showing(&id, window, cx) => out.opacity(1.), _ => out }
     }
 }

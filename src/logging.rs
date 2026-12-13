@@ -16,19 +16,28 @@ pub fn dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     let base = dirs::home_dir().map(|h| h.join("Library").join("Logs").join("quiet.md"));
     #[cfg(not(target_os = "macos"))]
-    let base = dirs::data_local_dir().map(|d| d.join("quiet.md").join("logs"));
+    let base = fdl_core::app_dirs::data_local().map(|d| d.join("quiet.md").join("logs"));
     base.unwrap_or_else(|| fdl_core::vfs::temp_dir().join("quiet.md-logs"))
 }
 
 /// The file actually written (the temp fallback included).
 pub fn path() -> PathBuf { OPENED.get().cloned().unwrap_or_else(|| dir().join("quiet-md.log")) }
 
+/// One line from a process that does not keep the log open (the update's helper on Windows,
+/// writing while the new version has it open).
+#[cfg(windows)]
+pub fn append(line: &str) {
+    let secs = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path()) { let _ = writeln!(f, "[{secs}] {line}"); }
+}
+
 struct Logger;
 
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool { m.level() <= log::Level::Warn || m.target().starts_with("quiet_md") }
     fn log(&self, r: &log::Record) {
-        if self.enabled(r.metadata()) { write(&format!("{} {}: {}", r.level(), r.target(), r.args())); }
+        // fonts::resolves asks on purpose for a family no system has; GPUI's warning of it is noise.
+        if self.enabled(r.metadata()) && !(r.level() == log::Level::Warn && r.args().to_string().contains(crate::fonts::NO_SUCH_FAMILY)) { write(&format!("{} {}: {}", r.level(), r.target(), r.args())); }
     }
     fn flush(&self) {}
 }
@@ -53,6 +62,8 @@ pub fn init() {
         write(&format!("PANIC {info}\n{}\n{}", std::backtrace::Backtrace::force_capture(), frames()));
         default(info);
     }));
+    // A structured record of the same panic (and the handlers for crashes that are not panics).
+    crate::crash::install();
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
     write(&format!("start Quiet {} ({exe})", env!("CARGO_PKG_VERSION")));
 }
@@ -68,10 +79,10 @@ fn frames() -> String {
     #[cfg(unix)]
     let (n, base) = {
         #[repr(C)] struct DlInfo { fname: *const i8, fbase: *mut c_void, sname: *const i8, saddr: *mut c_void }
-        unsafe extern "C" { fn backtrace(buf: *mut *mut c_void, size: i32) -> i32; fn dladdr(addr: *const c_void, info: *mut DlInfo) -> i32; }
+        unsafe extern "C" { fn dladdr(addr: *const c_void, info: *mut DlInfo) -> i32; }
         let mut info = DlInfo { fname: std::ptr::null(), fbase: std::ptr::null_mut(), sname: std::ptr::null(), saddr: std::ptr::null_mut() };
         unsafe { dladdr(frames as *const c_void, &mut info) };
-        (unsafe { backtrace(ips.as_mut_ptr(), 64) }.max(0) as usize, info.fbase)
+        (stack(&mut ips), info.fbase)
     };
     #[cfg(windows)]
     let (n, base) = {
@@ -83,6 +94,35 @@ fn frames() -> String {
     let (n, base) = (0usize, std::ptr::null_mut::<c_void>());
     let ips: Vec<String> = ips[..n].iter().map(|p| format!("{p:?}")).collect();
     format!("base {base:?} {} frames: {}", std::env::consts::ARCH, ips.join(" "))
+}
+
+/// libc's `backtrace` (macOS, glibc).
+#[cfg(all(unix, not(target_os = "android")))]
+pub(crate) fn stack(ips: &mut [*mut std::ffi::c_void; 64]) -> usize {
+    unsafe extern "C" { fn backtrace(buf: *mut *mut std::ffi::c_void, size: i32) -> i32; }
+    unsafe { backtrace(ips.as_mut_ptr(), 64) }.max(0) as usize
+}
+
+/// Android's bionic has `backtrace` only from API 33: a library that names it doesn't load on
+/// older phones at all (#663: 0.2.6 closed at once on Android 10). The unwinder the NDK links in.
+#[cfg(target_os = "android")]
+pub(crate) fn stack(ips: &mut [*mut std::ffi::c_void; 64]) -> usize {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn _Unwind_Backtrace(cb: extern "C" fn(*mut c_void, *mut c_void) -> i32, arg: *mut c_void) -> i32;
+        fn _Unwind_GetIP(ctx: *mut c_void) -> usize;
+    }
+    struct Walk<'a> { ips: &'a mut [*mut c_void; 64], n: usize }
+    extern "C" fn step(ctx: *mut c_void, arg: *mut c_void) -> i32 {
+        let w = unsafe { &mut *(arg as *mut Walk) };
+        if w.n == w.ips.len() { return 5 } // _URC_END_OF_STACK
+        w.ips[w.n] = unsafe { _Unwind_GetIP(ctx) } as *mut c_void;
+        w.n += 1;
+        0
+    }
+    let mut w = Walk { ips, n: 0 };
+    unsafe { _Unwind_Backtrace(step, &mut w as *mut Walk as *mut c_void) };
+    w.n
 }
 
 /// One line to the log file and stderr.

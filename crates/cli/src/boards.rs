@@ -167,3 +167,104 @@ impl Session {
         Ok(json!({ "path": self.docs[i].path, "removed": removed }))
     }
 }
+
+impl Session {
+    /// The ids `ids` names, each on the board.
+    fn element_ids(bd: &Board, a: &Value) -> R<std::collections::BTreeSet<String>> {
+        let ids: Vec<String> = match a.get("ids") { Some(Value::Array(l)) => l.iter().filter_map(Value::as_str).map(str::to_string).collect(), Some(Value::String(s)) => s.split([',', ' ']).filter(|s| !s.is_empty()).map(str::to_string).collect(), _ => vec![] };
+        if ids.is_empty() { return Err(fail("bad_args", "ids: the elements to act on (`quiet board DOC` lists them)")); }
+        if let Some(x) = ids.iter().find(|x| !bd.elements.iter().any(|e| &e.id == *x && !e.is_deleted)) { return Err(fail("not_found", format!("no element {x:?} on the board")).hint("`quiet board DOC` lists them")); }
+        Ok(ids.into_iter().collect())
+    }
+
+    /// The board's selection as the app makes it when these are clicked: a grouped element brings its group.
+    fn selecting(bd: &Board, ids: std::collections::BTreeSet<String>) -> fdl_core::board::app_state::AppState {
+        let g = fdl_core::board::groups::select_groups_for_selected_elements(&ids, None, &bd.elements);
+        fdl_core::board::app_state::AppState { selected_element_ids: g.selected_element_ids, selected_group_ids: g.selected_group_ids, ..Default::default() }
+    }
+
+    /// The 画板's selection menu: 复制, 置于顶层/底层, 上移/下移一层, 组合/取消组合, 对齐, 分布, 翻转, 锁定.
+    pub(crate) fn board_act(&mut self, a: &Value) -> R<Value> {
+        use fdl_core::board::actions::*;
+        let i = self.doc_arg(a)?;
+        let (id, mut bd) = self.board_of(i, a)?;
+        let what = crate::session::need(a, "action")?.to_string();
+        let ids = Self::element_ids(&bd, a)?;
+        let st = Self::selecting(&bd, ids.clone());
+        let els = &bd.elements;
+        let h = &NO_BINDING_HOOKS;
+        let several = |n: usize| if st.selected_element_ids.len() < n { Err(fail("bad_args", format!("{what} needs at least {n} elements"))) } else { Ok(()) };
+        let r = match what.as_str() {
+            "duplicate" => action_duplicate_selection(els, &st, h),
+            "front" => action_bring_to_front(els, &st),
+            "back" => action_send_to_back(els, &st),
+            "forward" => action_bring_forward(els, &st),
+            "backward" => action_send_backward(els, &st),
+            "group" => { several(2)?; action_group(els, &st) }
+            "ungroup" => action_ungroup(els, &st),
+            "align-left" => { several(2)?; action_align_left(els, &st, h) }
+            "align-right" => { several(2)?; action_align_right(els, &st, h) }
+            "align-top" => { several(2)?; action_align_top(els, &st, h) }
+            "align-bottom" => { several(2)?; action_align_bottom(els, &st, h) }
+            "align-center" => { several(2)?; action_align_horizontally_centered(els, &st, h) }
+            "align-middle" => { several(2)?; action_align_vertically_centered(els, &st, h) }
+            "distribute-x" => { several(3)?; action_distribute_horizontally(els, &st, h) }
+            "distribute-y" => { several(3)?; action_distribute_vertically(els, &st, h) }
+            "flip-x" => action_flip_horizontal(els, &st, &ApproxMeasure, h),
+            "flip-y" => action_flip_vertical(els, &st, &ApproxMeasure, h),
+            "lock" | "unlock" => {
+                let on = what == "lock";
+                let mut next = els.clone();
+                for e in next.iter_mut().filter(|e| ids.contains(&e.id) || e.container_id().is_some_and(|c| ids.contains(c))) { fdl_core::board::mutate::mutate_element(e, |e| e.locked = on); }
+                fdl_core::board::actions::ActionResult::new(Some(next), None, fdl_core::board::history::CaptureUpdateAction::Immediately)
+            }
+            x => return Err(fail("bad_args", format!("{x:?}: duplicate, front, back, forward, backward, group, ungroup, align-left|right|top|bottom|center|middle, distribute-x|y, flip-x|y, lock, unlock"))),
+        };
+        let before: std::collections::BTreeSet<String> = bd.elements.iter().map(|e| e.id.clone()).collect();
+        let Some(mut next) = r.elements else { return Ok(json!({ "path": self.docs[i].path, "action": what, "changed": false })) };
+        sync_invalid_indices(&mut next);
+        let added: Vec<String> = next.iter().filter(|e| !before.contains(&e.id) && !e.is_deleted).map(|e| e.id.clone()).collect();
+        let changed = next != bd.elements;
+        bd.elements = next;
+        self.put_board(i, id, bd);
+        let mut v = json!({ "path": self.docs[i].path, "action": what, "changed": changed });
+        if !added.is_empty() { v["added"] = json!(added); }
+        if let Some(g) = r.app_state.map(|s| s.selected_group_ids.into_keys().collect::<Vec<_>>()).filter(|g| !g.is_empty() && what == "group") { v["group"] = json!(g); }
+        Ok(v)
+    }
+
+    /// An element's place and look: `x`/`y` move it (its label with it), stroke and fill colors,
+    /// opacity, a link.
+    pub(crate) fn board_set(&mut self, a: &Value) -> R<Value> {
+        use fdl_core::board::actions::*;
+        let i = self.doc_arg(a)?;
+        let (id, mut bd) = self.board_of(i, a)?;
+        let ids = Self::element_ids(&bd, a)?;
+        // Just these (not the rest of their group, as a click would take).
+        let st = fdl_core::board::app_state::AppState { selected_element_ids: ids.clone(), ..Default::default() };
+        let num = |k: &str| a.get(k).and_then(Value::as_f64);
+        let (x, y, opacity) = (num("x"), num("y"), num("opacity"));
+        let (stroke, fill, link) = (arg(a, "stroke"), arg(a, "fill"), arg(a, "link"));
+        if x.is_none() && y.is_none() && opacity.is_none() && stroke.is_none() && fill.is_none() && link.is_none() { return Err(fail("bad_args", "set needs x, y, stroke, fill, opacity or link")); }
+        let color = |c: &str| if c == "none" || c == "transparent" || (c.starts_with('#') && matches!(c.len(), 4 | 7 | 9) && c[1..].chars().all(|h| h.is_ascii_hexdigit())) { Ok(if c == "none" { "transparent".to_string() } else { c.to_string() }) } else { Err(fail("bad_args", format!("color {c:?}: #rrggbb, or none"))) };
+        let mut els = bd.elements.clone();
+        let step = |r: fdl_core::board::actions::ActionResult, els: &mut Vec<Element>| if let Some(n) = r.elements { *els = n; };
+        if let Some(c) = stroke { let c = color(c)?; step(action_change_stroke_color(&els.clone(), &st, &c), &mut els); }
+        if let Some(c) = fill { let c = color(c)?; step(action_change_background_color(&els.clone(), &st, &c), &mut els); }
+        if let Some(o) = opacity { if !(0. ..=100.).contains(&o) { return Err(fail("bad_args", "opacity: 0 to 100")); } step(action_change_opacity(&els.clone(), &st, o), &mut els); }
+        if x.is_some() || y.is_some() {
+            for one in &ids {
+                let Some(e) = els.iter().find(|e| &e.id == one) else { continue };
+                let (dx, dy) = (x.map_or(0., |x| x - e.x), y.map_or(0., |y| y - e.y));
+                for e in els.iter_mut().filter(|e| &e.id == one || e.container_id() == Some(one.as_str())) { fdl_core::board::mutate::mutate_element(e, |e| { e.x += dx; e.y += dy; }); }
+            }
+        }
+        if let Some(l) = link {
+            for one in &ids { if let Some(n) = action_set_link(&els.clone(), &st, one, if l == "none" { "" } else { l }).elements { els = n; } }
+        }
+        let changed = els != bd.elements;
+        bd.elements = els;
+        self.put_board(i, id, bd);
+        Ok(json!({ "path": self.docs[i].path, "set": ids, "changed": changed }))
+    }
+}

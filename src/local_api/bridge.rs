@@ -129,6 +129,7 @@ fn find_open_doc(doc_id: &str, cx: &App) -> Option<Document> {
         {
             return Some(ed.read(cx).core.doc.clone());
         }
+        if let Some(ed) = ws.parked_editors(doc_id).first() { return Some(ed.read(cx).core.doc.clone()); }
     }
     crate::table::note_panels(cx.global::<SharedStore>(), doc_id, cx).into_iter().find_map(|p| crate::table::panel_editor(p.read(cx)).map(|e| e.read(cx).core.doc.clone()))
 }
@@ -218,7 +219,7 @@ fn dispatch(call: ApiCall, snapshot_before_edit: bool, cx: &mut App) -> Result<V
             let folder_norm = folder_path.as_deref().map(normalize_rel).unwrap_or_default();
             let entries = store.list();
             let mut items: Vec<DocListItem> = entries
-                .into_iter()
+                .iter()
                 .filter(|e| entry_matches_folder(&e.meta.rel, &folder_norm, recursive))
                 .filter(|e| match filter.as_str() {
                     "starred" => e.meta.starred > 0,
@@ -229,7 +230,7 @@ fn dispatch(call: ApiCall, snapshot_before_edit: bool, cx: &mut App) -> Result<V
                     doc_id: e.id.clone(),
                     title: e.title.clone(),
                     path: e.meta.rel.clone(),
-                    format: doc_format_str(&e).to_string(),
+                    format: doc_format_str(e).to_string(),
                     is_folder: e.meta.folder.is_some(),
                     pinned: e.meta.pinned,
                     starred: e.meta.starred > 0,
@@ -257,7 +258,7 @@ fn dispatch(call: ApiCall, snapshot_before_edit: bool, cx: &mut App) -> Result<V
             let folder_norm = folder_path.as_deref().map(normalize_rel).unwrap_or_default();
             let entries = store.list();
             let mut scored: Vec<(u8, u64, SearchHit)> = Vec::new();
-            for e in entries {
+            for e in entries.iter() {
                 if e.meta.folder.is_some() { continue; }
                 if !folder_norm.is_empty() && !entry_matches_folder(&e.meta.rel, &folder_norm, true) {
                     continue;
@@ -285,7 +286,7 @@ fn dispatch(call: ApiCall, snapshot_before_edit: bool, cx: &mut App) -> Result<V
                         doc_id: e.id.clone(),
                         title,
                         path: e.meta.rel.clone(),
-                        format: doc_format_str(&e).to_string(),
+                        format: doc_format_str(e).to_string(),
                         snippet,
                     },
                 ));
@@ -346,12 +347,19 @@ fn dispatch(call: ApiCall, snapshot_before_edit: bool, cx: &mut App) -> Result<V
                 icon: None,
                 cover: None,
                 blocks,
+                props: None,
                 comments: Vec::new(),
             };
             let use_md = match format.as_deref() {
                 Some("markdown") => true,
                 Some("docxml") => false,
-                _ => crate::settings::quick_new_markdown(),
+                _ => {
+                    let dir = match parent_id.as_deref().and_then(crate::shared_store::top_of_row) {
+                        Some(key) => store.top_path(key),
+                        None => store.folder_dir(parent_id.as_deref()),
+                    };
+                    crate::settings::quick_new_markdown_in(dir.is_some_and(|d| fdl_core::markdown::markdown_by_default(&d)))
+                }
             };
             let doc_id = if use_md {
                 store.create_markdown_in(&doc, "", parent_id.as_deref())
@@ -362,7 +370,7 @@ fn dispatch(call: ApiCall, snapshot_before_edit: bool, cx: &mut App) -> Result<V
 
             refresh_all_sidebars(&mut store, cx);
             let saved = store.load(&doc_id).unwrap_or(doc);
-            let rel = store.list().into_iter().find(|e| e.id == doc_id).map(|e| e.meta.rel).unwrap_or_default();
+            let rel = store.list().iter().find(|e| e.id == doc_id).map(|e| e.meta.rel.clone()).unwrap_or_default();
             let rev = document_revision(&saved, use_md, "");
             Ok(json!({
                 "doc_id": doc_id,
@@ -447,9 +455,17 @@ fn mutate_doc(
 
     let ws_handles = workspaces(cx);
     let mut open_windows = Vec::new();
+    let mut parked = Vec::new();
     for h in &ws_handles {
         let Ok(ent) = h.entity(cx) else { continue };
         let ws = ent.read(cx);
+        if ws.parked_busy(doc_id, cx) {
+            return Err(AgentError::new("EDITOR_BUSY", "document has pending edits in another tab"));
+        }
+        for ed in ws.parked_editors(doc_id) {
+            if ed.read(cx).read_only { return Err(AgentError::new("DOC_READ_ONLY", "document is currently in read-only mode")); }
+            parked.push(ed);
+        }
         if ws.current.as_deref().is_some_and(|c| store.same_file(c, doc_id)) {
             if ws.preview.is_some() {
                 return Err(AgentError::new("DOC_IN_PREVIEW", "document is currently in version history preview; exit preview before editing"));
@@ -469,6 +485,7 @@ fn mutate_doc(
 
     let panels = crate::table::note_panels(store, doc_id, cx);
     let mut editors: Vec<_> = open_windows.iter().filter_map(|h| h.entity(cx).ok()?.read(cx).editor.clone()).collect();
+    editors.extend(parked);
     for panel in panels {
         if !panel.update(cx, crate::table::flush_panel) {
             return Err(AgentError::new("EDITOR_BUSY", "the record panel has pending edits; retry after they are saved"));
@@ -566,7 +583,7 @@ fn mutate_doc(
 
         let new_front = if is_md { store.front_matter_of(doc_id) } else { front };
         let new_rev = document_revision(&updated_core.doc, is_md, &new_front);
-        let rel = store.list().into_iter().find(|e| e.id == doc_id).map(|e| e.meta.rel).unwrap_or_default();
+        let rel = store.list().iter().find(|e| e.id == doc_id).map(|e| e.meta.rel.clone()).unwrap_or_default();
         return Ok(merge_reply(doc_id, &new_rev, &rel, extra));
     }
 
@@ -596,7 +613,7 @@ fn mutate_doc(
     refresh_all_sidebars(store, cx);
     let new_front = if is_md { store.front_matter_of(doc_id) } else { front };
     let new_rev = document_revision(&persisted_doc, is_md, &new_front);
-    let rel = store.list().into_iter().find(|e| e.id == doc_id).map(|e| e.meta.rel).unwrap_or_default();
+    let rel = store.list().iter().find(|e| e.id == doc_id).map(|e| e.meta.rel.clone()).unwrap_or_default();
     Ok(merge_reply(doc_id, &new_rev, &rel, extra))
 }
 

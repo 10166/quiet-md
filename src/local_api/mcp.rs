@@ -695,7 +695,7 @@ mod tests {
                 match call {
                     ApiCall::CreateDoc { title, markdown, .. } => {
                         let blocks = if markdown.trim().is_empty() { vec![Block::text("")] } else { parse_agent_markdown(&markdown)? };
-                        let doc = Document { title: RichText::plain(title), icon: None, cover: None, blocks, comments: Vec::new() };
+                        let doc = Document { title: RichText::plain(title), icon: None, cover: None, blocks, props: None, comments: Vec::new() };
                         let id = s.create_from(&doc).map_err(|e| AgentError::new("CREATE_FAILED", e.to_string()))?;
                         let saved = s.load(&id).unwrap();
                         let rev = document_revision(&saved, false, "");
@@ -757,6 +757,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("quiet-mcp-e2e-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store::open_at(dir.clone()).unwrap();
+        fdl_core::objects::settle(&dir);
         let backend = Arc::new(StoreBackend { store: Mutex::new(store) });
         let server = McpServer::new(backend.clone());
 

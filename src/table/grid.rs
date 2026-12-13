@@ -8,6 +8,9 @@ use super::style::*;
 use super::*;
 use crate::ui::ui_text;
 
+/// How far the sort's arrow (`arrow-right`) turns: down for descending, up for ascending.
+pub(crate) fn sort_turn(desc: bool) -> f32 { if desc { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 } }
+
 /// The columns of a view as laid out: ids, widths, left edges (the gutter at 0).
 pub(crate) struct Cols {
     pub ids: Vec<FieldId>,
@@ -70,6 +73,16 @@ impl TableView {
     pub(crate) fn sel_cells(&self, t: &Table, cols: &Cols) -> Vec<Vec<CellId>> {
         let Some((r0, r1, c0, c1)) = self.sel_rect(cols) else { return vec![] };
         (r0..=r1).map(|r| { let rid = t.records[self.result.records[r]].id; (c0..=c1).map(|c| (rid, cols.ids[c])).collect() }).collect()
+    }
+
+    /// Select the first cell of the table's `index`th record (反向引用 opening the table at it) and bring it in sight.
+    pub(crate) fn reveal_record(&mut self, index: usize, cx: &mut Context<Self>) {
+        let st = self.state.read(cx);
+        let Some(t) = st.doc.base.table(self.table) else { return };
+        let Some(v) = t.view(self.view) else { return };
+        let (Some(r), Some(&f)) = (t.records.get(index).map(|r| r.id), self.cols(t, v).ids.first()) else { return };
+        self.sel = Some(Sel { anchor: (r, f), head: (r, f) });
+        self.reveal((r, f), cx);
     }
 
     /// Scroll so that `cell` is in sight.
@@ -175,7 +188,8 @@ impl TableView {
             (f.ty, editors::edit_text(f, r.get(f.id)))
         };
         self.sel = Some(Sel { anchor: cell, head: cell });
-        if ty.computed() { return; }
+        // computed, or a 文件夹表's value its column can't hold: shown, not edited
+        if ty.computed() || self.state.read(cx).doc.base.locked.contains(&cell) { return; }
         let under = self.cell_origin(cell, cx).map(|(p, _, h)| point(p.x, p.y + px(h + 2.)));
         match ty {
             FieldType::Checkbox => { self.toggle_check(cell, cx); }
@@ -190,6 +204,8 @@ impl TableView {
                 // text wraps in the cell, which grows down while it is edited (`edit_overlay`), ⇧⏎ breaking
                 // the line; a number stays on its line, right-aligned
                 self.input.update(cx, |t, cx| { t.align = if ty.numeric() { crate::model::Align::Right } else { crate::model::Align::Left }; t.wrap = ty.textual(); t.shift_newline = ty == FieldType::Text; t.font = Some(crate::theme::DOC_UI_FONT);
+                    // in the cell's own colour: a link stays blue as it opens (`cell::value_view`)
+                    t.color = if matches!(ty, FieldType::Url | FieldType::Email) { Theme::link() } else { Theme::text() };
                     // typed over: ⌘Z in the field goes back to what the cell held
                     match typed { Some(s) => t.set_text_typed_over(&text, s, cx), None => t.set_text(&text, cx) } });
                 window.focus(&self.input.focus_handle(cx), cx);
@@ -286,6 +302,12 @@ pub(crate) fn mouse_move(v: &mut TableView, ev: &MouseMoveEvent, window: &mut Wi
             if px_ > right - 12. { v.scroll.x += 16.; } else if px_ < left + 12. && px_ > left - 40. { v.scroll.x -= 16.; }
             v.clamp_scroll(&cols, row_px(view.opts.row_height));
         }
+        Drag::Fill { to, .. } => {
+            if let Some(cell) = v.hit_cell(ev.position, t, &cols) && let Some(p) = v.order.get(&cell.0) { *to = *p; }
+            let (top, bottom) = (f32::from(body.origin.y), f32::from(body.origin.y + body.size.height));
+            if py_ < top + 12. { v.scroll.y -= 16.; } else if py_ > bottom - 12. { v.scroll.y += 16.; }
+            v.clamp_scroll(&cols, row_px(view.opts.row_height));
+        }
         Drag::ColMove { x0, x, to, .. } => {
             *x = px_;
             if (px_ - *x0).abs() > 4. || to.is_some() {
@@ -338,6 +360,7 @@ fn mouse_up_inner(v: &mut TableView, window: &mut Window, cx: &mut Context<Table
     match drag {
         Drag::ColWidth { field, w, w0, .. } => if (w - w0).abs() >= 1. { v.edit_view(cx, |view| { view.opts.widths.insert(field, w.round()); }); },
         Drag::Select | Drag::Thumb { .. } => {}
+        Drag::Fill { rect, to } => fill_drop(v, rect, to, cx),
         Drag::ColMove { field, to: Some(to), x, off, .. } => {
             let order = {
                 let st = v.state.read(cx);
@@ -429,6 +452,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
     if dragged_col.is_none() { fx.cols.retain(|_, s| s.p != s.target || s.v[0] != 0.); }
     let vs = v.view_size();
     let sel = v.sel_rect(&cols);
+    let sel_anchor = v.sel.map(|s| s.anchor);
     let manual = view.opts.sorts.is_empty() && view.opts.groups.is_empty();
     let all_sel = !v.result.records.is_empty() && v.rows_sel.len() == v.result.records.len();
     let today = field::today();
@@ -451,29 +475,26 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
         div().id(("tb-hdr", fid)).group("tb-hdr").relative().flex_none().w(px(w)).h_full().flex().items_center().gap(px(4.)).px(px(cell_pad_x()))
             .border_r_1().border_color(line())
             .when(on, |d| d.bg(sel_header()))
-            // as Supabase's head: the name, then its type in muted words (a button: the field's settings,
+            // as 飞书's head: the type's glyph, then the name; the glyph is a button (the field's settings:
             // its type, options, format); renaming, the name edited in place as a cell is, the head framed
+            .child(div().id(("tb-hdr-type", fid)).relative().flex_none().size(px(22.)).ml(px(-3.)).rounded(px(crate::design::geo().tool_r)).flex().items_center().justify_center().cursor_control()
+                .hover(|s| s.bg(Theme::fill_hover_strong())).child(icon(field_glyph(f.ty), 16., Theme::text_placeholder())).child(v.anchor(format!("tb-hdr-type-{fid}")))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |v, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&v.focus, cx);
+                    v.col_sel = vec![fid];
+                    v.sel = None;
+                    // hung from the glyph, as a button's menu is, not the pointer
+                    v.hang_popup(&format!("tb-hdr-type-{fid}"), crate::design::Align::Start, |v, pos| menus::edit_field(v, fid, pos, window, cx));
+                })))
             .child(if renaming {
                 div().flex_1().min_w_0().child(v.aux.clone()).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).into_any_element()
             } else {
-                // the name first: narrow, the type goes (wrapped onto a second line, cut off) before the name is cut short
-                div().flex_1().min_w_0().h(px(20.)).overflow_hidden().flex().flex_wrap().content_start().items_center().gap_x(px(6.))
-                    .child(div().flex_none().max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::MEDIUM).text_color(header_text()).child(ui_text(f.name.clone())))
-                    .child(div().id(("tb-hdr-type", fid)).relative().flex_none().px(px(4.)).mx(px(-4.)).rounded(px(crate::design::geo().tool_r)).cursor_pointer()
-                        .text_size(px(text_xs())).text_color(Theme::text_placeholder()).hover(|s| s.bg(Theme::fill_hover_strong()).text_color(Theme::text_caption()))
-                        .whitespace_nowrap().child(crate::settings::label(f.ty.label())).child(v.anchor(format!("tb-hdr-type-{fid}")))
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |v, _: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            window.focus(&v.focus, cx);
-                            v.col_sel = vec![fid];
-                            v.sel = None;
-                            // hung from the type's words, as a button's menu is, not the pointer
-                            v.hang_popup(&format!("tb-hdr-type-{fid}"), crate::design::Align::Start, |v, pos| menus::edit_field(v, fid, pos, window, cx));
-                        })))
-                    .into_any_element()
+                div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::MEDIUM).text_color(header_text()).child(ui_text(f.name.clone())).into_any_element()
             })
-            .when_some(sorted, |d, desc| d.child(icon(if desc { "caret-down" } else { "caret-up" }, 12., Theme::primary())))
-            .child(div().id(("tb-hdr-menu", fid)).relative().flex_none().flex().items_center().justify_center().size(px(18.)).rounded(px(4.)).cursor_pointer()
+            // the sort's direction as an arrow (as Supabase's head), never a chevron: beside the ▾ that opens the menu a ∨ read as two
+            .when_some(sorted, |d, desc| d.child(icon("arrow-right", 12., Theme::primary()).flex_none().with_transformation(Transformation::rotate(radians(sort_turn(desc))))))
+            .child(div().id(("tb-hdr-menu", fid)).relative().flex_none().flex().items_center().justify_center().size(px(18.)).rounded(px(4.)).cursor_control()
                 .child(v.anchor(format!("tb-hdr-menu-{fid}")))
                 .hover(|s| s.bg(Theme::fill_hover_strong())).when(!on, |d| d.invisible().group_hover("tb-hdr", |s| s.visible()))
                 .child(icon("chevron-down", 13., Theme::text_caption()))
@@ -491,11 +512,11 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                 // a double click edits the name in place (the type's icon opens the field's settings)
                 // (the name's box keeps the focus: the press must not reach the view's own track_focus)
                 if ev.click_count >= 2 { v.drag = None; v.col_sel = vec![fid]; v.begin_rename(Rename::Field(fid), window, cx); window.prevent_default(); return; }
-                // ⇧: every column from the last picked one to this; ⌘: this one in or out
-                if ev.modifiers.shift || ev.modifiers.platform {
+                // ⇧: every column from the last picked one to this; ⌘ (Ctrl off the Mac): this one in or out
+                if ev.modifiers.shift || crate::shortcuts::secondary(&ev.modifiers) {
                     v.sel = None;
                     v.rows_sel.clear();
-                    if ev.modifiers.platform { if let Some(i) = v.col_sel.iter().position(|f| *f == fid) { v.col_sel.remove(i); } else { v.col_sel.push(fid); } }
+                    if crate::shortcuts::secondary(&ev.modifiers) { if let Some(i) = v.col_sel.iter().position(|f| *f == fid) { v.col_sel.remove(i); } else { v.col_sel.push(fid); } }
                     else if let Some(from) = v.col_sel.last().copied() {
                         let order = { let st = v.state.read(cx); st.doc.base.table(v.table).and_then(|t| t.view(v.view).map(|view| t.visible_fields(view).iter().map(|f| f.id).collect::<Vec<_>>())).unwrap_or_default() };
                         if let (Some(a), Some(b)) = (order.iter().position(|f| *f == from), order.iter().position(|f| *f == fid)) {
@@ -537,7 +558,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
     };
     let mut hdr_frozen = div().flex_none().flex().w(px(cols.frozen_w)).h_full().border_r_1().border_color(frozen_line())
         // the header's checkbox stays (all the rows, or none), over the rows' own
-        .child(div().id("tb-hdr-check").relative().flex_none().w(px(GUTTER_W)).h_full().border_r_1().border_color(line()).cursor_pointer()
+        .child(div().id("tb-hdr-check").relative().flex_none().w(px(GUTTER_W)).h_full().border_r_1().border_color(line()).cursor_control()
             .child(div().absolute().left(px(CHECK_X)).top_0().bottom_0().w(px(NUM_W)).flex().items_center().justify_center().child(checkbox(all_sel)))
             .on_click(cx.listener(|v, _, _, cx| {
                 let ids: Vec<RecId> = { let st = v.state.read(cx); st.doc.base.table(v.table).map(|t| v.result.records.iter().map(|i| t.records[*i].id).collect()).unwrap_or_default() };
@@ -552,7 +573,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
     let mut hdr_scroll = div().flex().h_full().ml(px(-sx));
     for ci in cols.frozen..fields.len() { hdr_scroll = hdr_scroll.child(placed_hdr(ci)); }
     hdr_scroll = hdr_scroll.child(div().id("tb-add-field").flex_none().w(px(ADD_FIELD_W)).h_full().flex().items_center().justify_center()
-        .cursor_pointer().hover(|s| s.bg(Theme::fill_hover())).child(icon("plus", 15., Theme::icon()))
+        .cursor_control().hover(|s| s.bg(Theme::fill_hover())).child(icon("plus", 15., Theme::icon()))
         // a 文本 column at once, its name ready to type; its type's icon changes the type
         .on_click(cx.listener(|v, _, window, cx| v.add_text_field(window, cx))));
     // in a page the fill follows the frame's top corners
@@ -682,13 +703,13 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                     // its number at rest, across the whole start; hovered, the handle, the checkbox and 展开 (a ticked one keeps its box)
                     .when(!checked, |d| d.child(div().absolute().left_0().right_0().top_0().bottom_0().flex().items_center().justify_center().group_hover("tb-row", |s| s.invisible())
                         .text_size(px(12.)).text_color(Theme::text_caption()).child(format!("{number}"))))
-                    .child(div().id(("tb-check", rid as usize)).absolute().left(px(CHECK_X)).top_0().bottom_0().w(px(NUM_W)).flex().items_center().justify_center().cursor_pointer()
+                    .child(div().id(("tb-check", rid as usize)).absolute().left(px(CHECK_X)).top_0().bottom_0().w(px(NUM_W)).flex().items_center().justify_center().cursor_control()
                         .when(!checked, |d| d.invisible().group_hover("tb-row", |s| s.visible())).child(checkbox(checked))
                         .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, window, cx| { cx.stop_propagation(); v.tick_row(rid, ev.modifiers.shift, window, cx); })))
 
                     // 展开: the record, in 记录详情 (as Supabase's row ⤢; 飞书 hangs a 查看 on the title cell, over its text)
                     .child(div().absolute().left(px(EXPAND_X)).right_0().top_0().bottom_0().flex().items_center().justify_center().invisible().group_hover("tb-row", |s| s.visible())
-                        .child({ use crate::ui::TipExt; div().id(("tb-open", rid as usize)).size(px(EXPAND_W)).rounded(px(crate::design::geo().tool_r)).flex().items_center().justify_center().cursor_pointer()
+                        .child({ use crate::ui::TipExt; div().id(("tb-open", rid as usize)).size(px(EXPAND_W)).rounded(px(crate::design::geo().tool_r)).flex().items_center().justify_center().cursor_control()
                             .hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("expand", 13., Theme::icon())).tip(&crate::settings::label("查看详情"), None) }
                             // a toggle: this record's panel open, the same press shuts it
                             .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| { cx.stop_propagation(); v.commit_edit(true, window, cx); if v.expanded == Some(rid) { record::close(v, window, cx) } else { record::open(v, rid, window, cx) } }))));
@@ -702,20 +723,24 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
                     // a link's cell: ⌘-click opens it (in the browser 设置 picks), as a link in a page does
                     let link = match r.get(f.id) { Value::Text(s) if matches!(f.ty, FieldType::Url | FieldType::Email) && !s.trim().is_empty() => Some(href(f.ty, s.trim())), _ => None };
                     // text is edited in the cell grown to fit it (`edit_overlay`), the cell left blank under it
-                    let content: AnyElement = if editing && f.ty.textual() { div().into_any_element() } else if editing { div().w_full().child(v.input.clone()).into_any_element() } else { cell::content(v, base, t, f, r, row_h, cx) };
+                    // 自动换行 off: one line in any row, the whole text shown on hover when the ellipsis cut it
+                    let wrap = row_h > one_line_h() && !view.opts.nowrap.contains(&f.id);
+                    let cut = (!editing && !wrap && matches!(r.get(f.id), Value::Text(_) | Value::Date(_) | Value::List(_) | Value::Error(_))).then(|| Rc::new(std::cell::Cell::new(false)));
+                    let content: AnyElement = if editing && f.ty.textual() { div().into_any_element() } else if editing { div().w_full().child(v.input.clone()).into_any_element() } else { cell::content(v, base, t, f, r, wrap, cut.clone(), cx) };
                     div().id(("tb-cell", (rid as usize) << 12 | (f.id as usize & 0xfff))).relative().flex_none().w(px(cols.w[ci])).h_full().flex().items_start().px(px(cell_pad_x())).overflow_hidden()
                         .border_b_1().border_r_1().border_color(line())
                         .when(v.col_sel.contains(&f.id), |d| d.bg(sel_bg()))
                         .when(found, |d| d.bg(if hit_now == Some(id) { found_current() } else { found_bg() }))
-                        // a range is filled, all of it, and not framed (`cursor_ring`)
-                        .when(in_sel && multi, |d| d.bg(range_bg()))
+                        // a range is filled but for its active cell, which keeps its ring (`cursor_ring`), as 飞书's
+                        .when(in_sel && multi && sel_anchor != Some(id), |d| d.bg(range_bg()))
                         .when(editing, |d| d.bg(Theme::bg_body()))
                         .child(div().w_full().h(px(row_h.min(one_line_h()) - 1.)).flex().items_center().when(row_h > one_line_h(), |d| d.h_full().items_start().py(px(10.)))
                             // a taller row shows whole lines only, the rest cut at a line's end (not halfway through the next)
                             .child(div().w_full().when(row_h > one_line_h(), |d| d.max_h(px(((row_h - 20.) / 20.).floor() * 20.)).overflow_hidden()).child(content)))
-                        .when(link.is_some(), |d| { use crate::ui::TipExt; d.tip("打开链接", Some(&crate::settings::label("⌘ + 点击"))) })
+                        .when(link.is_some(), |d| { use crate::ui::TipExt; d.tip("打开链接", Some(crate::shortcuts::keys(crate::settings::text("⌘ + 点击")))) })
+                        .when_some(cut.filter(|_| link.is_none()), |d, cut| crate::ui::tip_cut_text(d, match r.get(f.id) { Value::Text(s) | Value::Error(s) => s.clone(), v => field::display_in(base, f, v) }.into(), move || cut.get()))
                         .on_mouse_down(MouseButton::Left, cx.listener(move |v, ev: &MouseDownEvent, window, cx| {
-                            if ev.modifiers.platform && let Some(url) = &link { if !crate::editor::open_link(cx, url) { cx.emit(super::TableEvent::Toast(crate::editor::link_not_opened())); } return; }
+                            if crate::shortcuts::secondary(&ev.modifiers) && let Some(url) = &link { if !crate::editor::follow_link(cx, url) { cx.emit(super::TableEvent::Toast(crate::editor::link_not_opened())); } return; }
                             if v.editing == Some(id) { return; }
                             v.commit_edit(true, window, cx);
                             window.focus(&v.focus, cx);
@@ -766,7 +791,7 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
         // 飞书: the last field's right edge runs on down through the add-record line, and that line spans the whole width
         let last = cols.total - sx;
         if last > cols.frozen_w { body = body.child(div().absolute().top(px(end)).left(px(last - 1.)).w(px(1.)).h(px(add_row_h())).bg(line())); }
-        body = body.child(div().id("tb-add-row").absolute().left_0().right_0().top(px(end)).h(px(add_row_h())).flex().items_center().cursor_pointer()
+        body = body.child(div().id("tb-add-row").absolute().left_0().right_0().top(px(end)).h(px(add_row_h())).flex().items_center().cursor_control()
             .when(!inline, |d| d.border_b_1().border_color(line())).when(inline, |d| d.rounded_b(px(frame_r()))).hover(|s| s.bg(Theme::fill_hover()))
             .child(div().flex_none().w(px(GUTTER_W)).flex().items_center().justify_center().child(icon("plus", 15., Theme::text_placeholder())))
             .on_click(cx.listener(|v, _, window, cx| v.add_record(None, window, cx))));
@@ -807,12 +832,16 @@ pub(crate) fn render(v: &TableView, base: &Base, t: &Table, view: &View, window:
             // the frame only while the grid has the keys (or a cell, menu or list of its own is open):
             // with the record panel, a note or another pane in front, no cell is about to take them
             .children(cursor_ring(v, &cols).filter(|_| v.focus.is_focused(window) || v.editing.is_some() || v.popup.is_some() || v.dropdown.is_some()))
+
             // scrolled sideways: the frozen columns cast a shadow over the ones passing under them, down to the
             // frame's foot (the lane under them is theirs: the thumb starts past them)
             .when(sx > 0.5, |d| d.child(div().absolute().top_0().bottom_0().left(px(cols.frozen_w)).right_0().overflow_hidden().child(caster().top_0().bottom(px(-ly)))))
             .children(col_edge(v, &cols))
             .children(col_grips(v, &cols, &fields, cx))
-            .children(edit_overlay(v, &cols, &fields)))
+            .children(edit_overlay(v, &cols, &fields))
+            // over the column edges' grips: the corner sits on one
+            .children(fill_frame(v, &cols))
+            .children(fill_handle(v, &cols, &fields, cx).filter(|_| v.focus.is_focused(window) || matches!(v.popup, Some((_, Popup::Fill))))))
             // the rest of that shadow, across the bottom lane (laid out by the frame, as one with the part above)
             .when(sx > 0.5 && ly > 0., |d| d.child(div().absolute().bottom_0().h(px(ly)).left(px(cols.frozen_w)).right_0().overflow_hidden().child(caster().bottom_0().h(px(header_h() + fh)))))
             .children(scrollbars(v, max_x, max_y, size(fw, header_h() + fh), (lx, ly), corner, cols.frozen_w, cx)))
@@ -862,7 +891,9 @@ fn scrollbars(v: &TableView, max_x: f32, max_y: f32, size_: Size<f32>, (lx, ly):
             .into_any_element());
     }
     // drawn as the shared ScrollArea's (`design::scroll::Thumb`): its width, inset, colour and tones,
-    // shown while the pointer is over the grid, a thumb is held or it scrolls, fading out after
+    // the one down shown while the pointer is over the grid, a thumb is held or it scrolls, fading out
+    // after; the one across always, while the columns are wider than their room (as Feishu's: a mouse
+    // wheel on Windows scrolls only down, and a bar that waited for the pointer was never found)
     let thumbs = v.bar_thumbs.clone();
     let (sx, sy) = (v.scroll.x, v.scroll.y);
     let held = match v.drag { Some(Drag::Thumb { across, .. }) => Some(across), _ => None };
@@ -876,7 +907,7 @@ fn scrollbars(v: &TableView, max_x: f32, max_y: f32, size_: Size<f32>, (lx, ly):
         if let Some((left, len, _)) = across {
             let thumb = Bounds::new(point(b.left() + px(left), b.bottom() - px(PAD + THUMB)), size(px(len), px(THUMB)));
             let zone = Bounds::new(point(b.left() + px(left), b.bottom() - px(BAR)), size(px(len), px(BAR)));
-            thumbs[1].paint(thumb, zone, over || held.is_some(), held == Some(true), sx, window, cx);
+            thumbs[1].paint(thumb, zone, true, held == Some(true), sx, window, cx);
         }
     }).absolute().inset_0().into_any_element());
     out
@@ -895,12 +926,12 @@ fn group_row(v: &TableView, t: &Table, g: &query::Group, top: f32, frozen_w: f32
     let group = g.clone();
     let _ = v;
     div().id(SharedString::from(format!("tb-group-{}", g.key))).group("tb-group").absolute().left_0().right_0().top(px(top)).h(px(group_h())).flex().items_center().gap(px(6.))
-        .pl(px(12. + g.level as f32 * GROUP_INDENT)).bg(if g.level == 0 { header_bg() } else { Theme::bg_body() }).border_b_1().border_color(line()).cursor_pointer()
+        .pl(px(12. + g.level as f32 * GROUP_INDENT)).bg(if g.level == 0 { header_bg() } else { Theme::bg_body() }).border_b_1().border_color(line()).cursor_default()
         .child(div().flex_none().size(px(16.)).flex().items_center().justify_center().child(icon(if g.folded { "triangle-right" } else { "triangle-down" }, 10., Theme::text_caption())))
         .child(div().flex_none().text_size(px(12.)).text_color(Theme::text_caption()).child(ui_text(f.map(|f| f.name.clone()).unwrap_or_default())))
         .child(label)
         .child(div().flex_none().text_size(px(12.)).text_color(Theme::text_placeholder()).child(format!("{}", g.count)))
-        .child(div().id(SharedString::from(format!("tb-group-add-{}", g.key))).flex_none().size(px(22.)).rounded(px(4.)).flex().items_center().justify_center()
+        .child(div().id(SharedString::from(format!("tb-group-add-{}", g.key))).flex_none().size(px(22.)).rounded(px(4.)).flex().items_center().justify_center().cursor_control()
             .invisible().group_hover("tb-group", |s| s.visible()).hover(|s| s.bg(Theme::fill_hover_strong())).child(icon("plus", 13., Theme::icon()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| { cx.stop_propagation(); v.add_record(Some(&group), window, cx); })))
         .child(div().w(px(frozen_w.min(0.))))
@@ -908,26 +939,115 @@ fn group_row(v: &TableView, t: &Table, g: &query::Group, top: f32, frozen_w: f32
         .into_any_element()
 }
 
-/// The selection's frame: one ring (border-button-active) round the whole range, and, when the range
-/// is more than one cell, the same ring on the active cell, laid where a one-cell selection's would be:
-/// on the range's edge the two are one line, not two of different widths. BoardUI's grid rings only the active cell;
-/// the frame round the range is the spreadsheet convention, in its colour.
+/// The selection's frame: the ring (border-button-active) on the active cell, the one picked or, in
+/// a range, the one the press began on, while the range is dragged out and after (as 飞书's: the hand
+/// sees where it took hold); the rest of a range is shown by its fill. BoardUI's grid rings only the
+/// active cell too.
 fn cursor_ring(v: &TableView, cols: &Cols) -> Option<AnyElement> {
     let s = v.sel?;
-    let (r0, r1, c0, c1) = v.sel_rect(cols)?;
+    let row = |pos: usize| v.row_of.get(pos).copied().filter(|r| *r != usize::MAX);
+    let (ar, ac) = (row(*v.order.get(&s.anchor.0)?)?, cols.index(s.anchor.1)?);
+    let scrolled = ac >= cols.frozen;
+    let left = cols.x[ac] - if scrolled { v.scroll.x } else { 0. };
+    // a scrolled column passes under the frozen ones, a row under the header: the ring is cut there too
+    let (cx0, cy0) = (if scrolled { cols.frozen_w - 2. } else { 0. }, header_h() - 2.);
+    let (w, y0) = (RING_W, header_h() + v.tops[ar] - v.scroll.y);
+    let frame = div().absolute().left(px(left - w - cx0)).top(px(y0 - w - cy0)).w(px(cols.w[ac] + 2. * w - 1.)).h(px(v.row_h_at(ar) + 2. * w - 1.))
+        .border(px(w)).border_color(ring());
+    Some(div().absolute().left(px(cx0)).top(px(cy0)).right_0().bottom_0().overflow_hidden().child(frame).into_any_element())
+}
+
+/// The selection's box in the grid's frame (left, top, width, height), as `sel_rect`'s rows and
+/// columns span it: None while its corner rows are folded away.
+fn rect_box(v: &TableView, cols: &Cols, (r0, r1, c0, c1): (usize, usize, usize, usize)) -> Option<(f32, f32, f32, f32)> {
     let row = |pos: usize| v.row_of.get(pos).copied().filter(|r| *r != usize::MAX);
     let (top, bottom) = (row(r0)?, row(r1)?);
-    let scrolled = |ci: usize| ci >= cols.frozen;
-    let left = |ci: usize| cols.x[ci] - if scrolled(ci) { v.scroll.x } else { 0. };
-    // a scrolled column passes under the frozen ones, a row under the header: the ring is cut there too
-    let (cx0, cy0) = (if scrolled(c0) { cols.frozen_w - 2. } else { 0. }, header_h() - 2.);
-    let ring_at = |x0: f32, x1: f32, y0: f32, y1: f32, w: f32| div().absolute().left(px(x0 - w - cx0)).top(px(y0 - w - cy0)).w(px(x1 - x0 + 2. * w - 1.)).h(px(y1 - y0 + 2. * w - 1.))
-        .border(px(w)).border_color(ring());
-    let y = |r: usize| header_h() + v.tops[r] - v.scroll.y;
-    // a range is shown by its fill alone; only a cell picked by itself is framed
-    if r0 != r1 || c0 != c1 || s.anchor != s.head { return None }
-    Some(div().absolute().left(px(cx0)).top(px(cy0)).right_0().bottom_0().overflow_hidden()
-        .child(ring_at(left(c0), left(c1) + cols.w[c1], y(top), y(bottom) + v.row_h_at(bottom), RING_W)).into_any_element())
+    let x = |c: usize| cols.x[c] - if c >= cols.frozen { v.scroll.x } else { 0. };
+    let (l, r) = (x(c0), x(c1) + cols.w[c1]);
+    let (t, b) = (header_h() + v.tops[top] - v.scroll.y, header_h() + v.tops[bottom] + v.row_h_at(bottom) - v.scroll.y);
+    Some((l, t, r - l, b - t))
+}
+
+/// 填充柄 (#599): a small square on the selection's bottom right corner (Excel's, 飞书's), the
+/// crosshair over it; dragged down or up, the rows it reaches carry on the selection (`fill_drop`).
+/// After a drop, its options button beside it: 复制单元格 or 填充序列.
+fn fill_handle(v: &TableView, cols: &Cols, fields: &[&Field], cx: &Context<TableView>) -> Option<AnyElement> {
+    if v.editing.is_some() || !v.rows_sel.is_empty() || !v.col_sel.is_empty() { return None }
+    if v.drag.as_ref().is_some_and(|d| !matches!(d, Drag::Fill { .. })) { return None }
+    let rect = v.sel_rect(cols)?;
+    // nothing in it a fill could write (formulas, 自动编号 …)
+    if !(rect.2..=rect.3).any(|c| fields.get(c).is_some_and(|f| f.ty.copies())) { return None }
+    let (l, t, w, h) = rect_box(v, cols, rect)?;
+    let (x, y) = (l + w - 1., t + h - 1.);
+    let past = |c: usize| c >= cols.frozen && x < cols.frozen_w;
+    if past(rect.3) || y < header_h() { return None }
+    let size = 8.;
+    let knob = div().id("tb-fill").absolute().left(px(x - size / 2.)).top(px(y - size / 2.)).size(px(size)).rounded(px(1.))
+        .bg(ring()).border_1().border_color(Theme::bg_body()).cursor(CursorStyle::Crosshair)
+        .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
+            cx.stop_propagation();
+            window.prevent_default();
+            v.filled = None;
+            v.drag = Some(Drag::Fill { rect, to: rect.1 });
+            cx.notify();
+        }));
+    let st = v.state.read(cx);
+    let shown = v.filled.as_ref().filter(|f| Some(f.sel) == v.sel && f.rev == st.doc.rev && v.drag.is_none());
+    let opts = shown.map(|_| {
+        use crate::ui::TipExt;
+        div().id("tb-fill-opts").absolute().left(px(x + 6.)).top(px(y + 4.)).size(px(22.)).rounded(px(crate::design::geo().tool_r)).flex().items_center().justify_center()
+            .bg(Theme::bg_body()).shadow(crate::design::shadow::popover()).cursor_control().hover(|s| s.bg(Theme::fill_hover()))
+            .child(icon("copy", 13., Theme::icon())).tip(&crate::settings::label("填充选项"), None)
+            .child(v.anchor("tb-fill-opts"))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|v, _, _, cx| v.hang_popup("tb-fill-opts", crate::design::Align::Start, |v, pos| v.open_popup(pos, Popup::Fill, cx))))
+    });
+    Some(div().absolute().inset_0().child(knob).children(opts).into_any_element())
+}
+
+/// While the corner is dragged: a dashed frame round the selection and the rows it would fill.
+fn fill_frame(v: &TableView, cols: &Cols) -> Option<AnyElement> {
+    let Some(Drag::Fill { rect: (r0, r1, c0, c1), to }) = v.drag else { return None };
+    if to >= r0 && to <= r1 { return None }
+    let (l, t, w, h) = rect_box(v, cols, (r0.min(to), r1.max(to), c0, c1))?;
+    let frame = div().absolute().left(px(l - 1.)).top(px(t - 1.)).w(px(w + 1.)).h(px(h + 1.)).border(px(RING_W)).border_dashed().border_color(ring());
+    // cut under the header, as the ring is
+    Some(div().absolute().left_0().top(px(header_h() - 2.)).right_0().bottom_0().overflow_hidden().child(frame.top(px(t - 1. - header_h() + 2.))).into_any_element())
+}
+
+/// The corner let go over row place `to`: the rows past the selection (shown ones only, nearest
+/// first) carry on its columns, as a series where they have one (`Doc::fill_series`); the selection
+/// grows over them, and the options button offers the other way.
+fn fill_drop(v: &mut TableView, rect: (usize, usize, usize, usize), to: usize, cx: &mut Context<TableView>) {
+    let (r0, r1, c0, c1) = rect;
+    if to >= r0 && to <= r1 { return }
+    let up = to < r0;
+    let (src, dst, fields) = {
+        let st = v.state.read(cx);
+        let (Some(t), Some(view)) = (st.doc.base.table(v.table), st.doc.base.table(v.table).and_then(|t| t.view(v.view))) else { return };
+        let cols = v.cols(t, view);
+        let shown = |p: &usize| v.row_of.get(*p).is_some_and(|r| *r != usize::MAX);
+        let rid = |p: usize| t.records[v.result.records[p]].id;
+        let src: Vec<RecId> = (r0..=r1).filter(shown).map(rid).collect();
+        let dst: Vec<RecId> = if up { (to..r0).rev().filter(shown).map(rid).collect() } else { (r1 + 1..=to).filter(shown).map(rid).collect() };
+        (src, dst, cols.ids[c0..=c1].to_vec())
+    };
+    if src.is_empty() || dst.is_empty() { return }
+    let tid = v.table;
+    let mode = fdl_core::table::fill::Fill::Series;
+    let did = v.edit(cx, |d| d.fill_series(tid, &src, &dst, &fields, up, mode));
+    filled(v, src, dst, fields, up, mode, did, cx);
+}
+
+/// The selection over a fill's rows and its own, and the fill kept for its options button.
+pub(crate) fn filled(v: &mut TableView, src: Vec<RecId>, dst: Vec<RecId>, fields: Vec<FieldId>, up: bool, mode: fdl_core::table::fill::Fill, did: bool, cx: &mut Context<TableView>) {
+    let (Some(first), Some(last)) = (fields.first().copied(), fields.last().copied()) else { return };
+    let (top, bottom) = if up { (*dst.last().unwrap_or(&src[0]), *src.last().unwrap_or(&src[0])) } else { (src[0], *dst.last().unwrap_or(&src[0])) };
+    let sel = Sel { anchor: (top, first), head: (bottom, last) };
+    v.sel = Some(sel);
+    let rev = v.state.read(cx).doc.rev;
+    v.filled = Some(Filled { src, dst, fields, up, mode, did, sel, rev });
+    cx.notify();
 }
 
 /// A text cell being edited, in place: the cell itself, its width the column's, grown down over the
@@ -989,12 +1109,13 @@ fn href(ty: FieldType, s: &str) -> String {
 }
 
 /// 适应内容: each row's height in `result`'s rows (a group's is left 0), as tall as its tallest text
-/// needs wrapped at its column's width: 20 a line and 10 above and below, at least one line's row,
+/// that wraps (自动换行 on) needs wrapped at its column's width: 20 a line and 10 above and below, at least one line's row,
 /// at most `FIT_LINES` lines. A cell's lines are kept by its text and width (`cache`), so only cells
 /// whose text or column changed are measured again.
 pub(crate) fn fit_heights(cache: &mut HashMap<CellId, (u64, u32, u8)>, base: &Base, t: &Table, view: &View, result: &query::ViewResult, cx: &App) -> Vec<f32> {
     use std::hash::{Hash, Hasher};
-    let fields: Vec<(&Field, f32)> = t.visible_fields(view).into_iter().filter(|f| f.ty.textual()).map(|f| (f, (t.width(view, f.id) - 2. * cell_pad_x()).max(8.))).collect();
+    // (a field whose 自动换行 is off keeps to one line: it grows no row)
+    let fields: Vec<(&Field, f32)> = t.visible_fields(view).into_iter().filter(|f| f.ty.textual() && !view.opts.nowrap.contains(&f.id)).map(|f| (f, (t.width(view, f.id) - 2. * cell_pad_x()).max(8.))).collect();
     let mut wrap = cx.text_system().line_wrapper(font(crate::theme::DOC_UI_FONT), px(text_sm()));
     let one = row_px(RowHeight::Fit);
     result.rows.iter().map(|r| {

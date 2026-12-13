@@ -6,19 +6,22 @@ use super::style::*;
 use super::*;
 use crate::ui::ui_text;
 
-/// One line of text that ends in an ellipsis, or (in a tall row) wraps.
-fn text_line(s: String, color: Hsla, wrap: bool) -> Div {
+/// One line of text that ends in an ellipsis (telling `cut` whether it cut it), or (in a tall row) wraps.
+fn text_line(s: String, color: Hsla, wrap: bool, cut: Option<Rc<std::cell::Cell<bool>>>) -> Div {
     if wrap { div().w_full().text_color(color).line_height(px(20.)).overflow_hidden().child(SharedString::from(s)) }
     // the in-place editor's line height (`TextField`: 20), so typing and the finished cell put the text at the same place
-    else { div().w_full().text_color(color).line_height(px(20.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(s)) }
+    else { div().w_full().text_color(color).line_height(px(20.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(s).strut().map(|t| match cut { Some(c) => t.cut(c), None => t })) }
 }
 
 /// A value as shown, without anything to click. `wrap`: there is room for more than one line.
-pub(crate) fn value_view(base: &Base, f: &Field, v: &Value, wrap: bool) -> AnyElement {
+pub(crate) fn value_view(base: &Base, f: &Field, v: &Value, wrap: bool) -> AnyElement { value_view_cut(base, f, v, wrap, None) }
+
+/// `value_view`, a one-line text telling `cut` whether its ellipsis cut it (`ui::tip_cut_text`).
+fn value_view_cut(base: &Base, f: &Field, v: &Value, wrap: bool, cut: Option<Rc<std::cell::Cell<bool>>>) -> AnyElement {
     let chips = || div().w_full().flex().items_center().gap(px(4.)).overflow_hidden().when(wrap, |d| d.flex_wrap().gap_y(px(4.)));
     match v {
         Value::Empty => div().into_any_element(),
-        Value::Error(e) => text_line(e.clone(), Theme::danger(), false).into_any_element(),
+        Value::Error(e) => text_line(e.clone(), Theme::danger(), false, cut).into_any_element(),
         Value::Bool(b) => div().w_full().flex().justify_center().child(checkbox(*b)).into_any_element(),
         Value::Select(ids) => chips().children(ids.iter().filter_map(|id| f.option(*id)).map(|o| if f.ty == FieldType::Person { person(&o.name, o.color).into_any_element() } else { tag(&o.name, o.color).into_any_element() })).into_any_element(),
         Value::Links(ids) => {
@@ -35,19 +38,20 @@ pub(crate) fn value_view(base: &Base, f: &Field, v: &Value, wrap: bool) -> AnyEl
         Value::Number(n) if f.ty == FieldType::Progress => div().w_full().flex().items_center().gap(px(8.))
             .child(div().flex_1().min_w(px(20.)).h(px(6.)).rounded(px(3.)).bg(crate::design::color::muted()).child(div().h_full().rounded(px(3.)).bg(Theme::primary()).w(relative(n.clamp(0., 1.) as f32))))
             .child(div().flex_none().text_color(Theme::text()).child(field::format_number(*n, f))).into_any_element(),
-        Value::Number(n) => div().w_full().flex().justify_end().text_color(Theme::text()).line_height(px(20.)).whitespace_nowrap().child(ui_text(field::format_number(*n, f))).into_any_element(),
-        Value::Text(s) if f.ty == FieldType::Url || f.ty == FieldType::Email => text_line(s.clone(), Theme::link(), false).into_any_element(),
-        Value::Text(s) => text_line(s.clone(), Theme::text(), wrap).into_any_element(),
-        Value::Date(_) | Value::List(_) => text_line(field::display_in(base, f, v), Theme::text(), wrap).into_any_element(),
+        Value::Number(n) => div().w_full().flex().justify_end().text_color(Theme::text()).line_height(px(20.)).whitespace_nowrap().child(ui_text(field::format_number(*n, f)).strut().end()).into_any_element(),
+        Value::Text(s) if f.ty == FieldType::Url || f.ty == FieldType::Email => text_line(s.clone(), Theme::link(), false, cut).into_any_element(),
+        Value::Text(s) => text_line(s.clone(), Theme::text(), wrap, cut).into_any_element(),
+        Value::Date(_) | Value::List(_) => text_line(field::display_in(base, f, v), Theme::text(), wrap, cut).into_any_element(),
     }
 }
 
 /// A grid cell's content: `value_view`, with the checkbox and the stars taking clicks.
-pub(crate) fn content(v: &TableView, base: &Base, _t: &Table, f: &Field, r: &Record, row_h: f32, cx: &Context<TableView>) -> AnyElement {
+/// `wrap`: text wraps (a tall row, 自动换行 on); else it keeps to a line, telling `cut` whether it was cut.
+pub(crate) fn content(v: &TableView, base: &Base, _t: &Table, f: &Field, r: &Record, wrap: bool, cut: Option<Rc<std::cell::Cell<bool>>>, cx: &Context<TableView>) -> AnyElement {
     let val = r.get(f.id);
     let cell: CellId = (r.id, f.id);
     match f.ty {
-        FieldType::Checkbox => div().w_full().flex().justify_center().child(div().id(("tb-chk", r.id as usize)).cursor_pointer().p(px(4.)).child(checkbox(matches!(val, Value::Bool(true))))
+        FieldType::Checkbox => div().w_full().flex().justify_center().child(div().id(("tb-chk", r.id as usize)).cursor_control().p(px(4.)).child(checkbox(matches!(val, Value::Bool(true))))
             .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
                 cx.stop_propagation();
                 v.commit_edit(true, window, cx);
@@ -58,7 +62,7 @@ pub(crate) fn content(v: &TableView, base: &Base, _t: &Table, f: &Field, r: &Rec
             let n = val.as_number().unwrap_or(0.);
             div().group("tb-stars").flex().items_center().gap(px(2.)).children((1..=f.stars()).map(|s| {
                 let on = (s as f64) <= n;
-                div().id(("tb-star", (r.id as usize) << 4 | s as usize)).cursor_pointer().when(!on, |d| d.invisible().group_hover("tb-row", |s| s.visible()))
+                div().id(("tb-star", (r.id as usize) << 4 | s as usize)).cursor_control().when(!on, |d| d.invisible().group_hover("tb-row", |s| s.visible()))
                     .child(icon("star", 15., if on { star() } else { crate::design::color::border() }))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
                         cx.stop_propagation();
@@ -71,6 +75,6 @@ pub(crate) fn content(v: &TableView, base: &Base, _t: &Table, f: &Field, r: &Rec
             })).into_any_element()
         }
         FieldType::Note => match val { Value::Text(href) => notes::cell_view(v, href), _ => div().into_any_element() },
-        _ => value_view(base, f, val, row_h > one_line_h()),
+        _ => value_view_cut(base, f, val, wrap, cut),
     }
 }

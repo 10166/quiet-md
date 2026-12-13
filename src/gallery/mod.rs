@@ -8,7 +8,9 @@
 //! which UI scripts use; scripts/components.sh builds and opens it) opens this window alone and
 //! never opens, reads or sets up a library.
 
+mod history;
 mod pages;
+mod sync;
 
 use crate::design::{Button, ButtonSize, Segment, Segmented, Toast, ToastTone, color, icon};
 use crate::input::{TextField, TextFieldEvent};
@@ -24,7 +26,7 @@ pub fn wanted() -> bool { std::env::args().any(|a| a == "--components") || std::
 /// The panel's launch: field keys, Chinese labels and the bundled theme (never the library's
 /// preferences), then its window.
 pub fn run() {
-    let app = gpui_platform::application().with_assets(crate::assets::Assets);
+    let app = crate::platform_application().with_assets(crate::assets::Assets);
     app.run(|cx: &mut App| {
         cx.set_cursor_hide_mode(CursorHideMode::Never);
         crate::input::bind_keys(cx);
@@ -45,7 +47,7 @@ fn open(cx: &mut App) {
         focus: !crate::devtools::scripted(),
         ..Default::default()
     };
-    let _ = cx.open_window(options, |window, cx| { crate::devtools::start(window, cx); cx.new(|cx| Gallery::new(window, cx)) });
+    let _ = cx.open_window(crate::devtools::parked(options, cx), |window, cx| { crate::devtools::start(window, cx); cx.new(|cx| Gallery::new(window, cx)) });
 }
 
 /// A piece of state: its name and, for pieces in rows, which one.
@@ -53,7 +55,7 @@ pub(crate) type K = (&'static str, usize);
 
 /// The pages: name, what is on it, how to draw it.
 type Page = fn(&mut Gallery, &mut Window, &mut Context<Gallery>) -> Div;
-const PAGES: [(&str, &str, Page); 14] = [
+const PAGES: [(&str, &str, Page); 16] = [
     ("按钮", "Button：六种变体、五种尺寸、图标按钮、工具按钮", pages::buttons),
     ("输入", "Field、Select、Textarea、Label", pages::fields),
     ("选择控件", "Checkbox、Radio、Switch、Segmented、Swatch、Slider", pages::toggles),
@@ -67,7 +69,9 @@ const PAGES: [(&str, &str, Page); 14] = [
     ("表格", "表头、行、勾选、选区、填色、分组、添加记录、统计", pages::grid),
     ("记录详情", "展开一条记录", pages::record),
     ("单元格编辑器", "日期、关联、编辑选项", pages::editors),
-    ("编辑器工具条", "Toggle、ButtonGroup、Toolbar；选中文字工具条、块手柄", pages::toolbars),
+    ("编辑器工具条", "Toggle、ButtonGroup、Toolbar；选中文字工具条、块手柄；Agent 面板的问 Codex", pages::toolbars),
+    ("同步", "云同步：设置 › 同步的各状态、文件夹行、侧栏标记、冲突提示条；Progress、Avatar、Spinner、StatusDot、Notice", sync::sync),
+    ("版本历史", "版本历史抽屉的行：云端版本、Agent 的一轮、文件夹的改动和文件；设置 › 同步的 Git 镜像", history::history),
 ];
 
 /// The text inputs the pages type into.
@@ -193,7 +197,7 @@ pub(crate) fn small_in(e: &Entity<TextField>, glyph: &str, window: &Window, cx: 
 pub(crate) fn drop<T: StatefulInteractiveElement + IntoElement + 'static>(g: &Gallery, k: K, trigger: T, menu: impl IntoElement, cx: &mut Context<Gallery>) -> Div {
     let open = g.open == Some(k);
     div().relative().child(trigger.on_click(tap(cx, move |g, _, _| g.open = if g.open == Some(k) { None } else { Some(k) })))
-        .when(open, |d| d.child(div().absolute().left_0().top_full().child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(div().pt(px(4.)).child(menu))).with_priority(2))))
+        .when(open, |d| d.child(div().absolute().left_0().top_full().child(deferred(anchored().snap_to_window_with_margin(crate::design::menu::margin()).child(div().pt(px(4.)).child(menu))).with_priority(2))))
 }
 
 /// Lays its child out and paints it in one look (`theme::with_dark`): components build themselves
@@ -219,6 +223,8 @@ impl Element for Scheme {
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::design::menu::set_viewport(window);
+        // the panel has the keys when nothing in it does (Tab starts from here, `focus::root`)
+        if window.focused(cx).is_none() { window.focus(&self.focus, cx); }
         // the inputs' colours follow the theme
         for e in self.inputs.all() { e.update(cx, |t, _| { t.color = color::foreground(); t.placeholder_color = color::placeholder(); }); }
         let dark = crate::theme::dark();
@@ -258,7 +264,7 @@ impl Render for Gallery {
                 .child(div().text_size(px(13.)).text_color(color::muted_foreground()).child(note)))
             .child(body));
         let toast = self.toast.as_ref().map(|(s, _)| div().absolute().bottom(px(24.)).left_0().right_0().flex().justify_center().child(Toast::new(ToastTone::Success, s.clone())));
-        div().track_focus(&self.focus).key_context("Gallery").relative().size_full().flex().flex_col().bg(color::background()).font_family(crate::theme::ui_family()).text_color(color::foreground())
+        crate::design::focus::root(div().track_focus(&self.focus).key_context("Gallery")).relative().size_full().flex().flex_col().bg(color::background()).font_family(crate::theme::ui_family()).text_color(color::foreground())
             .on_key_down(cx.listener(|g, e: &KeyDownEvent, _, cx| if e.keystroke.key == "escape" {
                 // the open menu or dialog (Esc on the toasts closes the front one there)
                 g.open = None; g.dialog = None; cx.notify();

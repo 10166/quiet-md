@@ -4,6 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || { echo 'Build on Linux x86_64.' >&2; exit 1; }
 cargo build --profile dist --locked
+# Google sign-in's desktop secret (signin.rs), when given (CI's secret for releases): make sure it is built in.
+if [ -n "${QUIET_GOOGLE_DESKTOP_SECRET:-}" ]; then
+  # Every 8-byte piece, not the whole string: x86_64 may build it from 8-byte immediates.
+  for b in quiet_md quiet; do s=$QUIET_GOOGLE_DESKTOP_SECRET; while [ -n "$s" ]; do grep -qaF -- "${s:0:8}" "${CARGO_TARGET_DIR:-target}/dist/$b" || { echo "$b was built without the Google sign-in secret" >&2; exit 1; }; s=${s:8}; done; done
+fi
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
 out="$PWD/dist/linux"
 mkdir -p "$out"
@@ -16,6 +21,14 @@ echo "c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d  $tool" |
 chmod +x "$tool"
 appdir="$stage/Quiet.AppDir"
 mkdir -p "$appdir/usr/share/doc/quiet-md"
+# The web build for Quiet in an agent's side panel, where `quiet mcp --app` looks (../share/quiet/web beside usr/bin/quiet):
+# QUIET_WEB_BUILD, else web/build.sh (wasm-bindgen-cli, wasm-opt, zsh); WEB_PANEL=0 leaves it out (fetched on first use).
+if [ "${WEB_PANEL:-1}" != 0 ]; then
+  web="${QUIET_WEB_BUILD:-$stage/web}"
+  [ -n "${QUIET_WEB_BUILD:-}" ] || zsh web/build.sh "$web" >/dev/null
+  mkdir -p "$appdir/usr/share/quiet" && cp -R "$web" "$appdir/usr/share/quiet/web"
+  rm -rf "$appdir/usr/share/quiet/web/libraries" "$appdir/usr/share/quiet/web/index.html"
+fi
 cp LICENSE THIRD_PARTY.md "$appdir/usr/share/doc/quiet-md/"
 mkdir -p "$appdir/usr/share/X11"
 cp -a /usr/share/X11/locale "$appdir/usr/share/X11/"
@@ -36,6 +49,7 @@ chmod +x "$OUTPUT"
 test -x "$stage/squashfs-root/AppRun"
 # The CLI inside, reached through a link named quiet and through --cli.
 test -x "$stage/squashfs-root/usr/bin/quiet"
+[ "${WEB_PANEL:-1}" = 0 ] || test -f "$stage/squashfs-root/usr/share/quiet/web/quiet_md_bg.wasm"
 ln -s "$OUTPUT" "$stage/quiet"
 QUIET_NO_TELEMETRY=1 "$stage/quiet" version | grep -q '^quiet '
 QUIET_NO_TELEMETRY=1 "$OUTPUT" --cli version | grep -q '^quiet '

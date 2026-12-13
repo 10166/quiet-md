@@ -104,7 +104,7 @@ pub fn metrics(size: f32, weight: FontWeight) -> (f32, f32, FontWeight, bool) {
 // ---- UI: hover popover, 按钮设置 panel, clicks
 
 use super::core::{EQUATION, Pos, Selection};
-use super::link::{is_link_input, normalize};
+use super::link::is_link_input;
 use super::overlays::{Probe, at};
 use super::view::{Editor, EditorEvent, Menu};
 use crate::model::{ButtonAction, InlineButton};
@@ -115,6 +115,7 @@ use crate::editor_ui::{TipExt, ToastKind};
 use crate::design::{Button, ButtonSize, Field, FieldSize, MenuItem, MenuLabel, Popover, menu as dmenu};
 use gpui::prelude::FluentBuilder;
 use std::{cell::Cell, rc::Rc, time::Duration};
+use crate::design::Pointer;
 
 /// The popover shows 200ms after the pointer reaches a button and hides
 /// 300ms after it leaves both.
@@ -257,7 +258,7 @@ impl Editor {
             ButtonAction::OpenLink => {
                 let src = b.src.trim();
                 if is_link_input(src) {
-                    if !crate::editor::link::open(cx, &normalize(src)) { self.toast_kind(ToastKind::Info, crate::editor::link::not_opened(), cx); }
+                    if !crate::editor::link::follow(cx, src) { self.toast_kind(ToastKind::Info, crate::editor::link::not_opened(), cx); }
                 } else {
                     self.toast_kind(ToastKind::Error, crate::settings::tr("请输入有效的链接", "Enter a valid link"), cx);
                 }
@@ -411,14 +412,14 @@ impl Editor {
         let text = self.btn.text.read(cx).text.clone();
         let link = self.btn.url.read(cx).text.trim().to_string();
         p.text_err = text_error(&text);
-        p.link_err = p.preview.action == ButtonAction::OpenLink && !is_link_input(&link);
+        p.link_err = p.preview.action == ButtonAction::OpenLink && !is_link_input(&link) && crate::external_link::link_input(&link).is_none();
         p.drop = false;
         if p.text_err.is_some() || p.link_err {
             return cx.notify();
         }
         let mut b = p.preview.clone();
         b.text = text;
-        b.src = if b.action == ButtonAction::OpenLink { normalize(&link) } else { String::new() };
+        b.src = if b.action == ButtonAction::OpenLink { crate::editor::link::stored(&link) } else { String::new() };
         let at_ = p.at;
         let changed = b != p.orig;
         self.close_button_panel(window, cx);
@@ -523,7 +524,7 @@ impl Editor {
                         .border_1()
                         .border_color(Theme::swatch_border())
                         .bg(pal.bg)
-                        .cursor_pointer()
+                        .cursor_control()
                         .when(on, |d| d.child(div().absolute().top(px(-3.)).left(px(-3.)).size(px(27.)).rounded(px(8.)).border_2().border_color(Theme::primary())))
                         .on_click(cx.listener(move |e, _, _, cx| {
                             if let Some(p) = &mut e.btn.panel {

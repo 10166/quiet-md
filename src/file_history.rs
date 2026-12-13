@@ -45,7 +45,7 @@ impl Workspace {
         changes.iter().map(|c| {
             let entry = self.entries.iter().find(|e| e.id == c.id).cloned();
             let make = |state: &FileState| {
-                let mut e = entry.clone().unwrap_or_else(|| Entry { id: c.id.clone(), meta: Default::default(), title: String::new(), icon: None, body: Default::default(), reminders: vec![], links: vec![], note: None, top: String::new() });
+                let mut e = entry.clone().unwrap_or_else(|| Entry { id: c.id.clone(), meta: Default::default(), title: String::new(), icon: None, body: Default::default(), props: None, reminders: vec![], links: vec![], note: None, top: String::new(), tags: vec![], aliases: vec![] });
                 e.title = state.title.clone(); e.meta.folder = state.folder.then(|| state.title.clone());
                 e.meta.parent = state.parent.clone(); e.meta.order = state.order; e.meta.top_order = state.top_order;
                 e
@@ -203,7 +203,7 @@ impl Workspace {
     /// in the sidebar or a folder's page. With the open document holding them it is that document's own, even
     /// with nothing left to undo there (as in Notion and 飞书: undo in a page never undoes the sidebar).
     pub(crate) fn capture_file_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let doc_keys = self.view == View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).holds_focus(window, cx));
+        let doc_keys = (self.view == View::Doc && self.editor.as_ref().is_some_and(|e| e.read(cx).holds_focus(window, cx))) || self.folder_table_focused(window, cx);
         if !files_take_undo(self.rename.is_some() || self.search_open || self.move_dlg.is_some(), doc_keys) { return; }
         cx.stop_propagation();
         self.file_history.requests.push_back(redo);
@@ -248,7 +248,7 @@ impl Workspace {
             }
         }
         self.file_history.busy = true;
-        let previous = self.entries.to_vec();
+        let previous = self.entries.shared();
         for (a, b) in &record.entries {
             let target = if redo { b } else { a };
             let id = a.as_ref().or(b.as_ref()).unwrap().id.clone();
@@ -298,7 +298,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let (result, lists) = task.await;
             let _ = this.update_in(cx, |w, window, cx| {
-                let mut entries = vec![];
+                let mut entries = Default::default();
                 for (key, n, writer, listed) in lists { entries = w.store.adopt_written(&key, n, writer, listed); }
                 w.tops_moved(cx);
                 if !record.across.is_empty() {

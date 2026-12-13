@@ -12,6 +12,7 @@ those). Placeholders in the .xml ones:
   {{reminder-day:YYYY-MM-DD}}       whole-day reminder, notified 09:00 that day
   {{countdown:YYYY-MM-DD HH:MM}}    countdown block to that moment (blue)
   {{button:Action|url|text|color}}  inline button (OpenLink / DuplicatePage)
+  {{literal:date}}                  the text {{date}}, as a template's placeholder is written
 A 数据表's 笔记 cell may hold {{doc:key}} too: it becomes the guide's path,
 relative to the table's folder, as a 笔记 cell holds it.
 Assets under guides/assets are copied to <out>/.assets/guides.
@@ -71,8 +72,13 @@ KEYS = {
 # by its file name: key -> title. Its source is copied as it is.
 NAMED = ({"md-example": "Markdown 示例", "board-trip": "规划一次旅行", "reading-list": "阅读清单", "guide-index": "指南目录"} if zh else
          {"md-example": "Markdown example", "board-trip": "Plan a trip", "reading-list": "Reading list", "guide-index": "Guide index"})
-ids = {k: str(uuid.uuid5(NS, k)) for k, _, _ in KEYS.values()}
-ids.update({k: str(uuid.uuid5(NS, k)) for k in FOLDERS})
+# Each language's ids its own: the two sets open side by side as two top-level folders, and no
+# two top-level folders hand out one id (top_folders.rs, settle_ids). The English keep the ids
+# they always had; libraries seeded with the Chinese ones before 2026-12-03 have the English
+# ids, and the app gives one of two such folders new ids when both are open.
+def guide_id(k): return str(uuid.uuid5(NS, f"zh/{k}" if zh else k))
+ids = {k: guide_id(k) for k, _, _ in KEYS.values()}
+ids.update({k: guide_id(k) for k in FOLDERS})
 files = [p for p in sorted((here / "src" / ("zh" if zh else "")).iterdir()) if p.is_file() and not p.name.startswith(".")]
 ext = {KEYS[p.stem][0]: p.suffix for p in files}
 srcs = {KEYS[p.stem][0]: p.read_bytes() if p.suffix == ".sqlite" else p.read_text() for p in files}
@@ -139,7 +145,9 @@ def fill(x):
     x = re.sub(r"\{\{reminder-day:([0-9-]+)\}\}", rem_day, x)
     x = re.sub(r"\{\{countdown:([0-9-]+ [0-9:]+)\}\}", countdown, x)
     x = re.sub(r"\{\{button:([^}]+)\}\}", button, x)
+    x = re.sub(r"\{\{literal:([^}]+)\}\}", lambda m: "\0" + m.group(1) + "\1", x)
     assert "{{" not in x, re.search(r"\{\{[^}]*\}\}", x).group(0)
+    x = x.replace("\0", "{{").replace("\1", "}}")
     # A cover is a file in the library (the app copies a gallery pick into
     # assets): bring the app's gallery image along.
     def cover(m):

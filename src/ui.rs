@@ -94,7 +94,7 @@ fn tip_bg() -> Hsla { crate::design::color::foreground() }
 
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if self.anchor.is_some() && TIP_PRESSED.get() == self.anchor { return div().into_any_element(); }
+        if self.label.is_empty() || self.anchor.is_some() && TIP_PRESSED.get() == self.anchor { return div().into_any_element(); }
         let lines: Vec<SharedString> = self.label.split('\n').map(|l| SharedString::from(l.to_string())).collect();
         let g = crate::design::geo();
         let bubble = div()
@@ -195,7 +195,7 @@ impl Render for Tooltip {
 
 /// Tooltip anchored on the element rather than the mouse.
 pub trait TipExt: Sized {
-    /// Window chrome: below, shortcut in full-width parens ("展开面板（⌘ + ]）").
+    /// Window chrome: below, shortcut in full-width parens ("展开面板（⌘ + ⌥ + B）").
     fn tip(self, text: &str, keys: Option<&str>) -> Self {
         let text = crate::settings::label(text);
         let label = match keys {
@@ -258,7 +258,7 @@ pub(crate) fn window_controls(window: &Window) -> Option<Div> {
     let ink = crate::design::color::foreground();
     // Windows must receive mouse-down to arm its native caption buttons.
     let button = |id: &'static str, area: WindowControlArea, label: &'static str| {
-        div().id(id).size(px(crate::app::HEADER_ACTIONS_H)).mx(px(7.)).rounded(px(8.)).flex_none().flex().items_center().justify_center().cursor_pointer()
+        div().id(id).size(px(crate::app::HEADER_ACTIONS_H)).mx(px(7.)).rounded(px(8.)).flex_none().flex().items_center().justify_center().cursor_default()
             .occlude()
             .when(cfg!(target_os = "linux"), |d| d.no_drag())
             .when(cfg!(target_os = "windows"), |d| d.window_control_area(area))
@@ -280,6 +280,50 @@ pub(crate) fn window_controls(window: &Window) -> Option<Div> {
             .child(icon("x", 18., ink))))
 }
 
+/// How far in from a window's edge a press resizes it, and how far along from its corner both ways.
+const RESIZE_EDGE: f32 = 6.;
+const RESIZE_CORNER: f32 = 14.;
+
+/// Linux: Quiet draws its own window frame (`WindowDecorations::Client`), so nothing round the window
+/// resized it (#704, GNOME on Wayland). Its edges do, unseen, over all the page has; not where the
+/// window is held by the screen's edge, nor maximized, nor framed by the system.
+pub(crate) fn resize_edges(window: &Window) -> Vec<Deferred> {
+    if !cfg!(target_os = "linux") || window.is_maximized() || window.is_fullscreen() || !window.is_resizable() { return vec![]; }
+    let Decorations::Client { tiling } = window.window_decorations() else { return vec![] };
+    resize_zones(window.viewport_size(), tiling).into_iter().enumerate().map(|(i, (edge, b))| {
+        let cursor = match edge {
+            ResizeEdge::Top | ResizeEdge::Bottom => CursorStyle::ResizeUpDown,
+            ResizeEdge::Left | ResizeEdge::Right => CursorStyle::ResizeLeftRight,
+            ResizeEdge::TopLeft | ResizeEdge::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+            ResizeEdge::TopRight | ResizeEdge::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+        };
+        deferred(div().id(("window-resize", i)).absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height).occlude().cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| { cx.stop_propagation(); window.start_window_resize(edge); })).with_priority(30)
+    }).collect()
+}
+
+/// The strips along a window's free edges, the corners' over the sides'.
+fn resize_zones(s: Size<Pixels>, held: Tiling) -> Vec<(ResizeEdge, Bounds<Pixels>)> {
+    let (e, c, w, h) = (px(RESIZE_EDGE), px(RESIZE_CORNER), s.width, s.height);
+    let at = |x, y, w, h| Bounds::new(point(x, y), size(w, h));
+    let (top, left, right, bottom) = (!held.top, !held.left, !held.right, !held.bottom);
+    let mut v = vec![];
+    if top { v.push((ResizeEdge::Top, at(px(0.), px(0.), w, e))); }
+    if bottom { v.push((ResizeEdge::Bottom, at(px(0.), h - e, w, e))); }
+    if left { v.push((ResizeEdge::Left, at(px(0.), px(0.), e, h))); }
+    if right { v.push((ResizeEdge::Right, at(w - e, px(0.), e, h))); }
+    // A corner is an L along both its sides: a square would take the presses of what is in the corner.
+    for (on, edge, right, bottom) in [(top && left, ResizeEdge::TopLeft, false, false), (top && right, ResizeEdge::TopRight, true, false),
+        (bottom && left, ResizeEdge::BottomLeft, false, true), (bottom && right, ResizeEdge::BottomRight, true, true)] {
+        if !on { continue }
+        let x = |len: Pixels| if right { w - len } else { px(0.) };
+        let y = |len: Pixels| if bottom { h - len } else { px(0.) };
+        v.push((edge, at(x(c), y(e), c, e)));
+        v.push((edge, at(x(e), y(c), e, c)));
+    }
+    v
+}
+
 /// "名称 (键 + 键)" plus an optional "Markdown: …" line.
 pub fn doc_tip(text: &str, keys: Option<&str>, md: Option<&str>) -> String {
     let text = crate::settings::text(text);
@@ -296,15 +340,45 @@ pub fn doc_tip(text: &str, keys: Option<&str>, md: Option<&str>) -> String {
 
 impl TipExt for Stateful<Div> {
     fn tip_label(self, label: String, side: TipSide) -> Self {
+        let label = SharedString::from(label);
+        tip_with(self, side, move |_| Some(label.clone()))
+    }
+}
+
+/// The whole of a text cut short with an ellipsis (a table cell's that doesn't wrap), below `el`
+/// while the pointer is on it: only when `cut` says it was cut (`UiText::cut`), broken into lines
+/// at most `CUT_TIP_W` wide, at most `CUT_TIP_LINES` of them.
+pub fn tip_cut_text(el: Stateful<Div>, text: SharedString, cut: impl Fn() -> bool + 'static) -> Stateful<Div> {
+    tip_with(el, TipSide::Below, move |window| {
+        if !cut() { return None; }
+        let mut wrap = window.text_system().line_wrapper(font(theme::ui_family()), px(crate::design::geo().text_xs));
+        let mut lines = vec![];
+        for para in text.split('\n') {
+            let mut at = 0;
+            for b in wrap.wrap_line(&[LineFragment::text(para)], px(CUT_TIP_W), IndentAdjustment::NoIndent) {
+                lines.push(para[at..b.ix].trim_end().to_string());
+                at = b.ix;
+            }
+            lines.push(para[at..].to_string());
+        }
+        if lines.len() > CUT_TIP_LINES { lines.truncate(CUT_TIP_LINES); lines.last_mut().unwrap().push('…'); }
+        Some(lines.join("\n").into())
+    })
+}
+const CUT_TIP_W: f32 = 320.;
+const CUT_TIP_LINES: usize = 12;
+
+/// A tooltip anchored on `el`, with the label `label` gives when it is about to show (none: no tooltip).
+fn tip_with(el: Stateful<Div>, side: TipSide, label: impl Fn(&mut Window) -> Option<SharedString> + 'static) -> Stateful<Div> {
+    {
         let bounds = Rc::new(std::cell::Cell::new(None::<Bounds<Pixels>>));
         let record = bounds.clone();
-        let label = SharedString::from(label);
         // Radix closes a trigger's tooltip on pointerdown and keeps it closed until the pointer
         // leaves, so a menu opened by the press isn't covered by it. GPUI only drops it on the
         // press and shows it again on the next move: `TIP_PRESSED` holds it back until the pointer
         // is out. The element is rebuilt every frame, so the press is kept by the trigger's bounds.
         let press = bounds.clone();
-        self.child(canvas(move |b, window, _| {
+        el.child(canvas(move |b, window, _| {
             record.set(Some(b));
             if TIP_PRESSED.get() == Some(b) && !b.contains(&window.mouse_position()) { TIP_PRESSED.set(None); }
         }, |_, _, _, _| {}).absolute().inset_0())
@@ -312,7 +386,9 @@ impl TipExt for Stateful<Div> {
             // shadcn's TooltipProvider: `delayDuration = 0`
             .tooltip_show_delay(std::time::Duration::ZERO).tooltip(move |window, cx| {
             let origin = window.mouse_position() + point(px(1.), px(1.));
-            let (label, anchor) = (label.clone(), bounds.get());
+            let anchor = bounds.get();
+            // nothing to say: an empty bubble-less view
+            let label = label(window).unwrap_or_default();
             cx.new(|_| Tooltip { label, anchor, origin, side }).into()
         })
     }
@@ -332,18 +408,6 @@ pub fn format_time(secs: u64) -> String {
         crate::localized_format!("{mo}月{d}日", "{mo:02}-{d:02}")
     } else {
         crate::localized_format!("{y}年{mo}月{d}日", "{y}-{mo:02}-{d:02}")
-    }
-}
-
-/// Header status time ("刚刚", "5 分钟前", then like `format_time`).
-pub fn format_ago(secs: u64) -> String {
-    let ago = crate::time::now().saturating_sub(secs);
-    if ago < 60 {
-        crate::settings::text("刚刚").into()
-    } else if ago < 3600 {
-        crate::localized_format!("{} 分钟前", "{} min ago", ago / 60)
-    } else {
-        format_time(secs)
     }
 }
 
@@ -420,12 +484,15 @@ pub fn cjk_punct_font() -> Option<&'static str> { crate::fonts::cjk_punct_instal
 /// caches its first, unconstrained measurement when nowrap).
 pub struct UiText {
     text: SharedString,
-    hit: Option<(std::ops::Range<usize>, Hsla)>,
+    hit: Option<(Vec<std::ops::Range<usize>>, Hsla)>,
     optical: bool,
+    strut: bool,
+    end: bool,
+    cut: Option<Rc<std::cell::Cell<bool>>>,
 }
 
 pub fn ui_text(text: impl Into<SharedString>) -> UiText {
-    UiText { text: text.into(), hit: None, optical: false }
+    UiText { text: text.into(), hit: None, optical: false, strut: false, end: false, cut: None }
 }
 
 pub struct UiTextLayout {
@@ -434,6 +501,7 @@ pub struct UiTextLayout {
     line_height: Pixels,
     ellipsis: Option<SharedString>,
     full: Rc<RefCell<Option<ShapedLine>>>,
+    font: Font,
 }
 
 impl UiText {
@@ -443,14 +511,29 @@ impl UiText {
     /// traffic lights). Lifted so the middle of the capitals sits on the line's middle.
     pub fn optical(mut self) -> Self { self.optical = true; self }
 
-    pub fn hit(mut self, range: Option<std::ops::Range<usize>>, color: Hsla) -> Self {
-        self.hit = range.map(|r| (r, color));
+    /// Laid against the box's right edge: the box is the text's width rounded up to a whole point,
+    /// so text set at its left stops up to a point short of a right-aligned box's edge, where a
+    /// right-aligned `TextField` (the editor of a number cell) puts it; opened, the number slid right.
+    pub fn end(mut self) -> Self { self.end = true; self }
+
+    /// Tells `cut` on each paint whether the ellipsis cut the text short (`tip_cut_text`).
+    pub fn cut(mut self, cut: Rc<std::cell::Cell<bool>>) -> Self { self.cut = Some(cut); self }
+
+    /// The baseline where the text's own font puts it, as a CSS strut does under a fixed line height
+    /// and as `TextField` (the editor's text) does: GPUI takes the tallest run's ascent, so a line with
+    /// a full-width bracket or comma (`CJK_PUNCT_FONT`) or a fallback face sat half a point off the
+    /// same text being edited.
+    pub fn strut(mut self) -> Self { self.strut = true; self }
+
+    /// `ranges` in `color` (搜索's hits; each term's, #467).
+    pub fn hits(mut self, ranges: Vec<std::ops::Range<usize>>, color: Hsla) -> Self {
+        self.hit = (!ranges.is_empty()).then_some((ranges, color));
         self
     }
 
     fn runs(&self, style: &TextStyle) -> Vec<TextRun> {
         match &self.hit {
-            Some((r, c)) => ui_runs(&self.text, style, std::slice::from_ref(r), *c),
+            Some((r, c)) => ui_runs(&self.text, style, r, *c),
             None => ui_runs(&self.text, style, &[], style.color),
         }
     }
@@ -519,16 +602,30 @@ fn truncated(line: &ShapedLine, runs: &[TextRun], suffix: &str, font_size: Pixel
 
 thread_local! {
     /// `cap_height`'s answers, by font and size (measured once, then read every frame).
-    static CAPS: RefCell<std::collections::HashMap<(FontId, u32), Pixels>> = RefCell::new(std::collections::HashMap::new());
+    static CAPS: RefCell<std::collections::HashMap<(FontId, u32), Option<Pixels>>> = RefCell::new(std::collections::HashMap::new());
 }
 
-/// The capitals' height from an "H" (the font's own cap height where it has none).
-fn cap_height(ts: &WindowTextSystem, id: FontId, size: Pixels) -> Pixels {
+/// The capitals' height from the outline of an "H", else the font's own cap height; None when
+/// neither is a height inside the font's ascent. CoreText and DirectWrite measure the outline;
+/// cosmic-text (Linux, the website) answers with the glyph's advance box, as wide as its advance
+/// (an outline is narrower: an H has side bearings) and as tall as its vertical advance, ascent +
+/// descent in a font without vertical metrics: taken as the cap height it pushed `optical` text
+/// down by the descent, 3 pt below the icons on its line.
+fn cap_height(ts: &WindowTextSystem, id: FontId, size: Pixels) -> Option<Pixels> {
     let key = (id, f32::from(size).to_bits());
     if let Some(c) = CAPS.with(|m| m.borrow().get(&key).copied()) { return c }
-    let c = ts.typographic_bounds(id, size, 'H').map(|b| b.size.height.abs()).unwrap_or_else(|_| ts.cap_height(id, size));
+    let advance = ts.advance(id, size, 'H').map(|a| a.width).unwrap_or_default();
+    let h = ts.typographic_bounds(id, size, 'H').ok().map(|b| b.size.map(|v| v.abs()));
+    let c = pick_cap(h, advance, ts.cap_height(id, size), ts.ascent(id, size));
     CAPS.with(|m| m.borrow_mut().insert(key, c));
     c
+}
+
+/// `cap_height`'s choice: the "H"'s box `h` when it is narrower than the H's `advance` (an outline),
+/// else the font's own cap height `font_cap`; either only inside the `ascent`.
+fn pick_cap(h: Option<Size<Pixels>>, advance: Pixels, font_cap: Pixels, ascent: Pixels) -> Option<Pixels> {
+    let fits = |c: &Pixels| *c > px(0.) && *c < ascent;
+    h.filter(|b| b.width < advance - px(0.01)).map(|b| b.height).filter(fits).or_else(|| Some(font_cap).filter(fits))
 }
 
 impl Element for UiText {
@@ -572,7 +669,7 @@ impl Element for UiText {
             }
             size(w, line_height)
         });
-        (id, UiTextLayout { runs, font_size, line_height, ellipsis, full })
+        (id, UiTextLayout { runs, font_size, line_height, ellipsis, full, font: style.font() })
     }
 
     fn prepaint(
@@ -585,8 +682,10 @@ impl Element for UiText {
         _: &mut App,
     ) -> Option<ShapedLine> {
         let full = layout.full.borrow().clone()?;
+        let cut = layout.ellipsis.is_some() && full.width > bounds.size.width + px(0.5);
+        if let Some(c) = &self.cut { c.set(cut); }
         match &layout.ellipsis {
-            Some(suffix) if full.width > bounds.size.width + px(0.5) => {
+            Some(suffix) if cut => {
                 Some(truncated(&full, &layout.runs, suffix, layout.font_size, bounds.size.width, window))
             }
             _ => Some(full),
@@ -610,11 +709,20 @@ impl Element for UiText {
                 // the capitals' height from an "H": PingFang's own cap height (0.86 em) is its ideographs',
                 // and taken at its word it pushed Latin text a point down instead of centring it
                 let id = ts.resolve_font(&run.font);
-                let cap = cap_height(&ts, id, layout.font_size);
                 // the capitals' middle sits (ascent - descent - cap) / 2 below the box's; to whole device pixels
-                let sf = window.scale_factor();
-                origin.y -= px((f32::from(line.ascent - line.descent - cap) / 2. * sf).round() / sf);
+                if let Some(cap) = cap_height(&ts, id, layout.font_size) {
+                    let sf = window.scale_factor();
+                    origin.y -= px((f32::from(line.ascent - line.descent - cap) / 2. * sf).round() / sf);
+                }
             }
+            if self.strut {
+                let ts = window.text_system().clone();
+                let id = ts.resolve_font(&layout.font);
+                let (a, d) = (ts.ascent(id, layout.font_size), px(f32::from(ts.descent(id, layout.font_size)).abs()));
+                // GPUI's baseline is (lh - ascent - descent) / 2 + ascent of the line's; moved to the font's
+                origin.y += ((a - d) - (line.ascent - line.descent)) / 2.;
+            }
+            if self.end { origin.x += (bounds.size.width - line.width).max(px(0.)); }
             let _ = line.paint(origin, layout.line_height, TextAlign::Left, None, window, cx);
         }
     }
@@ -728,36 +836,12 @@ pub fn squircle_outline(radius: f32, width: f32, color: Hsla) -> impl IntoElemen
     }).absolute().inset_0()
 }
 
-/// A capsule filled to `fraction` from the left, its edge a moving wave (the
-/// update pill's download progress). Redraws every frame while shown.
-pub fn wave_fill(fraction: f32, color: Hsla) -> impl IntoElement {
-    static START: std::sync::OnceLock<web_time::Instant> = std::sync::OnceLock::new();
-    let t = START.get_or_init(web_time::Instant::now).elapsed().as_secs_f32();
-    canvas(|bounds, _, _| bounds, move |_, b, window, _| {
-        window.request_animation_frame();
-        let f = fraction.clamp(0., 1.);
-        if f <= 0. { return }
-        let (x, y) = (f32::from(b.left()), f32::from(b.top()));
-        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-        let r = h / 2.;
-        // The capsule's left and right walls at height v (0 = top).
-        let wall = |v: f32| (r * r - (v - r).powi(2)).max(0.).sqrt();
-        // A 2pt swell, one crest per pill height, drifting downwards; flat when full.
-        let amp = if f >= 1. { 0. } else { 2. };
-        let edge = |v: f32| (x + f * w + amp * (std::f32::consts::TAU * v / h - t * 5.).sin()).clamp(x + r - wall(v), x + w - r + wall(v));
-        const N: usize = 24;
-        let mut path = PathBuilder::fill();
-        path.move_to(point(px(edge(0.)), px(y)));
-        for i in 1..=N { let v = h * i as f32 / N as f32; path.line_to(point(px(edge(v)), px(y + v))); }
-        for i in (0..=N).rev() { let v = h * i as f32 / N as f32; path.line_to(point(px(x + r - wall(v)), px(y + v))); }
-        path.close();
-        if let Ok(path) = path.build() { window.paint_path(path, color); }
-    }).absolute().inset_0()
-}
-
 
 /// A path as people read it: the home folder as "~".
 pub(crate) fn tilde(p: &std::path::Path) -> String {
+    // never the app's own /data/user/0/… on Android, which nobody can open: where the Files app shows it
+    #[cfg(target_os = "android")]
+    if let Some(s) = crate::android::shown(p) { return s }
     match dirs::home_dir().and_then(|h| p.strip_prefix(&h).ok().map(|r| r.to_path_buf())) {
         Some(r) => format!("~/{}", r.display()),
         None => p.display().to_string(),
@@ -774,8 +858,64 @@ pub const CRUMB_SIZE: f32 = 14.;
 pub fn crumb_ink() -> Hsla { crate::design::color::muted_foreground() }
 pub fn crumb_page() -> Hsla { crate::design::color::foreground() }
 
-/// A page header's icon button (search, new, more): `Button::ghost`, header-tall.
+/// A page header's icon button (search, new, more): `Button::ghost`, header-tall and at least as
+/// wide; one with a label (评论's count) grows to fit it, as far from its edges as the glyph alone.
 pub fn header_icon(id: &'static str, name: &'static str) -> crate::design::Button {
-    crate::design::Button::ghost(id).icon(name).size(px(crate::app::HEADER_ACTIONS_H)).no_drag()
+    crate::design::Button::ghost(id).icon(name).h(px(crate::app::HEADER_ACTIONS_H)).min_w(px(crate::app::HEADER_ACTIONS_H)).no_drag()
+}
+/// `header_icon`'s side room around a label: the glyph's own inset in the square.
+pub fn header_label_px() -> Pixels { px((crate::app::HEADER_ACTIONS_H - 16.) / 2.) }
+
+/// 展开侧栏 in a page's header, with the sidebar hidden. Without traffic lights it takes the place
+/// of the sidebar's 收起侧栏 (`sidebar_header`) at its size, so the icon stays put as the sidebar opens
+/// and closes; by the traffic lights, the plain button.
+pub fn sidebar_opener(id: &'static str) -> crate::design::Button {
+    if theme::traffic_lights() { crate::design::Button::ghost(id).icon("sidebar").no_drag() } else { header_icon(id, "sidebar") }
 }
 
+#[cfg(test)]
+mod cap_tests {
+    use super::pick_cap;
+    use gpui::{px, size};
+
+    /// The three answers `typographic_bounds('H')` gives at 14 px (the breadcrumbs, 2026-12-04).
+    #[test]
+    fn the_cap_height_comes_from_an_outline_only() {
+        // CoreText (SF): the outline, side bearings and all
+        assert_eq!(pick_cap(Some(size(px(7.875), px(9.864))), px(10.4), px(9.864), px(13.535)), Some(px(9.864)));
+        // DirectWrite (Microsoft YaHei UI): the outline
+        assert_eq!(pick_cap(Some(size(px(8.094), px(10.589))), px(10.8), px(10.6), px(14.219)), Some(px(10.589)));
+        // cosmic-text (Arial): the advance box, ascent + descent tall; the font's cap height instead
+        assert_eq!(pick_cap(Some(size(px(10.11), px(15.64))), px(10.11), px(10.03), px(12.67)), Some(px(10.03)));
+        // ... and a font without one (DejaVu Sans: 0): no lift, the font's box centred as it is
+        assert_eq!(pick_cap(Some(size(px(10.53), px(16.30))), px(10.53), px(0.), px(13.0)), None);
+        assert_eq!(pick_cap(None, px(10.), px(10.03), px(12.67)), Some(px(10.03)));
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::resize_zones;
+    use gpui::{ResizeEdge::{self, *}, Tiling, point, px, size};
+
+    /// The zone a press at `p` lands in: the last drawn there.
+    fn edge_at(p: (f32, f32), held: Tiling) -> Option<ResizeEdge> {
+        resize_zones(size(px(1000.), px(700.)), held).into_iter().rev().find(|z| z.1.contains(&point(px(p.0), px(p.1)))).map(|z| z.0)
+    }
+
+    #[test]
+    fn a_windows_edges_resize_it() {
+        let free = Tiling::default();
+        for (p, e) in [((500., 2.), Top), ((500., 697.), Bottom), ((2., 300.), Left), ((997., 300.), Right),
+            ((1., 1.), TopLeft), ((12., 3.), TopLeft), ((3., 12.), TopLeft), ((998., 1.), TopRight), ((1., 698.), BottomLeft), ((998., 690.), BottomRight)] {
+            assert_eq!(edge_at(p, free), Some(e), "{p:?}");
+        }
+        // the page, and what is in its corners, keeps its presses
+        for p in [(500., 350.), (7., 300.), (500., 7.), (10., 10.), (988., 10.)] { assert_eq!(edge_at(p, free), None, "{p:?}"); }
+        // snapped to the screen's left half: only its right edge is free
+        let half = Tiling { top: true, left: true, bottom: true, right: false };
+        assert_eq!(edge_at((998., 1.), half), Some(Right));
+        for p in [(1., 1.), (500., 2.), (2., 300.), (500., 697.)] { assert_eq!(edge_at(p, half), None, "{p:?}"); }
+        assert!(resize_zones(size(px(1000.), px(700.)), Tiling::tiled()).is_empty());
+    }
+}

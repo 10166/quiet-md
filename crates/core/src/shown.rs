@@ -11,17 +11,37 @@ use crate::store::DocKind;
 use std::path::Path;
 
 /// The files a folder lists, by extension in any case: their kind, and whether Markdown.
-pub const LIBRARY_FILES: [(&str, DocKind, bool); 6] = [
+pub const LIBRARY_FILES: [(&str, DocKind, bool); 10] = [
     ("xml", DocKind::Doc, false),
     ("md", DocKind::Doc, true), ("markdown", DocKind::Doc, true), ("mdown", DocKind::Doc, true),
+    // MDX (Mintlify, Docusaurus, Nextra docs): Markdown whose JSX and `import` lines are kept as they are.
+    ("mdx", DocKind::Doc, true),
+    // An HTML page, read and never written (`html_page`, #438).
+    ("html", DocKind::Doc, false), ("htm", DocKind::Doc, false),
+    // An Obsidian Base: a folder's pages as a table, its views read and never written (`table::obsidian_base`, #498).
+    ("base", DocKind::Doc, false),
     ("excalidraw", DocKind::Board, false),
     ("sqlite", DocKind::Table, false),
 ];
 
 /// Attachments a document shows in place: pictures, and a PDF's first page in 预览视图
-/// (src/editor/image.rs, src/editor/file.rs). A folder does not list them; they are
-/// here so that the day it does, there is still one list.
+/// (src/editor/image.rs, src/editor/file.rs). A folder does not list them, but sync takes
+/// them wherever they are (`is_attachment`), so there is one list for both.
 pub const ATTACHMENTS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "pdf"];
+
+/// An attachment by its file name (`ATTACHMENTS`, in any case): synced wherever it is in a
+/// folder, as documents are (`remote::engine::synced`), so a page's pictures show on every device.
+pub fn is_attachment(name: &str) -> bool {
+    name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).is_some_and(|(_, ext)| ATTACHMENTS.iter().any(|p| p.eq_ignore_ascii_case(ext)))
+}
+
+/// Pictures: a folder holding some shows as a folder (`layout::scan`), opened as a 瀑布流.
+pub const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
+
+/// A picture by its file name (`PICTURES`, in any case; a name that is only an extension is not one).
+pub fn is_picture(name: &str) -> bool {
+    name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).is_some_and(|(_, ext)| PICTURES.iter().any(|p| p.eq_ignore_ascii_case(ext)))
+}
 
 /// A file's kind and whether it is Markdown, by its name (`DocKind::of_name`).
 pub fn kind_of_name(name: &str) -> Option<(DocKind, bool)> {
@@ -67,10 +87,15 @@ const BESIDE: &[(&str, &[&str])] = &[
     ("coverage", &["package.json", "pyproject.toml", "setup.py", "Cargo.toml", "go.mod"]),
 ];
 
+/// Whether folder `name` is left alone wherever it is, whatever is beside it (`SKIP`,
+/// `cmake-build-*`, `*.egg-info`): what sync goes by, which sees paths and not what is
+/// beside them, so that every device agrees on the same files.
+pub fn skips_name(name: &str) -> bool { SKIP.contains(&name) || name.starts_with("cmake-build-") || name.ends_with(".egg-info") }
+
 /// Whether a scan leaves folder `name` alone: `beside` are the names next to it,
 /// `parent` the name of the folder it is in.
 pub fn skips_dir(name: &str, parent: &str, beside: &[String]) -> bool {
-    SKIP.contains(&name) || name.starts_with("cmake-build-") || name.ends_with(".egg-info")
+    skips_name(name)
         || (name == "Caches" && parent == "Library")
         || BESIDE.iter().any(|(n, marks)| *n == name && beside.iter().any(|b| marks.iter().any(|m| match m.strip_prefix('*') { Some(ext) => b.ends_with(ext) && b.len() > ext.len(), None => b == m })))
 }
@@ -173,6 +198,7 @@ fn glob(p: &[char], s: &[char]) -> bool {
 /// it would download it).
 pub fn ours(path: &Path, kind: DocKind, markdown: bool) -> bool {
     if markdown || kind == DocKind::Board || crate::vfs::is_dataless(path) { return true }
+    if kind == DocKind::Doc && path.file_name().is_some_and(|n| crate::store::read_only_name(&n.to_string_lossy())) { return true }
     match kind {
         DocKind::Doc => {
             use std::io::Read;
@@ -182,7 +208,6 @@ pub fn ours(path: &Path, kind: DocKind, markdown: bool) -> bool {
             while n < head.len() { match f.read(&mut head[n..]) { Ok(0) | Err(_) => break, Ok(k) => n += k } }
             docxml_head(&head[..n])
         }
-        #[cfg(not(target_family = "wasm"))]
         DocKind::Table => crate::table::sqlite::is_table_file(path),
         _ => true,
     }
@@ -214,36 +239,29 @@ pub fn docxml_head(head: &[u8]) -> bool {
 pub enum Survey {
     /// Nothing to ask.
     Plain,
-    /// A code project: a project file or `.git` at its top or in a folder right inside.
-    Project,
-    /// More than `SURVEY_LIMIT` files and folders.
+    /// More than `SURVEY_LIMIT` files and folders, not counting what a scan leaves alone.
     Big,
 }
 
 /// How many files and folders `survey` counts before calling a folder big.
 pub const SURVEY_LIMIT: usize = 20_000;
 
-/// What tells a code project, at its top.
-const PROJECT_FILES: &[&str] = &[".git", "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "setup.py", "pom.xml", "build.gradle", "build.gradle.kts", "CMakeLists.txt",
-    "Package.swift", "Gemfile", "composer.json", "pubspec.yaml", "*.xcodeproj", "*.sln", "node_modules"];
-
-/// Looks at `dir` before it is added: a project file at its top or one level down,
-/// else every file and folder in it counted (all of them, nothing skipped) up to
-/// `SURVEY_LIMIT`. Off the main thread: a folder of projects takes a moment.
+/// Looks at `dir` before it is added: its files and folders counted up to `SURVEY_LIMIT`,
+/// leaving out what a scan never goes into (`.` folders, dependencies, build output:
+/// `skips_dir`), so a code project with notes in it is added like any folder, and only one
+/// with that many files of its own is asked about. Off the main thread.
 pub fn survey(dir: &Path) -> Survey {
-    let names = |d: &Path| -> Vec<(String, bool)> {
-        crate::vfs::read_dir(d).map(|rd| rd.flatten().filter_map(|e| Some((e.file_name().to_str()?.to_string(), e.file_type().ok()?.is_dir()))).collect()).unwrap_or_default()
-    };
-    let project = |list: &[(String, bool)]| list.iter().any(|(n, _)| PROJECT_FILES.iter().any(|m| match m.strip_prefix('*') { Some(ext) => n.ends_with(ext) && n.len() > ext.len(), None => n == m }));
-    let top = names(dir);
-    if project(&top) || top.iter().filter(|(n, d)| *d && !n.starts_with('.')).any(|(n, _)| project(&names(&dir.join(n)))) { return Survey::Project }
     let mut count = 0;
     let mut queue = std::collections::VecDeque::from([dir.to_path_buf()]);
     while let Some(d) = queue.pop_front() {
-        for (n, is_dir) in names(&d) {
+        let list: Vec<(String, bool)> = crate::vfs::read_dir(&d).map(|rd| rd.flatten().filter_map(|e| Some((e.file_name().to_str()?.to_string(), e.file_type().ok()?.is_dir()))).collect()).unwrap_or_default();
+        let beside: Vec<String> = list.iter().map(|(n, _)| n.clone()).collect();
+        let parent = d.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        for (n, is_dir) in &list {
+            if *is_dir && (n.starts_with('.') || skips_dir(n, parent, &beside)) { continue }
             count += 1;
             if count > SURVEY_LIMIT { return Survey::Big }
-            if is_dir { queue.push_back(d.join(n)); }
+            if *is_dir { queue.push_back(d.join(n)); }
         }
     }
     Survey::Plain
@@ -316,16 +334,19 @@ mod tests {
 
     #[test]
     fn a_folder_is_looked_at_before_it_is_added() {
-        let d = crate::vfs::temp_dir().join(format!("fdl-survey-{}", uuid::Uuid::new_v4()));
+        let d = crate::vfs::TestDir::new("fdl-survey");
         let w = |rel: &str| { let p = d.join(rel); crate::vfs::create_dir_all(p.parent().unwrap()).unwrap(); crate::vfs::write(p, "x").unwrap(); };
         w("notes/a.md");
         w("notes/b/c.md");
         assert_eq!(survey(&d.join("notes")), Survey::Plain);
+        // A code project is added like any folder; its dependencies and build output are not counted.
         w("repos/one/Cargo.toml");
-        assert_eq!(survey(&d.join("repos")), Survey::Project, "a folder of projects");
-        assert_eq!(survey(&d.join("repos/one")), Survey::Project);
+        w("repos/one/README.md");
+        w("app/.git/HEAD");
         w("app/App.xcodeproj/project.pbxproj");
-        assert_eq!(survey(&d.join("app")), Survey::Project);
+        for j in 0..SURVEY_LIMIT + 1 { w(&format!("repos/one/target/{}/{j}.o", j / 1000)); }
+        assert_eq!(survey(&d.join("repos")), Survey::Plain, "a folder of projects");
+        assert_eq!(survey(&d.join("app")), Survey::Plain);
         for i in 0..SURVEY_LIMIT / 1000 + 1 { for j in 0..1000 { w(&format!("big/{i}/{j}.txt")); } }
         assert_eq!(survey(&d.join("big")), Survey::Big);
         let _ = crate::vfs::remove_dir_all(&d);

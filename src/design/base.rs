@@ -37,7 +37,7 @@ pub(crate) use element;
 
 /// Glyphs the editor's icon set has and the shell's doesn't.
 const EDITOR_ICONS: &[&str] = &["calendar", "columns-2", "table", "layout-grid", "grip-vertical", "maximize", "undo", "redo", "download", "upload", "link", "paperclip",
-    "user", "trash-2", "list-tree", "history", "row-add", "column-add", "type", "image", "move", "wrap-text", "replace", "caret-down", "caret-up", "triangle-down",
+    "user", "trash-2", "list-tree", "history", "type", "image", "move", "wrap-text", "replace", "caret-down", "caret-up", "triangle-down",
     "triangle-right", "square-plus", "unlink", "todo", "circle-help", "view-card", "timer", "one-to-one", "swatch-none", "fit-page", "circle-check", "octagon-x"];
 
 /// An icon from either set: the editor's `editor-icons/` for the names above and any the shell's

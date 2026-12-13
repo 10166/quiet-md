@@ -84,6 +84,15 @@ pub(crate) struct ImeMirror {
 }
 
 impl ImeMirror {
+    /// Moves the (invisible) element over `caret`, in window coordinates: IMEs open their
+    /// candidate window beside the focused element's caret.
+    pub(crate) fn place(&self, caret: gpui::Bounds<gpui::Pixels>) {
+        let style = self.element.style();
+        style.set_property("left", &format!("{}px", f32::from(caret.origin.x))).ok();
+        style.set_property("top", &format!("{}px", f32::from(caret.origin.y))).ok();
+        style.set_property("height", &format!("{}px", f32::from(caret.size.height).max(1.))).ok();
+    }
+
     pub(crate) fn new(
         document: &web_sys::Document,
         body: &web_sys::HtmlElement,
@@ -104,6 +113,9 @@ impl ImeMirror {
         style.set_property("width", "1px").ok();
         style.set_property("height", "1px").ok();
         style.set_property("opacity", "0").ok();
+        // One unwrapped line with no frame, scrolled to its caret: the caret, which an
+        // IME's candidate window follows, stays where `place` put the element.
+        for (k, v) in [("white-space", "pre"), ("overflow", "hidden"), ("resize", "none"), ("border", "0"), ("padding", "0"), ("margin", "0"), ("pointer-events", "none")] { style.set_property(k, v).ok(); }
         // Android Chrome zooms the visual viewport onto a focused text input
         // whose font is smaller than 16px; with page zoom disabled the user
         // can never zoom back out, so keep the hidden IME input at 16px.

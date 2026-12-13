@@ -95,7 +95,12 @@ pub struct RenderSvgParams {
 pub struct SvgRenderer {
     asset_source: Arc<dyn AssetSource>,
     usvg_options: Arc<usvg::Options<'static>>,
+    /// quiet.md: the font database, once built (`add_fonts` adds to it).
+    fontdb: Arc<OnceLock<Mutex<FontDatabase>>>,
 }
+
+/// quiet.md: fonts `add_fonts` was given, for a database built after it.
+static ADDED_FONTS: std::sync::Mutex<Vec<Arc<dyn AsRef<[u8]> + Send + Sync>>> = std::sync::Mutex::new(Vec::new());
 
 /// A parsed SVG document that can be rasterized at any scale.
 ///
@@ -158,6 +163,9 @@ impl SvgRenderer {
                 let fontdb = enriched_fontdb.get_or_init(|| {
                     let mut db = (**SYSTEM_FONT_DB).clone();
                     load_bundled_fonts(&*asset_source, &mut db);
+                    for font in ADDED_FONTS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                        db.load_font_source(usvg::fontdb::Source::Binary(font.clone()));
+                    }
                     fix_generic_font_families(&mut db);
                     Mutex::new(FontDatabase {
                         database: Arc::new(db),
@@ -182,6 +190,7 @@ impl SvgRenderer {
                 Some(fontdb.lock().owned_face(db, id))
             }
         });
+        let fontdb = enriched_fontdb.clone();
         let default_fallback_selection = usvg::FontResolver::default_fallback_selector();
         let fallback_selection = Box::new(
             move |ch: char, fonts: &[usvg::fontdb::ID], db: &mut Arc<usvg::fontdb::Database>| {
@@ -194,7 +203,14 @@ impl SvgRenderer {
                         }
                     }
 
-                    default_fallback_selection(ch, fonts, db)
+                    // quiet.md: never macOS's LastResort, which has a box for every
+                    // code point. By face order it came before Apple Color Emoji for
+                    // pictographs such as 🖥, and once in the text's font list it
+                    // drew every later character (CJK included) as a box too. With
+                    // it skipped, a character no font has is one box from the base font.
+                    let mut skip = fonts.to_vec();
+                    skip.extend(db.faces().filter(|f| f.families.iter().any(|(n, _)| n == ".LastResort")).map(|f| f.id));
+                    default_fallback_selection(ch, &skip, db)
                 };
                 let Some(fontdb) = enriched_fontdb.get() else {
                     return select(fonts);
@@ -218,6 +234,22 @@ impl SvgRenderer {
         Self {
             asset_source,
             usvg_options: Arc::new(options),
+            fontdb,
+        }
+    }
+
+    /// quiet.md: fonts for SVG text beside the system's and the bundled ones, for every
+    /// renderer. A browser has no system fonts to load, so without the page's own fonts
+    /// SVG text (a Mermaid diagram's labels) was measured as nothing and not drawn.
+    pub fn add_fonts(&self, fonts: impl IntoIterator<Item = std::borrow::Cow<'static, [u8]>>) {
+        let fonts: Vec<Arc<dyn AsRef<[u8]> + Send + Sync>> = fonts.into_iter().map(|f| Arc::new(f) as Arc<dyn AsRef<[u8]> + Send + Sync>).collect();
+        ADDED_FONTS.lock().unwrap_or_else(|e| e.into_inner()).extend(fonts.iter().cloned());
+        if let Some(db) = self.fontdb.get() {
+            let mut db = db.lock();
+            let d = Arc::make_mut(&mut db.database);
+            for font in fonts { d.load_font_source(usvg::fontdb::Source::Binary(font)); }
+            fix_generic_font_families(d);
+            db.fallback_faces.clear();
         }
     }
 

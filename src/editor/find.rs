@@ -11,6 +11,7 @@ use crate::design::{Button, ButtonSize, ButtonVariant, Field, FieldSize, Popover
 use gpui::{prelude::FluentBuilder, *};
 use regex::Regex;
 use std::ops::Range;
+use crate::design::Pointer;
 
 pub struct Find {
     /// 替换 tab selected.
@@ -26,90 +27,33 @@ pub struct Find {
     pub current: Option<usize>,
 }
 
-/// Hits beyond this are not collected, so a one-letter pattern over a book stays responsive.
-pub const MAX_HITS: usize = 10_000;
-
-/// The query as a case-insensitive regular expression where `^` and `$`
-/// also match at line breaks; None for an empty query.
-pub fn compile(q: &str) -> Result<Option<Regex>, regex::Error> {
-    if q.is_empty() {
-        return Ok(None);
-    }
-    regex::RegexBuilder::new(q).case_insensitive(true).multi_line(true).size_limit(1 << 22).build().map(Some)
-}
-
-/// Non-empty, non-overlapping hits of `re` within one line's text that keep
-/// clear of inline objects, at most `limit`. Empty matches (`^`, `a*`) are skipped.
-pub fn find_re(text: &RichText, re: &Regex, limit: usize) -> Vec<Range<usize>> {
-    let raw: Vec<Range<usize>> = text.spans().filter(|(_, m)| m.inline.is_some()).map(|(r, _)| r).collect();
-    re.find_iter(&text.text)
-        .map(|m| m.range())
-        .filter(|r| !r.is_empty() && !raw.iter().any(|o| o.start < r.end && r.start < o.end))
-        .take(limit)
-        .collect()
-}
-
-/// The replacement for each hit in `hits` (sorted, as `find_re` gave them):
-/// `with` with `$1` / `${name}` filled from the hit's groups.
-pub fn expand_all(text: &str, re: &Regex, hits: &[Range<usize>], with: &str) -> Vec<String> {
-    let mut caps = re.captures_iter(text).peekable();
-    hits.iter()
-        .map(|r| {
-            while caps.peek().is_some_and(|c| c.get(0).is_some_and(|m| m.start() < r.start)) {
-                caps.next();
-            }
-            let mut out = String::new();
-            match caps.peek() {
-                Some(c) if c.get(0).map(|m| m.range()) == Some(r.clone()) => c.expand(with, &mut out),
-                _ => out.push_str(with),
-            }
-            out
-        })
-        .collect()
-}
-
-/// Replace `r` with plain `with` in the style of the replaced text's first run.
-pub fn replace_in(t: &mut RichText, r: Range<usize>, with: &str, plain: bool) {
-    let mut marks = t.slice(r.clone()).runs.first().map(|run| run.marks.clone()).unwrap_or_default();
-    marks.inline = None;
-    if plain {
-        marks = Marks::default();
-    }
-    let mut ins = RichText::default();
-    ins.push(with, marks);
-    t.replace(r, &ins);
-}
-
-/// Case-insensitive, non-overlapping hits of `q` in `text`, skipping inline objects.
-pub fn find_in(text: &RichText, q: &str) -> Vec<Range<usize>> {
-    let fold = |c: char| c.to_lowercase().next().unwrap_or(c);
-    let q: Vec<char> = q.chars().map(fold).collect();
-    if q.is_empty() {
-        return vec![];
-    }
-    let chars: Vec<(usize, char)> = text.text.char_indices().collect();
-    let raw: Vec<Range<usize>> = text.spans().filter(|(_, m)| m.inline.is_some()).map(|(r, _)| r).collect();
-    let mut out = vec![];
-    let mut i = 0;
-    while i + q.len() <= chars.len() {
-        if chars[i..i + q.len()].iter().zip(&q).all(|((_, c), k)| fold(*c) == *k) {
-            let start = chars[i].0;
-            let end = chars.get(i + q.len()).map_or(text.len(), |(o, _)| *o);
-            if !raw.iter().any(|r| r.start < end && start < r.end) {
-                out.push(start..end);
-                i += q.len();
-                continue;
-            }
-        }
-        i += 1;
-    }
-    out
-}
+/// The matching and replacing itself: `fdl_core::find`, which `quiet replace-text` uses too.
+pub use fdl_core::find::{MAX_HITS, compile, expand_all, find_in, find_re, replace_in};
 
 /// The first hit of `q` below the title, on a line the page shows: where a
 /// 搜索 result found in the body opens (#64).
 pub fn first_body_hit(core: &Core, q: &str) -> Option<(BlockId, Range<usize>)> {
     core.units().iter().filter(|u| u.text && u.id != TITLE).find_map(|u| Some((u.id, find_in(core.text_of(u.id)?, q).into_iter().next()?)))
+}
+
+/// A 搜索 hit further down a page (#467): the `nth` hit of `q` on the lines
+/// below the title reading `line` (a line of the page's text, whole); the
+/// first body hit when there is no such (the line is folded away, or holds
+/// an inline object the search text spells out).
+pub fn body_hit_on(core: &Core, q: &str, line: &str, nth: usize) -> Option<(BlockId, Range<usize>)> {
+    let mut n = nth;
+    for u in core.units().iter().filter(|u| u.text && u.id != TITLE) {
+        let Some(t) = core.text_of(u.id) else { continue };
+        for (p, _) in t.text.match_indices(line) {
+            let e = p + line.len();
+            if (p > 0 && t.text.as_bytes()[p - 1] != b'\n') || (e < t.text.len() && t.text.as_bytes()[e] != b'\n') { continue }
+            for r in find_in(t, q).into_iter().filter(|r| r.start >= p && r.end <= e) {
+                if n == 0 { return Some((u.id, r)) }
+                n -= 1;
+            }
+        }
+    }
+    first_body_hit(core, q)
 }
 
 /// The panel's width, and its buttons'; both grow with a longer label (#487: French
@@ -119,6 +63,8 @@ const BTN_W: f32 = 80.;
 
 impl Editor {
     pub fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // a 数据库 in front searches its cells (it has no 替换)
+        if self.find_in_table(window, cx) { return }
         // Seed the query with a single-line selection, like the browser find bar.
         let (a, b) = self.core.ordered();
         if !self.core.in_block_mode() && a.block == b.block && a.offset < b.offset {
@@ -160,10 +106,19 @@ impl Editor {
 
     /// Select the first body hit of `q` and bring it into view (centred like
     /// a find hit), instead of the remembered reading position; false when
-    /// the page shows none. 搜索 opens a body hit this way (#64).
-    pub fn reveal_body_hit(&mut self, q: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.board_file || self.table_file { return false; }
-        let Some((id, r)) = first_body_hit(&self.core, q) else { return false };
+    /// the page shows none. 搜索 opens a body hit this way (#64). A hit in a
+    /// 画板's text before any in the text opens the board at it (`show_board_hit`).
+    /// With `on`, the hit [`body_hit_on`] that line finds (#467).
+    pub fn reveal_body_hit(&mut self, q: &str, on: Option<(&str, usize)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.table_file { return false; }
+        if let Some((line, nth)) = on.filter(|_| !self.board_file) { return self.reveal_hit(body_hit_on(&self.core, q, line, nth), window, cx) }
+        let hit = if self.board_file { None } else { first_body_hit(&self.core, q) };
+        if self.show_board_hit(q, hit.as_ref().map(|h| h.0), window, cx) { return true; }
+        self.reveal_hit(hit, window, cx)
+    }
+
+    fn reveal_hit(&mut self, hit: Option<(BlockId, Range<usize>)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((id, r)) = hit else { return false };
         self.core.block_sel = None;
         self.core.cell_sel = None;
         self.core.sel = Selection { anchor: Pos::new(id, r.start), head: Pos::new(id, r.end) };
@@ -226,7 +181,7 @@ impl Editor {
             .collect()
     }
 
-    fn step_find(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn step_find(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &mut self.find else { return };
         let n = f.matches.len();
         if n == 0 {
@@ -366,7 +321,7 @@ impl Editor {
                 .h_full()
                 .flex()
                 .items_center()
-                .cursor_pointer()
+                .cursor_control()
                 .text_size(px(15.))
                 .text_color(if active { crate::design::color::foreground() } else { Theme::text_caption() })
                 .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
@@ -421,14 +376,31 @@ impl Editor {
         let next = button("find-next", crate::settings::text("下一处"), false)
             .tip_label("Enter".into(), TipSide::Above)
             .on_click(cx.listener(|e, _, window, cx| e.step_find(true, window, cx)));
-        let body = div()
-            .px(px(20.))
-            .pb(px(20.))
+        // A phone or tablet (Android's 「显示不全」): under 436pt the box spans the page, its buttons share
+        // each row; wider (landscape, a tablet) each field and its buttons share one row, so with the
+        // keyboard up the whole box stays in the strip above it. The desktop's box is as it was.
+        let vw = f32::from(window.viewport_size().width);
+        let narrow = crate::design::touch() && vw < BOX_W + 32.;
+        let inline = crate::design::touch() && !narrow;
+        let pad = if crate::design::touch() { 12. } else { 20. };
+        let grow = |b: Button| if narrow { b.flex_1() } else { b };
+        let replace_all = || grow(button("find-replace-all", crate::settings::text("全部替换"), true)).on_click(cx.listener(|e, _, window, cx| e.replace_all(window, cx)));
+        let replace_one = || grow(button("find-replace", crate::settings::text("替换"), false)).on_click(cx.listener(|e, _, window, cx| e.replace_one(window, cx)));
+        let body = if inline {
+            let row = |d: Div| d.flex().items_center().gap(px(8.));
+            div().px(px(pad)).py(px(pad)).flex().flex_col().gap(px(8.))
+                .child(row(div()).child(div().flex_1().min_w_0().child(input("find-field", &self.find_field, Some(counter), Some(regex_toggle)))).child(prev).child(next))
+                .when(replace, |d| d.child(row(div()).child(label(crate::settings::text("替换为")).flex_none())
+                    .child(div().flex_1().min_w_0().child(input("replace-field", &self.replace_field, None, None))).child(replace_one()).child(replace_all())))
+        } else {
+        div()
+            .px(px(pad))
+            .pb(px(pad))
             .flex()
             .flex_col()
             .child(
                 div()
-                    .mt(px(16.))
+                    .mt(px(if narrow { 12. } else { 16. }))
                     .flex()
                     .flex_col()
                     .when(replace, |d| d.child(label(crate::settings::text("查找"))))
@@ -437,45 +409,39 @@ impl Editor {
             .when(replace, |d| {
                 d.child(
                     div()
-                        .mt(px(14.))
+                        .mt(px(if narrow { 10. } else { 14. }))
                         .flex()
                         .flex_col()
                         .child(label(crate::settings::text("替换为")))
                         .child(div().mt(px(6.)).child(input("replace-field", &self.replace_field, None, None))),
                 )
             })
+            // narrow: 替换 and 全部替换 on a row of their own, then 上一处 and 下一处, each half the row
+            .when(narrow && replace, |d| d.child(div().mt(px(12.)).flex().gap(px(8.)).child(replace_one()).child(replace_all())))
             .child(
                 div()
-                    .mt(px(20.))
+                    .mt(px(if narrow { 8. } else { 20. }))
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .when(replace, |d| {
-                        d.child(
-                            button("find-replace-all", crate::settings::text("全部替换"), true)
-                                .on_click(cx.listener(|e, _, window, cx| e.replace_all(window, cx))),
-                        )
-                        .child(
-                            button("find-replace", crate::settings::text("替换"), false)
-                                .on_click(cx.listener(|e, _, window, cx| e.replace_one(window, cx))),
-                        )
-                    })
-                    .child(prev)
-                    .child(next),
-            );
+                    .when(replace && !narrow, |d| d.child(replace_all()).child(replace_one()))
+                    .child(grow(prev))
+                    .child(grow(next)),
+            )
+        };
         // The popover.
         let el = Popover::new("find-box")
             .absolute()
             .top(px(8.))
-            .right(px(16.))
-            .min_w(px(BOX_W))
+            .when(narrow, |p| p.left(px(8.)).right(px(8.)))
+            .when(!narrow, |p| p.right(px(16.)).min_w(px(BOX_W)))
             .cursor(CursorStyle::Arrow)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .relative()
                     .h(px(44.))
-                    .px(px(20.))
+                    .px(px(pad))
                     .flex()
                     .gap(px(24.))
                     .border_b_1()
@@ -499,7 +465,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
-    use super::{compile, expand_all, find_in, find_re, first_body_hit, replace_in, MAX_HITS};
+    use super::{body_hit_on, compile, expand_all, find_in, find_re, first_body_hit, replace_in, MAX_HITS};
     use crate::model::*;
 
     fn re(q: &str) -> regex::Regex { compile(q).unwrap().unwrap() }
@@ -579,5 +545,20 @@ mod tests {
         assert!(first_body_hit(&core, "notes").is_none());
         assert!(first_body_hit(&core, "hidden").is_none());
         assert!(first_body_hit(&core, "").is_none());
+    }
+
+    /// A further 搜索 hit opens on its own line, counted among lines reading the same (#467).
+    #[test]
+    fn body_hit_on_finds_the_line() {
+        let doc = crate::docxml::parse("<title>T</title>\n<p>one apple</p>\n<p>an apple, apple pie</p>\n<p>apple</p>\n<p>an apple, apple pie</p>\n<pre lang=\"plaintext\"><code>x\napple\ny</code></pre>\n").unwrap();
+        let core = crate::editor::core::Core::new(doc);
+        let at = |line: &str, nth: usize| body_hit_on(&core, "apple", line, nth).map(|(id, r)| (core.text_of(id).unwrap().text.clone(), r.start));
+        assert_eq!(at("an apple, apple pie", 1), Some(("an apple, apple pie".into(), 10)));
+        assert_eq!(at("an apple, apple pie", 2), Some(("an apple, apple pie".into(), 3)));
+        // Not part of a longer line: "apple" alone is the third paragraph and the code's middle line.
+        assert_eq!(at("apple", 0), Some(("apple".into(), 0)));
+        assert_eq!(at("apple", 1), Some(("x\napple\ny".into(), 2)));
+        // No such line: the first hit.
+        assert_eq!(at("gone", 0), Some(("one apple".into(), 4)));
     }
 }

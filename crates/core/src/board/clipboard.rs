@@ -8,8 +8,8 @@
 //!
 //! The system clipboard and drag-and-drop plumbing are the app's: it hands
 //! over the plain text, the HTML and the files, and writes what
-//! `copy_to_clipboard` returns. Not ported: spreadsheets (charts), Mermaid,
-//! embeddable URLs (no embeds on our board), fetching pasted image URLs, the
+//! `copy_to_clipboard` returns; it opens the charts dialog for a spreadsheet
+//! (`charts`) and converts Mermaid (`mermaid`). Not ported: embeddable URLs (no embeds on our board), fetching pasted image URLs, the
 //! stats panel and scroll-into-view tweaks of text paste, the host's
 //! `onPaste` / `onDuplicate`.
 
@@ -19,7 +19,7 @@ use super::bounds::get_common_bounds;
 use super::consts::*;
 use super::duplicate::{DuplicateMode, duplicate_elements};
 use super::fractional_index::sync_moved_indices;
-use super::frame::{add_elements_to_frame, filter_elements_eligible_as_frame_children};
+use super::frame::{add_elements_to_frame, elements_are_in_frame_bounds, filter_elements_eligible_as_frame_children};
 use super::image::{is_supported_image_file_type, mime};
 use super::json::{element_to_json, file_to_json};
 use super::math::Point;
@@ -176,11 +176,15 @@ pub enum PasteContent {
     MixedContent(Vec<MixedItem>),
     /// The pasted image files (by index into what the app passed).
     ImageFiles(Vec<usize>),
+    /// Spreadsheet data, for the charts dialog (`raw`: the pasted text).
+    Spreadsheet { data: super::charts::Spreadsheet, raw: String },
     /// SVG code pasted as text, inserted as an SVG image.
     SvgText(String),
     /// Excalidraw elements, raw (`skeletons`: to convert with
     /// `transform::convert_to_excalidraw_elements` first), and their files.
     Elements { elements: Value, files: Option<Value>, skeletons: bool },
+    /// Maybe a Mermaid definition: converted, or pasted as `Text` if it fails.
+    Mermaid(String),
     Text(String),
     Nothing,
 }
@@ -189,6 +193,9 @@ pub enum PasteContent {
 /// the pasted files.
 pub fn route_paste(data: &ClipboardData, image_files: &[&str], is_plain_paste: bool) -> PasteContent {
     if image_files.is_empty() && !is_plain_paste && let Some(m) = &data.mixed_content { return PasteContent::MixedContent(m.clone()); }
+    if !is_plain_paste && let Some(t) = data.text.as_ref().filter(|t| !t.is_empty()) && let Ok(s) = super::charts::try_parse_spreadsheet(t) {
+        return PasteContent::Spreadsheet { data: s, raw: t.clone() };
+    }
     let images: Vec<usize> = image_files.iter().enumerate().filter(|(_, m)| is_supported_image_file_type(m)).map(|(i, _)| i).collect();
     if !images.is_empty() { return PasteContent::ImageFiles(images); }
     if image_files.is_empty() && !is_plain_paste && let Some(t) = &data.text {
@@ -196,7 +203,11 @@ pub fn route_paste(data: &ClipboardData, image_files: &[&str], is_plain_paste: b
         if t.starts_with("<svg") && t.ends_with("</svg>") { return PasteContent::SvgText(t.into()); }
     }
     if let Some(e) = &data.elements { return PasteContent::Elements { elements: e.clone(), files: data.files.clone(), skeletons: data.programmatic_api }; }
-    match &data.text { Some(t) if !t.is_empty() => PasteContent::Text(t.clone()), _ => PasteContent::Nothing }
+    match &data.text {
+        Some(t) if !t.is_empty() && !is_plain_paste && super::mermaid::is_maybe_mermaid_definition(t) => PasteContent::Mermaid(t.clone()),
+        Some(t) if !t.is_empty() => PasteContent::Text(t.clone()),
+        _ => PasteContent::Nothing,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +231,9 @@ pub struct PasteOpts<'a> {
     pub preserve_frame_children_order: bool,
     /// The top-layer frame under the point (`getTopLayerFrameAtSceneCoords`).
     pub top_layer_frame: Option<&'a str>,
+    /// Into the frame whole or not at all (a chart, a Mermaid diagram): only
+    /// when all of it fits inside, not each element that overlaps (upstream).
+    pub whole: bool,
     pub measure: &'a dyn Measure,
     pub hooks: &'a dyn BindingHooks,
 }
@@ -249,8 +263,15 @@ pub fn add_elements_from_paste_or_library(scene: &mut Scene, files_store: &mut B
     next.extend(duplicated.iter().cloned());
     sync_moved_indices(&mut next, &set);
     if let Some(frame_id) = o.top_layer_frame && let Some(frame) = scene.get_element(frame_id).cloned() {
-        let eligible: Vec<String> = { let m = array_to_map(&next); filter_elements_eligible_as_frame_children(&duplicated, &frame, &m).iter().map(|e| e.id.clone()).collect() };
-        add_elements_to_frame(&mut next, &eligible, frame_id);
+        // `whole`: a chart pasted across the frame's edge stayed half outside,
+        // its tallest bar, title and axis clipped away by the frame
+        let eligible: Vec<String> = {
+            let m = array_to_map(&next);
+            let pasted: Vec<&Element> = duplicated.iter().filter(|e| !e.is_frame_like() && !e.frame_id.as_deref().is_some_and(|f| set.contains(f))).collect();
+            if o.whole && (pasted.is_empty() || !elements_are_in_frame_bounds(&pasted, &frame, &m)) { vec![] }
+            else { filter_elements_eligible_as_frame_children(&duplicated, &frame, &m).iter().map(|e| e.id.clone()).collect() }
+        };
+        if !eligible.is_empty() { add_elements_to_frame(&mut next, &eligible, frame_id); }
     }
     scene.replace_all_elements(next);
     for id in &ids {

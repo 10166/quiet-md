@@ -1,9 +1,9 @@
 #!/bin/bash
 # make-dmg.sh <Quiet.app> <out.dmg>: the disk image people install from (release.sh calls it; it
 # signs and notarizes the result). One window, laid out once by Finder and kept in the image's
-# .DS_Store: a white background with an arrow (packaging/macos/dmg-background.svg, rendered to the
-# .tiff beside it), Quiet on the left, the Applications link on the right, 128 pt icons, no
-# toolbar, sidebar or status bar. LZMA-compressed (ULMO, macOS 10.15+). Finder lays out the window
+# .DS_Store: the website's pixel-art meadow with a title and an arrow (packaging/macos/
+# render-dmg-background.py makes the .tiff beside it), Quiet on the left, the Applications link on
+# the right, 196 pt icons with 16 pt names, no toolbar, sidebar or status bar. LZMA-compressed (ULMO, macOS 10.15+). Finder lays out the window
 # through Apple Events: the first run asks to let the terminal control Finder. DMG_PLAIN=1 skips the
 # layout (an undecorated window), and so does a failed layout on an ad-hoc (CI) package.
 set -euo pipefail
@@ -16,7 +16,7 @@ mkdir -p "$stage/.background"
 ditto --norsrc --noextattr --noqtn "$app" "$stage/Quiet.app"
 ln -s /Applications "$stage/Applications"
 cp packaging/macos/dmg-background.tiff "$stage/.background/background.tiff"
-# Window geometry matches the background: 640×400 pt of content under a 32 pt title bar, icons
+# Window geometry matches the background: 740×460 pt of content under a 32 pt title bar, icons
 # centred on the arrow's ends.
 layout() {
   # Laid out under a name of its own: Finder finds disks by name, and another "Quiet" may be
@@ -37,16 +37,16 @@ on run argv
     set toolbar visible of w to false
     set statusbar visible of w to false
     set sidebar width of w to 0
-    set bounds of w to {200, 120, 840, 552}
+    set bounds of w to {200, 120, 940, 612}
     set o to icon view options of w
     set arrangement of o to not arranged
-    set icon size of o to 128
-    set text size of o to 13
+    set icon size of o to 196
+    set text size of o to 16
     set shows item info of o to false
     set shows icon preview of o to true
     set background picture of o to bgPicture
-    set position of item "Quiet.app" of theDisk to {170, 190}
-    set position of item "Applications" of theDisk to {470, 190}
+    set position of item "Quiet.app" of theDisk to {202, 224}
+    set position of item "Applications" of theDisk to {538, 224}
     update theDisk without registering applications
     delay 1
     close w

@@ -31,6 +31,13 @@ pub fn parse_trash_entity_id(entity_id: &str) -> Option<&str> {
 }
 
 pub fn history_entity_id(doc_id: &str, name: &str) -> String {
+    // Keep a transferred commit distinct from a local object-store version with the same SHA.
+    if let Some((ms, tail)) = name.split_once('-')
+        && let Some((sha, _)) = tail.split_once('.')
+        && sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return format!("hist:{doc_id}/{ms}-vault-{tail}");
+    }
     format!("hist:{doc_id}/{name}")
 }
 
@@ -72,14 +79,16 @@ pub fn sync_meta_from_store(m: &Meta) -> SyncMeta {
         root_order: m.top_order,
         starred: m.starred,
         width: match m.width {
-            PageWidth::Standard => "standard".into(),
-            PageWidth::Wide => "wide".into(),
-            PageWidth::Full => "full".into(),
+            None => "default".into(),
+            Some(PageWidth::Standard) => "standard".into(),
+            Some(PageWidth::Wide) => "wide".into(),
+            Some(PageWidth::Full) => "full".into(),
         },
         catalogue_closed: m.catalogue_closed,
         reading: m.reading,
         info: SyncInfoRow { hidden: m.info.hidden, created: m.info.created, modified: m.info.modified },
         refs_hidden: m.refs_hidden,
+        comments: None,
     }
 }
 
@@ -93,9 +102,10 @@ pub fn store_meta_from_sync(m: &SyncMeta) -> Meta {
         top_order: m.root_order,
         starred: m.starred,
         width: match m.width.as_str() {
-            "wide" => PageWidth::Wide,
-            "full" => PageWidth::Full,
-            _ => PageWidth::Standard,
+            "wide" => Some(PageWidth::Wide),
+            "full" => Some(PageWidth::Full),
+            "standard" => Some(PageWidth::Standard),
+            _ => None,
         },
         catalogue_closed: m.catalogue_closed,
         reading: m.reading,
@@ -226,7 +236,7 @@ pub struct LiveConflict {
 }
 
 pub trait LocalLibraryAdapter: Send + Sync + 'static {
-    fn read_inventory(&self) -> BoxFuture<'_, Result<SyncInventory>>;
+    fn read_inventory(&self, history: bool) -> BoxFuture<'_, Result<SyncInventory>>;
     fn read_entity(&self, kind: EntityKind, entity_id: &str) -> BoxFuture<'_, Result<Option<LocalEntity>>>;
     fn read_asset(&self, rel_path: &str) -> BoxFuture<'_, Result<Option<Vec<u8>>>>;
     fn write_asset(&self, rel_path: &str, bytes: &[u8]) -> BoxFuture<'_, Result<()>>;
@@ -262,12 +272,14 @@ pub fn read_local_entity_sync(store: &mut Store, kind: EntityKind, entity_id: &s
                 },
                 RawEntitySnapshot::Document { id, file_name, parent_id, ext, meta, bytes, .. } => {
                     let asset_refs = Store::doc_asset_refs_from_bytes(&ext, &bytes);
+                    let mut meta = sync_meta_from_store(&meta);
+                    if ext == "md" { meta.comments = store.vault_comments(&id)?; }
                     LocalEntity::Document {
                         id,
                         file_name,
                         parent_id,
                         ext,
-                        meta: sync_meta_from_store(&meta),
+                        meta,
                         bytes,
                         asset_refs,
                     }
@@ -376,6 +388,7 @@ pub fn apply_remote_sync(store: &mut Store, ops: &[IncomingApply]) -> Result<App
                     bytes,
                     *deleted,
                     *preserve_in_local_trash,
+                    meta.comments.as_deref(),
                 )?;
                 report.tree_changed = true;
                 if res.was_deleted {
@@ -643,10 +656,10 @@ pub fn guess_mime(path: &str) -> &'static str {
 }
 
 impl LocalLibraryAdapter for FsLibraryAdapter {
-    fn read_inventory(&self) -> BoxFuture<'_, Result<SyncInventory>> {
+    fn read_inventory(&self, history: bool) -> BoxFuture<'_, Result<SyncInventory>> {
         Box::pin(async move {
             let store = self.store.clone();
-            tokio::task::spawn_blocking(move || store.lock().unwrap().sync_inventory()).await?
+            tokio::task::spawn_blocking(move || store.lock().unwrap().sync_inventory(history)).await?
         })
     }
 

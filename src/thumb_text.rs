@@ -30,7 +30,7 @@ struct Placed { equation: Rc<Equation>, x: Pixels, baseline: Pixels }
 pub struct Prepared { lines: Vec<(WrappedLine, Vec<Pixels>)>, equations: Vec<Placed>, height: Pixels, width: Pixels }
 
 fn equation(ix: usize, source: &str, width: f32, color: Hsla, eqno: u32, window: &Window) -> Rc<Equation> {
-    let scale = super::bs::SCALE;
+    let scale = super::bs::scale();
     let pad = 2. * scale;
     let display = math::is_block(source);
     if let Some(mut m) = math::layout(source, display, math::FONT_PX * scale, color, eqno, window) {
@@ -100,7 +100,7 @@ impl Element for PreviewText {
         let eq_counter = self.eq_counter;
         let mut style = Style::default(); style.size.width = relative(1.).into();
         let id = window.request_measured_layout(style, move |known, available, window, _| {
-            let width = known.width.or(match available.width { AvailableSpace::Definite(w) => Some(w), _ => None }).unwrap_or(px(690. * super::bs::SCALE)).max(px(1.));
+            let width = known.width.or(match available.width { AvailableSpace::Definite(w) => Some(w), _ => None }).unwrap_or(px(690. * super::bs::scale())).max(px(1.));
             let mut eqno = eq_counter;
             let eqs: Vec<_> = sources.iter().map(|(ix, src)| {
                 let eq = equation(*ix, src, width.into(), colors.iter().find(|c| c.0 == *ix).map_or(Theme::text(), |c| c.1), eqno, window);
@@ -121,7 +121,7 @@ impl Element for PreviewText {
                     let row_eqs: Vec<_> = eqs.iter().filter(|e| e.ix >= start + row[0].0 && e.ix < start + row[1].0).collect();
                     let mut top = px(0.); let mut bottom = lh;
                     for eq in &row_eqs { top = top.min(base - px(eq.ascent)); bottom = bottom.max(base + px(eq.depth)); }
-                    let dx = match align { Align::Left => px(0.), Align::Center => ((width - row[1].1 + row[0].1) / 2.).max(px(0.)), Align::Right => (width - row[1].1 + row[0].1).max(px(0.)) };
+                    let dx = match align { Align::Left | Align::Justify => px(0.), Align::Center => ((width - row[1].1 + row[0].1) / 2.).max(px(0.)), Align::Right => (width - row[1].1 + row[0].1).max(px(0.)) };
                     for eq in row_eqs { placed.push(Placed { equation: (*eq).clone(), x: layout.x_for_index(eq.ix - start) - row[0].1 + dx, baseline: y - top + base }); }
                     tops.push(y - top); y += bottom - top;
                 }
@@ -137,7 +137,7 @@ impl Element for PreviewText {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut Self::RequestLayoutState, _: &mut Window, _: &mut App) {}
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, state: &mut Self::RequestLayoutState, _: &mut (), window: &mut Window, cx: &mut App) {
         let ready = state.borrow(); let Some(ready) = ready.as_ref() else { return };
-        let align = match self.align { Align::Left => TextAlign::Left, Align::Center => TextAlign::Center, Align::Right => TextAlign::Right };
+        let align = match self.align { Align::Left | Align::Justify => TextAlign::Left, Align::Center => TextAlign::Center, Align::Right => TextAlign::Right };
         let area = Bounds::new(bounds.origin, size(ready.width, ready.height));
         window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
             for (line, tops) in &ready.lines {
@@ -147,7 +147,7 @@ impl Element for PreviewText {
             for placed in &ready.equations {
                 let origin = point(bounds.left() + placed.x + px(placed.equation.left), bounds.top() + placed.baseline);
                 match &placed.equation.body {
-                    Body::Math(math) => { math.paint(origin, window, cx); if let Some(tag) = &math.tag { tag.paint(point(origin.x + px(math.width + 8. * super::bs::SCALE), origin.y), window, cx); } }
+                    Body::Math(math) => { math.paint(origin, window, cx); if let Some(tag) = &math.tag { tag.paint(point(origin.x + px(math.width + 8. * super::bs::scale()), origin.y), window, cx); } }
                     Body::Invalid(line) => { let _ = line.paint(point(origin.x, origin.y - line.ascent), line.ascent + line.descent, TextAlign::Left, None, window, cx); }
                 }
             }

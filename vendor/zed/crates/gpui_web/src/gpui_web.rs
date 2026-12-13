@@ -15,6 +15,8 @@ mod dispatcher;
 mod display;
 #[cfg(target_family = "wasm")]
 mod events;
+#[cfg(target_family = "wasm")]
+mod files;
 #[cfg(any(target_family = "wasm", test))]
 mod glyph_cache;
 #[cfg(target_family = "wasm")]
@@ -40,6 +42,8 @@ mod window;
 pub use dispatcher::WebDispatcher;
 #[cfg(target_family = "wasm")]
 pub use display::WebDisplay;
+#[cfg(target_family = "wasm")]
+pub use files::{set_file_sink, set_save_sink};
 #[cfg(target_family = "wasm")]
 pub use gpui_wgpu::WebBackendPreference;
 #[cfg(target_family = "wasm")]

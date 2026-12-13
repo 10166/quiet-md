@@ -74,7 +74,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     } else {
         crate::vfs::copy(from, to)?;
         // Opened for writing: Windows flushes no file through a read-only handle.
-        crate::vfs::OpenOptions::new().write(true).open(to).and_then(|f| f.sync_all())?;
+        crate::vfs::OpenOptions::new().write(true).open(to).and_then(|f| crate::vfs::sync_all(&f))?;
     }
     Ok(())
 }
@@ -102,6 +102,21 @@ impl Store {
     /// `.assets/` under the same name, another when that one holds something else.
     fn copy_asset(&self, from: &Path, made: &mut HashMap<PathBuf, PathBuf>) -> Option<PathBuf> {
         if let Some(p) = made.get(from) { return Some(p.clone()); }
+        // A picture the web client hasn't read yet (`vfs::lazy`): copied without reading it, under
+        // a name of its own unless that one is free (its bytes can't be compared).
+        if crate::vfs::lazy(from) {
+            let dir = Self::assets_in(&self.top_dir);
+            crate::vfs::create_dir_all(&dir).ok()?;
+            let name = from.file_name()?.to_string_lossy().into_owned();
+            let mut to = dir.join(&name);
+            if to.fs_exists() || crate::vfs::lazy(&to) {
+                let ext = Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+                to = dir.join(format!("{}{ext}", uuid::Uuid::new_v4()));
+            }
+            crate::vfs::copy(from, &to).ok()?;
+            made.insert(from.to_path_buf(), to.clone());
+            return Some(to);
+        }
         let bytes = crate::vfs::read(from).ok()?;
         let dir = Self::assets_in(&self.top_dir);
         crate::vfs::create_dir_all(&dir).ok()?;
@@ -260,14 +275,13 @@ impl Store {
         }
         let _ = die_at(2);
         let _ = crate::vfs::remove_dir(to.moving_dir().join(&token));
-        if let Some(dir) = dest.parent() && let Ok(f) = crate::vfs::File::open(dir) { let _ = f.sync_all(); }
+        if let Some(dir) = dest.parent() && let Ok(f) = crate::vfs::File::open(dir) { let _ = crate::vfs::sync_all(&f); }
         for (k, out) in &written {
             if let Err(e) = write_atomic(&to.path(k), out.as_bytes()) { to.warnings.push(format!("未能更新文档中的链接（{}）：{e}", new_rel[k])); }
         }
         // 数据表's 笔记 cells, paths from the table's file: those of a moved table that leave
         // the moved folder, and those of a table left behind that point into it.
-        #[cfg(not(target_family = "wasm"))]
-        for (k, now) in new_rel.iter().filter(|(k, _)| to.index.get(*k).is_some_and(|c| c.folder.is_none() && c.kind == DocKind::Table)) {
+        for (k, now) in new_rel.iter().filter(|(k, _)| crate::table::sqlite::available() && to.index.get(*k).is_some_and(|c| c.folder.is_none() && c.kind == DocKind::Table)) {
             let (was, now_dir) = (parent_rel(&self.index[k].rel).to_string(), parent_rel(now).to_string());
             let r = crate::table::sqlite::rewrite_notes(&to.abs(now), |href| {
                 let target = layout::resolve(&was, href)?;
@@ -322,8 +336,7 @@ impl Store {
                 Err(e) => self.warnings.push(format!("未能更新文档中的链接（{}）：{e}", self.index[&k].rel)),
             }
         }
-        #[cfg(not(target_family = "wasm"))]
-        {
+        if crate::table::sqlite::available() {
             let tables: Vec<String> = self.index.values().filter(|c| c.folder.is_none() && !c.local() && c.kind == DocKind::Table).map(|c| c.rel.clone()).collect();
             for now in tables {
                 let dir = parent_rel(&now).to_string();
@@ -396,10 +409,10 @@ mod tests {
     use crate::model::{Block, BlockKind, InlineDocLink, InlineKind, Marks, RichText};
 
     /// A library in a fresh temporary folder, removed on drop.
-    struct Lib(PathBuf);
+    struct Lib(crate::vfs::TestDir);
     impl Lib {
-        fn new(name: &str) -> Self { Lib(crate::vfs::temp_dir().join(format!("fdl-across-{name}-{}", uuid::Uuid::new_v4()))) }
-        fn open(&self) -> Store { Store::open_at(self.0.clone()).unwrap() }
+        fn new(name: &str) -> Self { Lib(crate::vfs::TestDir::new(&format!("fdl-across-{name}"))) }
+        fn open(&self) -> Store { Store::open_at(self.0.to_path_buf()).unwrap() }
         fn read(&self, rel: &str) -> String { crate::vfs::read_to_string(self.0.join(rel)).unwrap() }
     }
     impl Drop for Lib {
@@ -417,7 +430,7 @@ mod tests {
         d.blocks.push(b);
     }
     fn picture(d: &mut Document, src: &Path) {
-        d.blocks.push(Block::new(BlockKind::Image { src_kind: "src".into(), src: src.to_string_lossy().into_owned(), width: None, height: None, caption: None, crop: None }, Default::default()));
+        d.blocks.push(Block::new(BlockKind::Image { src_kind: "src".into(), src: src.to_string_lossy().into_owned(), width: None, height: None, caption: None, crop: None, share: None }, Default::default()));
     }
     fn entry(s: &mut Store, id: &str) -> Option<Entry> { s.list().into_iter().find(|e| e.id == id) }
     fn moving_left(l: &Lib) -> usize { crate::vfs::read_dir(l.0.join(".quiet/moving")).map(|d| d.count()).unwrap_or(0) }
@@ -473,7 +486,7 @@ mod tests {
         assert!(entry(&mut a, &p1).is_none() && entry(&mut a, &f).is_none() && entry(&mut a, &p2).is_none());
         let e1 = entry(&mut b, &p1).unwrap();
         assert!(e1.meta.pinned && e1.meta.created == created, "the index's fields come along");
-        assert!(entry(&mut b, &p2).unwrap().meta.width == PageWidth::Wide);
+        assert!(entry(&mut b, &p2).unwrap().meta.width == Some(PageWidth::Wide));
         assert_eq!(entry(&mut b, &p2).unwrap().meta.parent.as_deref(), Some(g.as_str()));
         // The picture is the target's own now; the source keeps its copy (other pages may use it).
         assert!(lb.read("项目/甲.xml").contains("src=\".assets/pic.png\""));

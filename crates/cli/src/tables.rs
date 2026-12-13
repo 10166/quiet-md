@@ -597,6 +597,51 @@ impl Session {
         Ok(json!({ "src": t.src, "deleted": ids.len(), "rows": labels }))
     }
 
+    /// The row ids `rows` names, every one there.
+    fn rows_named(&self, k: usize, tid: TableId, a: &Value) -> R<Vec<RecId>> {
+        let ids: Vec<RecId> = match a.get("rows") {
+            Some(Value::Array(l)) if !l.is_empty() => l.iter().map(|v| row_id(&cell_text(v))).collect::<R<_>>()?,
+            Some(v @ Value::String(_)) => vec![row_id(&cell_text(v))?],
+            _ if a.get("where").is_some() => self.matching(k, tid, a)?,
+            _ => return Err(fail("bad_args", "rows: row ids (r12 …), or where: conditions picking them")),
+        };
+        if let Some(x) = ids.iter().find(|id| self.tab(k, tid).record(**id).is_none()) { return Err(fail("not_found", format!("no row r{x}")).hint("`quiet table DOC` lists the rows")); }
+        Ok(ids)
+    }
+
+    /// 创建副本 on rows: each copy right below its row.
+    pub(crate) fn table_duplicate(&mut self, a: &Value) -> R<Value> {
+        let (k, tid) = self.open_table(a)?;
+        let ids = self.rows_named(k, tid, a)?;
+        let made = self.tables[k].doc.duplicate_records(tid, &ids);
+        let labels: Vec<String> = made.iter().map(|id| self.row_label(k, tid, *id)).collect();
+        let t = &mut self.tables[k];
+        t.log.push(format!("+ copies {}", labels.join(", ")));
+        Ok(json!({ "src": t.src, "added": made.iter().map(|id| format!("r{id}")).collect::<Vec<_>>() }))
+    }
+
+    /// Rows dragged to another place in the table's own order (`--to N` from 1, `--before`/`--after ROW`).
+    pub(crate) fn table_move(&mut self, a: &Value) -> R<Value> {
+        let (k, tid) = self.open_table(a)?;
+        let ids = self.rows_named(k, tid, a)?;
+        let t = self.tab(k, tid);
+        let at = |r: &str| -> R<usize> { let id = row_id(r)?; t.records.iter().position(|x| x.id == id).ok_or_else(|| fail("not_found", format!("no row {r}"))) };
+        let to = match (arg(a, "before"), arg(a, "after"), a.get("to")) {
+            (Some(r), None, None) => at(r)?,
+            (None, Some(r), None) => at(r)? + 1,
+            (None, None, Some(Value::Number(n))) => (n.as_u64().unwrap_or(1).max(1) - 1) as usize,
+            (None, None, Some(Value::String(s))) if s == "start" => 0,
+            (None, None, Some(Value::String(s))) if s == "end" => t.records.len(),
+            _ => return Err(fail("usage", "say where: --before ROW, --after ROW, --to N (1 is the first), --start or --end")),
+        };
+        if ids.iter().any(|id| arg(a, "before").or(arg(a, "after")).and_then(|r| row_id(r).ok()) == Some(*id)) { return Err(fail("bad_place", "a row cannot move next to itself")); }
+        let moved = self.tables[k].doc.move_records(tid, &ids, to);
+        let labels: Vec<String> = ids.iter().map(|id| self.row_label(k, tid, *id)).collect();
+        let t = &mut self.tables[k];
+        if moved { t.log.push(format!("↕ {}", labels.join(", "))); }
+        Ok(json!({ "src": t.src, "moved": ids.iter().map(|id| format!("r{id}")).collect::<Vec<_>>(), "changed": moved }))
+    }
+
     pub(crate) fn check_tables(&self) -> R<()> {
         for t in self.tables.iter().filter(|t| t.dirty()) {
             if sqlite::stamp(&t.path) != t.stamp {

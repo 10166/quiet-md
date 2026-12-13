@@ -724,7 +724,7 @@ pub async fn initial_sync(ctx: &Arc<EngineCtx>, vault_id: &str) -> Result<()> {
     }
 
     // Read local inventory to match & deduplicate initial library items.
-    let mut inv = ctx.adapter.read_inventory().await?;
+    let mut inv = ctx.adapter.read_inventory(false).await?;
     let mut local_folder_by_rel: HashMap<String, String> = inv.folders.iter().map(|f| (f.rel.clone(), f.id.clone())).collect();
 
     // Build folder rel map from decoded remote folders so we can compute remote doc relative paths.
@@ -768,7 +768,7 @@ pub async fn initial_sync(ctx: &Arc<EngineCtx>, vault_id: &str) -> Result<()> {
             }
         }
     }
-    inv = ctx.adapter.read_inventory().await?;
+    inv = ctx.adapter.read_inventory(false).await?;
     let mut local_doc_by_rel: HashMap<String, String> = inv.docs.iter().map(|d| (d.rel.clone(), d.id.clone())).collect();
     let local_doc_ids: HashSet<String> = inv.docs.iter().map(|d| d.id.clone()).collect();
 
@@ -877,9 +877,9 @@ async fn scan_local_into_outbox_locked(ctx: &Arc<EngineCtx>) -> Result<()> {
     let keys = ctx.keys.lock().await.clone();
     let keys_opt = effective_keys(&creds, keys.as_ref())?;
 
-    let inv = ctx.adapter.read_inventory().await?;
-    let states = ctx.db.all_entities()?;
     let scope = ctx.db.scope();
+    let inv = ctx.adapter.read_inventory(scope.history).await?;
+    let states = ctx.db.all_entities()?;
 
     let mut live_ids: HashSet<(EntityKind, String)> = HashSet::new();
     let mut asset_maps: Vec<(String, Option<String>)> = Vec::new();
@@ -2389,12 +2389,19 @@ fn merge_doc_three_way(
     let ext = local.2;
     let m_name = if local.0 == b_name.as_str() { remote.0.to_string() } else { local.0.to_string() };
     let m_parent = if local.1 == b_parent.as_deref() { remote.1.map(str::to_string) } else { local.1.map(str::to_string) };
-    let m_meta = crate::adapter::sync_meta_from_store(&merge_meta(
+    let mut m_meta = crate::adapter::sync_meta_from_store(&merge_meta(
         &crate::adapter::store_meta_from_sync(b_meta),
         &crate::adapter::store_meta_from_sync(local.3),
         &crate::adapter::store_meta_from_sync(remote.3),
     ));
 
+    if ext == "md" {
+        use fdl_core::comments::Sidecar;
+        m_meta.comments = match (&local.3.comments, &remote.3.comments) {
+            (Some(l), Some(r)) => Some(serde_json::to_string(&Sidecar::merged(&[serde_json::from_str(l).ok()?, serde_json::from_str(r).ok()?])).ok()?),
+            (l, r) => l.clone().or_else(|| r.clone()),
+        };
+    }
     let m_bytes = match ext {
         "sqlite" if local.4 == remote.4 || remote.4 == b_bytes => local.4.to_vec(),
         "sqlite" if local.4 == b_bytes => remote.4.to_vec(),

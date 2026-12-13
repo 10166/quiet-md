@@ -198,6 +198,8 @@ pub fn parse(f: &Field, text: &str) -> Value {
     match f.ty {
         // a percentage column takes a bare number as a percentage, like 进度
         FieldType::Number if f.opts.style == NumberStyle::Percent && !t.ends_with('%') => parse_number(t).map(|n| Value::Number(n / 100.)).unwrap_or(Value::Empty),
+        // the column's own symbol too (HK$, CHF), as its cells show it
+        FieldType::Currency if !f.opts.currency.is_empty() && t.starts_with(f.opts.currency.as_str()) => parse_number(&t[f.opts.currency.len()..]).map(Value::Number).unwrap_or(Value::Empty),
         FieldType::Number | FieldType::Currency | FieldType::AutoNumber => parse_number(t).map(Value::Number).unwrap_or(Value::Empty),
         FieldType::Rating => parse_number(t).map(|n| Value::Number(n.round().clamp(0., f.stars() as f64))).unwrap_or(Value::Empty).normal_rating(),
         // a bare number is a percentage: `50` and `50%` are both half

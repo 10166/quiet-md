@@ -1,0 +1,15 @@
+// A self-hosted server (docs/design/cloud-self-host.md), for the tests (the
+// vitest project `selfhost`) and `npm run dev:selfhost`. What people deploy is
+// cloud/selfhost/wrangler.jsonc (the same bindings, the code prebuilt), or what
+// the app's deployer uploads (crates/core/src/remote/cloud/deploy.rs).
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "quiet-sync-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Library", "Account", "Limiter", "Blobs"] }],
+  "vars": { "MODE": "selfhost", "SERVER_VERSION": "dev", "QUIET_KEY": "qk_test_key_for_the_tests_only_000000" },
+  "d1_databases": [{ "binding": "DB", "database_name": "quiet-sync", "database_id": "00000000-0000-0000-0000-000000000001", "migrations_dir": "../migrations" }],
+  "durable_objects": { "bindings": [{ "name": "LIBRARY", "class_name": "Library" }, { "name": "ACCOUNT", "class_name": "Account" }, { "name": "LIMITER", "class_name": "Limiter" }, { "name": "BLOBS", "class_name": "Blobs" }] }
+}

@@ -36,11 +36,20 @@ fn top_slot(rows: &[Row], g: &[f32], y: f32) -> usize {
 #[derive(Clone)]
 struct Row { entry: Rc<Entry>, depth: usize }
 
-/// The tree's rows, kept while the entries (`key`: their `generation`), order and
+/// The tree's rows, kept while the entries (`key`: their `generation`), order, the
+/// folders' own sorts (`overrides`: a new map on every change) and
 /// expanded folders stay as they were: building them
 /// walks every entry, most of a frame in a vault of 15,000 notes.
 #[derive(Default)]
-struct RowCache { key: (u64, u64), order: Option<crate::folder_page::Order>, expanded: HashSet<String>, rows: Rc<Vec<Row>>, by_id: Rc<Vec<usize>>, parents: HashSet<String> }
+struct RowCache {
+    key: (u64, u64),
+    order: Option<crate::folder_page::Order>,
+    overrides: Rc<crate::folder_page::FolderSorts>,
+    expanded: HashSet<String>,
+    rows: Rc<Vec<Row>>,
+    by_id: Rc<Vec<usize>>,
+    parents: HashSet<String>,
+}
 
 /// A row whose middle a drop goes into: a plain folder. A document, one with child pages (#357)
 /// too, only opens a slot before or after it (#418): dropping on a page reorders, never nests.
@@ -197,6 +206,8 @@ pub(crate) struct SidebarDrag {
     shown: Rc<Vec<Row>>,
     /// Width and hovered row when every row spring reached rest in the ordinary tree layout.
     settled: Option<(f32, Option<String>)>,
+    /// The sidebar's width last frame: resizing it moves every row's right edge with it at once.
+    last_width: Option<f32>,
     leaving: FxHashMap<String, Leaving>,
     hovered: Option<String>,
     primed: bool,
@@ -214,6 +225,10 @@ pub(crate) struct SidebarDrag {
     /// (its chevron), and whether ⌥ was down: that folds the whole subtree.
     pub icon_press: bool,
     pub icon_alt: bool,
+    /// The press held ⌘ (Ctrl elsewhere): the row opens in a tab of its own, behind (tabs.rs).
+    pub tab_press: bool,
+    /// The press was on a checked row in 批量操作: a drag carries all the checked rows, a click unchecks it.
+    pub batch_press: bool,
     /// The tree's rows, and the folders with something in them (they get a chevron).
     rows: std::cell::RefCell<RowCache>,
     /// 置顶's rows, dragged into an order of their own (`pin_drag`).
@@ -250,18 +265,43 @@ pub(crate) fn faded(shadows: Vec<BoxShadow>, a: f32) -> Vec<BoxShadow> {
 
 
 impl Workspace {
+    /// The tree's rows as shown (folded folders' insides left out), each with its depth, for the
+    /// keys (`tree_keys`).
+    pub(crate) fn tree_rows(&self) -> Vec<(String, usize)> { self.drag_rows().iter().map(|r| (r.entry.id.clone(), r.depth)).collect() }
+    /// Whether row `id` opens (a folder, a page with child pages).
+    pub(crate) fn tree_opens(&self, id: &str) -> bool {
+        self.folder_drag.has_children(id) || self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some())
+    }
+    /// Row `i`'s box in the window as last laid out, the list scrolled as it is now.
+    pub(crate) fn tree_row_box(&self, i: usize) -> Option<Bounds<Pixels>> {
+        let rows = self.drag_rows();
+        let g = group_gaps(&rows);
+        let b = self.folder_drag.bounds.get()?;
+        let top = b.top() + (self.list_scroll.offset().y - self.folder_drag.measured_offset.get()) + px(i as f32 * PITCH + g.get(i + 1).copied().unwrap_or(0.));
+        Some(Bounds::new(point(b.left(), top), size(b.size.width, px(crate::sidebar::ROW_H))))
+    }
+    /// Scrolls the list so row `i` shows whole.
+    pub(crate) fn tree_reveal(&mut self, i: usize) {
+        let (Some(r), sb) = (self.tree_row_box(i), self.list_scroll.bounds()) else { return };
+        let mut o = self.list_scroll.offset();
+        if r.top() < sb.top() { o.y += sb.top() - r.top(); } else if r.bottom() > sb.bottom() { o.y -= r.bottom() - sb.bottom(); } else { return }
+        self.list_scroll.set_offset(o);
+    }
+
     fn drag_rows(&self) -> Rc<Vec<Row>> {
         let (key, order) = (self.list_key(), self.folder_page.order());
+        // 文件夹级排序 travels with the rows: a new map (`set_override`) is a new `Rc`.
+        let overrides = self.folder_page.overrides().clone();
         let mut c = self.folder_drag.rows.borrow_mut();
-        if c.key != key || c.order != Some(order) || c.expanded != self.expanded {
-            c.rows = crate::tree::Tree::with_order(&self.entries, Some(order)).rows(|id| self.expanded.contains(id)).into_iter()
+        if c.key != key || c.order != Some(order) || !Rc::ptr_eq(&c.overrides, &overrides) || c.expanded != self.expanded {
+            c.rows = crate::tree::Tree::with_overrides(&self.entries, Some(order), Some(&overrides)).rows(|id| self.expanded.contains(id)).into_iter()
                 .map(|(e, depth)| Row { entry: Rc::new(crate::tree::face(e)), depth }).collect::<Vec<_>>().into();
             // A folder's 正文 is its own row, not something inside it.
             let notes: HashSet<&str> = self.entries.iter().filter_map(|e| e.note.as_deref()).collect();
             let parents = self.entries.iter().filter(|e| !notes.contains(e.id.as_str())).filter_map(|e| e.meta.parent.clone()).collect();
             let mut by_id: Vec<usize> = (0..c.rows.len()).collect();
             by_id.sort_by(|&a, &b| c.rows[a].entry.id.cmp(&c.rows[b].entry.id));
-            *c = RowCache { by_id: by_id.into(), key, order: Some(order), expanded: self.expanded.clone(), rows: std::mem::take(&mut c.rows), parents };
+            *c = RowCache { by_id: by_id.into(), key, order: Some(order), overrides, expanded: self.expanded.clone(), rows: std::mem::take(&mut c.rows), parents };
         }
         let Some(drag) = self.folder_drag.active.as_ref().filter(|d| d.started) else { return c.rows.clone() };
         Rc::new(c.rows.iter().filter(|r| !drag.excluded.contains(&r.entry.id)).cloned().collect())
@@ -289,14 +329,83 @@ impl Workspace {
         // A top-level folder's row moves among the others only (`project_folder_drop`), never into one; in 批量操作 not at all.
         let top = crate::shared_store::top_of_row(&d.id).is_some();
         if !d.started && (!top || (self.batch.is_none() && self.store.shown_tops().len() > 1)) && (f32::from(at.x - d.start.x).hypot(f32::from(at.y - d.start.y)) >= 4.) {
-            d.started = true; d.lift.to = 1.;
-            self.folder_drag.icon_press = false;
-            self.folder_drag.icon_alt = false;
-            self.row_menu = None; self.create_menu = None;
-            window.focus(&self.focus, cx);
+            self.lift_folder_drag(window, cx);
         }
         self.project_folder_drop();
+        // out of the list, over the pages: where it would open there (tabs.rs)
+        let out = self.folder_drag.active.as_ref().filter(|d| d.started && crate::shared_store::top_of_row(&d.id).is_none() && !self.list_scroll.bounds().contains(&at));
+        self.tabs.doc_drop = if out.is_some() { self.doc_drop_at(at, false) } else { None };
         cx.notify();
+    }
+
+    /// The button up on a lifted row: over the pages, the row's page opens there (in a tab, or split
+    /// off by a pane's edge) and the row goes back where it was; otherwise it lands in the tree.
+    fn let_go_folder_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.folder_drag.active.as_ref().filter(|d| d.started).map(|d| d.id.clone());
+        match (self.tabs.doc_drop.take(), id) {
+            (Some(at), Some(id)) => { self.end_folder_drag(true, cx); self.open_dropped(vec![id], at, window, cx); }
+            _ => self.end_folder_drag(false, cx),
+        }
+    }
+
+    fn lift_folder_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.folder_drag.active.as_mut() else { return };
+        d.started = true; d.lift.to = 1.;
+        self.folder_drag.icon_press = false;
+        self.folder_drag.icon_alt = false;
+        self.row_menu = None; self.create_menu = None;
+        window.focus(&self.focus, cx);
+    }
+
+    /// Touch: a long press on a row lifts it at once (as a press and a 4pt move
+    /// does with the mouse). Returns whether it did.
+    fn touch_row_press(&mut self, id: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if crate::shared_store::top_of_row(id).is_some() { return false; }
+        // A phone's drawer: the row's menu first; the finger moving on carries the row (`on_row_long_press`).
+        if self.drawer(window) { self.hold_drawer_row(id, at, cx); return true; }
+        self.lift_row(id, at, window, cx)
+    }
+
+    fn lift_row(&mut self, id: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.arm_folder_drag(id, at, cx);
+        if self.folder_drag.active.is_none() { return false; }
+        log::info!("touch: sidebar row {id} picked up at {at:?}");
+        crate::phone::haptic(crate::phone::Haptic::Medium);
+        self.lift_folder_drag(window, cx);
+        self.project_folder_drop();
+        true
+    }
+
+    /// Touch: the rest of a long press that lifted a row.
+    pub(crate) fn on_row_long_press(&mut self, ev: &LongPressEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match self.held_moved(ev, cx) {
+            Ok(id) => { if !self.lift_row(&id, ev.position, window, cx) { return; } }
+            Err(true) => return,
+            Err(false) => {}
+        }
+        if !self.folder_drag.active.as_ref().is_some_and(|d| d.started) { return; }
+        match ev.phase {
+            TouchPhase::Started => {}
+            TouchPhase::Moved => self.move_folder_drag(ev.position, window, cx),
+            TouchPhase::Ended => {
+                log::info!("touch: sidebar row let go at {:?}", ev.position);
+                self.move_folder_drag(ev.position, window, cx);
+                self.let_go_folder_drag(window, cx);
+            }
+            TouchPhase::Cancelled => { log::info!("touch: sidebar row drag cancelled"); self.end_folder_drag(true, cx); }
+        }
+    }
+
+    /// Touch: a row's long press, which lifts it. The hitbox keeps a menu over
+    /// the row from passing the press through.
+    pub(crate) fn sidebar_row_hold(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let (id, ws) = (id.to_string(), cx.entity());
+        canvas(|b, window, _| window.insert_hitbox(b, HitboxBehavior::Normal), move |_, hitbox, window, _| {
+            window.on_mouse_event(move |ev: &LongPressEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || ev.phase != TouchPhase::Started || !hitbox.is_hovered(window) { return; }
+                if ws.update(cx, |w, cx| w.touch_row_press(&id, ev.position, window, cx)) { window.prevent_default(); cx.stop_propagation(); }
+            });
+        }).absolute().inset_0().into_any_element()
     }
 
     fn project_folder_drop(&mut self) {
@@ -327,6 +436,7 @@ impl Workspace {
         if let Some((i, r)) = folder {
             if d.hover.as_ref().is_none_or(|(id, _)| *id != r.entry.id) {
                 d.hover = Some((r.entry.id.clone(), Instant::now()));
+                crate::phone::haptic(crate::phone::Haptic::Light);
                 d.initial_depth = r.depth + 1; d.start.x = d.at.x;
                 // The folder notices the row: a small bounce as its lid opens.
                 if let Some(f) = self.folder_drag.fx.get_mut(&r.entry.id) { f.pop.v += 3.2; }
@@ -384,6 +494,7 @@ impl Workspace {
     }
 
     pub(crate) fn end_folder_drag(&mut self, cancel: bool, cx: &mut Context<Self>) {
+        self.tabs.doc_drop = None;
         if self.folder_drag.pins.active.is_some() { return self.end_pin_drag(cancel, cx); }
         let rows = self.drag_rows();
         // 自动排序 decides the order among siblings: a drop that only reorders them springs back.
@@ -394,9 +505,11 @@ impl Workspace {
         let b = self.list_scroll.bounds();
         let cancel = cancel || d.at.x < b.left() || d.at.x > b.right() || d.at.y < b.top() || d.at.y > b.bottom();
         let top = crate::shared_store::top_of_row(&d.id).map(str::to_string);
-        let reorder = !cancel && sorted && top.is_none() && held.as_ref() == Some(&d.parent);
+        // 自动排序 decides the order of the top-level folders' rows as well as of siblings.
+        let reorder = !cancel && sorted && held.as_ref() == Some(&d.parent);
         let before = rows.get(d.index).filter(|r| r.entry.meta.parent == d.parent).map(|r| r.entry.id.clone());
-        // A top-level folder: the order of the headings, whatever the sort; put back where it was, nothing to write.
+        // A top-level folder: the order of the headings, written to folders.json under 手动排序
+        // (`reorder` cancels it first); the same order again means nothing to write.
         let tops = top.as_ref().map(|k| {
             let was: Vec<String> = self.store.top_folders().into_iter().map(|t| t.0).collect();
             let mut now: Vec<String> = was.iter().filter(|x| *x != k).cloned().collect();
@@ -436,6 +549,10 @@ impl Workspace {
                 Err(e) => self.show_toast_kind(crate::ui::ToastKind::Error, &e.to_string(), cx),
             }
             self.tops_changed(cx);
+        } else if !cancel && let Some(sel) = self.batch.clone().filter(|b| b.len() > 1 && b.contains(&movement.id)) {
+            // the checked rows go together, in the list's order, before the first sibling there not among them
+            let before = rows.iter().skip(index).filter(|r| r.entry.meta.parent == movement.parent).map(|r| r.entry.id.clone()).find(|id| !sel.contains(id));
+            self.place_docs(&sel, movement.parent.clone(), before, crate::settings::tr("拖拽移动", "Drag move"), cx);
         } else if !cancel {
             if let Some(parent) = &movement.parent { self.expanded.insert(parent.clone()); }
             let file_before = self.entries.to_vec();
@@ -473,19 +590,22 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The row the selection pill sits on: the open doc, or the open folder.
-    fn sidebar_pick(&self) -> Option<String> {
-        match self.view {
-            crate::app::View::Doc => self.current.as_deref().map(|id| self.row_of(id)),
-            crate::app::View::Folder => self.folder_current.clone(),
-            _ => None,
-        }
-    }
+    /// The row the selection pill sits on: the open doc, or the open folder; inside folded
+    /// folders, the outermost folded one holding it (`here_row`, #556).
+    fn sidebar_pick(&self) -> Option<String> { self.sidebar_here.clone() }
 
     pub(crate) fn render_folder_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = Instant::now();
         let dt = self.folder_drag.last_frame.replace(now).map_or(1. / 120., |last| now.duration_since(last).as_secs_f32().min(0.032));
+        // Touch: a row carried near the list's top or bottom scrolls it, as a carried card does its page.
+        if crate::design::touch() && let Some(at) = self.folder_drag.active.as_ref().filter(|d| d.started).map(|d| d.at) {
+            let (v, off, max) = (self.list_scroll.bounds(), self.list_scroll.offset(), self.list_scroll.max_offset());
+            let dir = crate::folder_card::edge_scroll(f32::from(at.y), f32::from(v.top()), f32::from(v.bottom()));
+            let y = (off.y - px(dir * crate::folder_card::EDGE_SPEED * dt)).clamp(-max.y, px(0.));
+            if y != off.y { self.list_scroll.set_offset(point(off.x, y)); window.request_animation_frame(); }
+        }
         self.project_folder_drop();
+        self.update_sidebar_here();
         let rows = self.drag_rows();
         let g = group_gaps(&rows);
         let width = self.sidebar_w(window) - 2. * crate::sidebar::SB_X;
@@ -610,6 +730,10 @@ impl Workspace {
         let ordinary = dragged.is_none() && slot.is_none() && receiving.is_none() && fd.drawers.is_empty();
         let at_rest = ordinary && Rc::ptr_eq(&fd.shown, &rows) && fd.settled.as_ref().is_some_and(|(w, h)| *w == width && *h == fd.hovered);
         let mut drawn = if at_rest { targets.clone() } else { Vec::with_capacity(rows.len()) };
+        // Dragging the sidebar's edge: the rows' widths follow it in the same frame as the edge
+        // (a spring chasing it trailed the edge by several frames, most visibly in the web build's
+        // panel); only the 8pt inset of a folder receiving a drop still eases.
+        let resized = fd.last_width.replace(width).map_or(0., |w| width - w);
         if !at_rest {
             let hovered = fd.hovered.as_deref().filter(|id| dragged.is_none() && position(id).is_some());
             for (i, r) in rows.iter().enumerate() {
@@ -640,6 +764,7 @@ impl Workspace {
                 if !high && fx.hover.p != fx.hover.to { fx.hover.p = fx.hover.to; fx.hover.v = 0.; }
                 let spring = fd.springs.get_mut(id).expect("inserted above");
                 spring.target = target;
+                if resized != 0. { spring.p[2] += resized; }
                 // A drawer starting moves the rows below it itself: their places
                 // jump to the new layout and the drawer's edge carries them there.
                 if started && fx.lift.p < 0.005 { spring.p[1] = target[1]; spring.v[1] = 0.; }
@@ -869,12 +994,19 @@ impl Workspace {
         container.into_any_element()
     }
 
-    /// A click on a row. A folder opens its page and unfolds, like a page does;
-    /// its chevron (or clicking the folder already shown) only folds and unfolds
-    /// it, and ⌥ on the chevron does the same to every folder inside.
-    fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// A click on a row. A folder's row folds or unfolds it in one click, as Obsidian's do, and
+    /// opens its page if another is shown (#470: a folder left open over the page you came from
+    /// used to take a click to open it and another to fold it; #623's name that left the fold
+    /// alone was undone 2026-12-12, most people expect the name to unfold it); its chevron only
+    /// folds and unfolds it, and ⌥ on the chevron does the same to every folder inside. Enter and Space click the row's name; ← and → fold (`tree_keys`).
+    pub(crate) fn sidebar_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.folder_drag.batch_press) {
+            self.folder_drag.icon_press = false; self.folder_drag.icon_alt = false;
+            if self.batch.is_some() { self.toggle_check(id); cx.notify(); return }
+        }
         let on_icon = std::mem::take(&mut self.folder_drag.icon_press) && self.folder_drag.has_children(id);
         let all = std::mem::take(&mut self.folder_drag.icon_alt);
+        if std::mem::take(&mut self.folder_drag.tab_press) && !on_icon { let to = self.note_or(id); self.open_in_new_tab(&to, false, window, cx); return }
         // A document with children opens; its chevron folds it.
         if let Some(note) = self.entries.iter().find(|e| e.id == id).and_then(|e| e.note.clone()) {
             if on_icon {
@@ -885,15 +1017,14 @@ impl Workspace {
         }
         if self.entries.iter().any(|e| e.id == id && e.meta.folder.is_some()) {
             let shown = self.view == crate::app::View::Folder && self.folder_current.as_deref() == Some(id);
-            if on_icon || shown {
-                let opening = !self.expanded.contains(id);
-                let folders: Vec<String> = if on_icon && all {
-                    crate::tree::Tree::new(&self.entries).subtree(id).into_iter()
-                        .filter(|k| self.entries.iter().any(|e| &e.id == k && e.meta.folder.is_some())).collect()
-                } else { vec![id.to_string()] };
-                // Unfolded again: what was opened in it moves to its latest visit (`HELD`).
-                for f in folders { if opening { crate::folder_page::release_visits(Some(&f)); self.expanded.insert(f); } else { self.expanded.remove(&f); } }
-            } else if !self.open_folder(id, window, cx) { return; }
+            let (open_page, opening) = folder_click(on_icon, shown, self.expanded.contains(id));
+            if open_page && !self.open_folder(id, window, cx) { return; }
+            let folders: Vec<String> = if on_icon && all {
+                crate::tree::Tree::new(&self.entries).subtree(id).into_iter()
+                    .filter(|k| self.entries.iter().any(|e| &e.id == k && e.meta.folder.is_some())).collect()
+            } else { vec![id.to_string()] };
+            // Unfolded again: what was opened in it moves to its latest visit (`HELD`).
+            for f in folders { if opening { crate::folder_page::release_visits(Some(&f)); self.expanded.insert(f); } else { self.expanded.remove(&f); } }
             self.folder_drag.kick(id, 3.5);
             cx.notify();
         } else { self.open(id, window, cx); }
@@ -905,15 +1036,24 @@ impl Workspace {
         else { self.folder_drag.active = None; }
     }
 
+    /// The row pressed and not yet dragged: the one a release now clicks.
+    pub(crate) fn pressed_row(&self) -> Option<&str> { self.folder_drag.active.as_ref().filter(|d| !d.started).map(|d| d.id.as_str()) }
+
     pub(crate) fn finish_sidebar_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let click = self.folder_drag.active.as_ref().filter(|d| !d.started).map(|d| d.id.clone());
         if let Some(id) = click { self.folder_drag.active = None; self.sidebar_click(&id, window, cx); }
     }
 
-    pub(crate) fn render_folder_drag_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_folder_drag_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some(pin) = self.render_pin_drag_overlay(cx) { return Some(pin); }
         let d = self.folder_drag.active.as_ref().filter(|d| d.started)?;
-        let mut layer = div().id("folder-drag-overlay").absolute().inset_0().occlude()
+        let ws = cx.entity();
+        let held = canvas(|_, _, _| {}, move |_, _, window, _| {
+            window.on_mouse_event(move |ev: &LongPressEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble { ws.update(cx, |w, cx| w.on_row_long_press(ev, window, cx)); }
+            });
+        }).absolute().inset_0();
+        let mut layer = div().id("folder-drag-overlay").absolute().inset_0().occlude().child(held)
             .on_mouse_move(cx.listener(|w, ev: &MouseMoveEvent, window, cx| {
                 if ev.pressed_button != Some(MouseButton::Left) { w.end_folder_drag(true, cx); return; }
                 w.move_folder_drag(ev.position, window, cx);
@@ -921,8 +1061,9 @@ impl Workspace {
             .on_mouse_up(MouseButton::Left, cx.listener(|w, _, window, cx| {
                 let click = w.folder_drag.active.as_ref().filter(|d| !d.started).map(|d| d.id.clone());
                 if let Some(id) = click { w.folder_drag.active = None; w.sidebar_click(&id, window, cx); }
-                else { w.end_folder_drag(false, cx); }
-            }));
+                else { w.let_go_folder_drag(window, cx); }
+            }))
+            .children(self.render_doc_drop(false, window));
         if d.started && let Some(e) = self.entries.iter().find(|e| e.id == d.id) {
             // Lifted: a touch wider and higher than the row, with a shadow that grows in.
             let [x, y, width] = d.ghost.p;
@@ -935,13 +1076,34 @@ impl Workspace {
                     .bg(Theme::sidebar_drop_slot()).text_size(px(11.)).text_color(Theme::sidebar_text()).font_weight(FontWeight::MEDIUM)
                     .opacity(d.lift.unit()).child(inside.to_string()))));
         }
-        Some(deferred(layer).with_priority(5).into_any_element())
+        Some(deferred(layer.children(self.render_doc_drop(true, window))).with_priority(5).into_any_element())
     }
 }
 
+/// What a click on a folder's row does, from where it landed (`on_icon`: the chevron), whether the
+/// folder's page is the one shown and whether it is unfolded: (open its page, unfold it — else fold).
+/// Every click flips the fold; the row also opens the page when another is shown (opening a folder
+/// elsewhere, by search, links or back, leaves the tree alone, #556).
+fn folder_click(on_icon: bool, shown: bool, unfolded: bool) -> (bool, bool) { (!on_icon && !shown, !unfolded) }
+
 #[cfg(test)]
 mod tests {
-    use super::{Entry, PITCH, Row, Spring, group_gaps, slot_depth, takes_drop, top_slot};
+    use super::{Entry, PITCH, Row, Spring, folder_click, group_gaps, slot_depth, takes_drop, top_slot};
+
+    /// #470: a folder unfolded while a page inside it is open folds at the first click on its row
+    /// (and its page opens), as Obsidian's do; a folded one unfolds and opens; on the folder's own
+    /// page, and from the chevron, a click only flips the fold.
+    #[test]
+    fn one_click_on_a_folder_row_flips_its_fold() {
+        assert_eq!(folder_click(false, false, true), (true, false));
+        assert_eq!(folder_click(false, false, false), (true, true));
+        assert_eq!(folder_click(false, true, true), (false, false));
+        assert_eq!(folder_click(false, true, false), (false, true));
+        for shown in [false, true] {
+            assert_eq!(folder_click(true, shown, true), (false, false));
+            assert_eq!(folder_click(true, shown, false), (false, true));
+        }
+    }
 
     /// A row thousands of rows down settles as one at the top does, in the same frames: its last
     /// substeps used to be smaller than one float step at that y, and it asked for frames forever.
@@ -972,7 +1134,7 @@ mod tests {
     fn row(kind: &str, depth: usize) -> Row {
         let meta = crate::store::Meta { folder: (kind != "doc").then(String::new), ..Default::default() };
         let note = (kind == "page").then(|| "note".to_string());
-        Row { entry: Entry { id: kind.into(), meta, title: String::new(), icon: None, body: "".into(), reminders: vec![], links: vec![], note, top: String::new() }.into(), depth }
+        Row { entry: Entry { id: kind.into(), meta, title: String::new(), icon: None, body: "".into(), props: None, reminders: vec![], links: vec![], note, top: String::new(), tags: vec![], aliases: vec![] }.into(), depth }
     }
 
     /// A top-level folder's heading lands before another's heading or after the last group, never inside one.

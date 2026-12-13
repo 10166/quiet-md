@@ -56,7 +56,7 @@ fn commit_pending(me: &mut BoardView, cx: &mut Context<BoardView>) {
 }
 
 pub fn modifiers_changed(me: &mut BoardView, ev: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<BoardView>) {
-    let cmd = if cfg!(target_os = "macos") { ev.modifiers.platform } else { ev.modifiers.control };
+    let cmd = crate::shortcuts::secondary(&ev.modifiers);
     if !cmd && me.flowchart.is_creating_chart { commit_pending(me, cx); }
     if !ev.modifiers.alt && me.navigator.is_exploring {
         me.navigator.clear();

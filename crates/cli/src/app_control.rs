@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use fdl_core::app_url::Target;
-use fdl_core::top_folders::{AddError, TopFolders, TopFolder};
+use fdl_core::top_folders::{AddError, RenameError, TopFolders, TopFolder};
 use fdl_core::shown::Survey;
 use fdl_core::store::INTERNAL;
 use serde_json::{Value, json};
@@ -66,9 +66,9 @@ pub fn folders(a: &Args, out: &mut String) -> R<()> {
                 Err(AddError::System) => return Err(fail("too_broad", format!("{} is a system folder", dir.display())).hint("add the folder your notes are in, e.g. ~/Documents/Notes")),
                 Err(AddError::Other(e)) => return Err(fail("io", e)),
             }
-            // As 添加文件夹 asks first about a code project or a very big folder: here --force says yes.
+            // As 添加文件夹 asks first about a very big folder: here --force says yes.
             if !dir.join(INTERNAL).exists() && !a.has("force") {
-                let why = match fdl_core::shown::survey(&dir) { Survey::Plain => None, Survey::Project => Some("looks like a code project"), Survey::Big => Some("holds a great many files") };
+                let why = match fdl_core::shown::survey(&dir) { Survey::Plain => None, Survey::Big => Some("holds a great many files") };
                 if let Some(why) = why {
                     return Err(fail("confirm", format!("{} {why}; Quiet shows only its Markdown and Quiet documents, skips dependencies, build output and what .gitignore ignores, and adds a hidden .quiet folder", dir.display())).hint("add --force to add it anyway"));
                 }
@@ -86,14 +86,7 @@ pub fn folders(a: &Args, out: &mut String) -> R<()> {
         Some("remove" | "rm") => {
             let spec = pos.next().ok_or_else(|| fail("usage", "folders remove needs a folder: its name, path or key (`quiet folders`)"))?;
             let mut tops = top_folders(true)?;
-            let path = std::path::absolute(spec).ok().filter(|p| p.exists()).map(|p| canonical(&p));
-            let mut hits: Vec<&TopFolder> = tops.folders.iter().filter(|r| r.key == spec || path.as_ref().is_some_and(|p| *p == canonical(&r.path))).collect();
-            if hits.is_empty() { hits = tops.folders.iter().filter(|r| r.name().to_lowercase() == spec.trim_end_matches(['/', '\\']).to_lowercase()).collect(); }
-            let r = match hits.as_slice() {
-                [r] => (r.key.clone(), r.name(), r.path.clone()),
-                [] => return Err(fail("not_found", format!("no top-level folder {spec:?}")).hint("`quiet folders` lists them with their paths and keys")),
-                many => return Err(fail("ambiguous", format!("{} folders are called {spec:?}: {}", many.len(), many.iter().map(|r| format!("{} (key {})", r.path.display(), r.key)).collect::<Vec<_>>().join(", "))).hint("pass its path or key instead")),
-            };
+            let r = one(&tops, spec)?;
             if a.has("dry-run") {
                 *out += &if json_out { format!("{}\n", json!({ "key": r.0, "removed": false, "dry_run": true })) } else { format!("would remove {} from the sidebar (dry run: nothing written)\n", r.1) };
                 return Ok(());
@@ -103,7 +96,56 @@ pub fn folders(a: &Args, out: &mut String) -> R<()> {
             *out += &if json_out { format!("{}\n", json!({ "removed": { "name": r.1, "path": r.2, "key": r.0 } })) } else { format!("removed {} from the sidebar; its files stay in {}\n", r.1, r.2.display()) };
             Ok(())
         }
-        Some(x) => Err(fail("usage", format!("unknown folders command {x:?}")).hint("quiet folders [add PATH | remove NAME|PATH|KEY]")),
+        // 重命名 in the sidebar: the folder itself takes the name on disk, in the same place.
+        Some("rename") => {
+            let (spec, name) = (pos.next(), pos.next());
+            let (Some(spec), Some(name)) = (spec, name) else { return Err(fail("usage", "quiet folders rename NAME|PATH|KEY NEW")) };
+            let mut tops = top_folders(true)?;
+            let r = one(&tops, spec)?;
+            if a.has("dry-run") {
+                let to = r.2.with_file_name(fdl_core::store::file_name_for(name.trim()));
+                *out += &if json_out { format!("{}\n", json!({ "key": r.0, "path": to, "renamed": false, "dry_run": true })) } else { format!("would rename {} to {} (dry run: nothing written)\n", r.1, to.display()) };
+                return Ok(());
+            }
+            let to = tops.rename(&r.0, name).map_err(|e| match e {
+                RenameError::Taken(n) => fail("exists", format!("something called {n:?} is already beside it")),
+                RenameError::Empty => fail("bad_args", "a folder's name cannot be empty"),
+                RenameError::Denied => fail("io", format!("no permission to rename {}", r.2.display())),
+                RenameError::Unavailable => fail("unavailable", format!("{} cannot be opened", r.2.display())),
+                RenameError::Fixed => fail("fixed", format!("{} keeps its name: the system names it, or this run was started on it", r.2.display())),
+                RenameError::Other(e) => fail("io", e),
+            })?;
+            let now = tops.folder(&r.0).map(|f| f.name()).unwrap_or_default();
+            *out += &if json_out { format!("{}\n", json!({ "renamed": { "key": r.0, "name": now, "path": to, "from": r.2 } })) } else { format!("renamed {} → {now}\t{}\n", r.1, to.display()) };
+            Ok(())
+        }
+        // The sidebar's order, as a drag sets it: the folders named first, in that order.
+        Some("order") => {
+            let specs: Vec<&str> = pos.collect();
+            if specs.is_empty() { return Err(fail("usage", "quiet folders order NAME|KEY… (the ones named come first, in that order)")); }
+            let mut tops = top_folders(true)?;
+            let mut keys = vec![];
+            for s in specs { let k = one(&tops, s)?.0; if !keys.contains(&k) { keys.push(k); } }
+            let mut all: Vec<String> = keys.clone();
+            all.extend(tops.folders.iter().map(|r| r.key.clone()).filter(|k| !keys.contains(k)));
+            if !a.has("dry-run") { tops.arrange(&all).map_err(|e| fail("io", format!("{e:#}")))?; }
+            let names: Vec<String> = all.iter().filter_map(|k| tops.folder(k).map(|r| r.name())).collect();
+            *out += &if json_out { format!("{}\n", json!({ "order": all.iter().zip(&names).map(|(k, n)| json!({ "key": k, "name": n })).collect::<Vec<_>>(), "dry_run": a.has("dry-run") })) } else { format!("{}{}\n", if a.has("dry-run") { "would order: " } else { "order: " }, names.join(", ")) };
+            Ok(())
+        }
+        Some(x) => Err(fail("usage", format!("unknown folders command {x:?}")).hint("quiet folders [add PATH | remove F | rename F NEW | order F…]")),
+    }
+}
+
+/// The one top-level folder `spec` names: its key, its path on disk, or its name (any case).
+fn one(tops: &TopFolders, spec: &str) -> R<(String, String, PathBuf)> {
+    let path = std::path::absolute(spec).ok().filter(|p| p.exists()).map(|p| canonical(&p));
+    let mut hits: Vec<&TopFolder> = tops.folders.iter().filter(|r| r.key == spec || path.as_ref().is_some_and(|p| *p == canonical(&r.path))).collect();
+    if hits.is_empty() { hits = tops.folders.iter().filter(|r| r.name().to_lowercase() == spec.trim_end_matches(['/', '\\']).to_lowercase()).collect(); }
+    match hits.as_slice() {
+        [r] => Ok((r.key.clone(), r.name(), r.path.clone())),
+        [] => Err(fail("not_found", format!("no top-level folder {spec:?}")).hint("`quiet folders` lists them with their paths and keys")),
+        many => Err(fail("ambiguous", format!("{} folders are called {spec:?}: {}", many.len(), many.iter().map(|r| format!("{} (key {})", r.path.display(), r.key)).collect::<Vec<_>>().join(", "))).hint("pass its path or key instead")),
     }
 }
 
@@ -147,7 +189,7 @@ fn doc_target(s: &mut Session, spec: &str) -> R<(Target, String)> {
         None => None,
     };
     let shown = match &block { Some(b) => format!("{}{b}", d.path), None => d.path.clone() };
-    Ok((Target::Doc { top: Some(app_key(s, &d.top.clone())?), doc: id, block }, shown))
+    Ok((Target::Doc { top: Some(app_key(s, &d.top.clone())?), doc: id, block, comment: None, element: None }, shown))
 }
 
 fn folder_target(s: &Session, spec: &str) -> R<(Target, String)> {

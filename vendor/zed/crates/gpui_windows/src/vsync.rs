@@ -1,5 +1,8 @@
 use std::{
-    sync::LazyLock,
+    sync::{
+        Condvar, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -19,6 +22,42 @@ static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
     unsafe { QueryPerformanceFrequency(&mut frequency).unwrap() };
     frequency as u64
 });
+
+// quiet.md: frames on demand. The vsync thread used to invalidate every window at every vsync,
+// so an idle app still woke its main thread 60+ times a second. Now it sleeps until a window
+// wants a frame (GPUI's frame waker, `schedule_frame`, a deferred draw, a window shown again)
+// and invalidates only the shown windows that want one; `draw_window` clears the want.
+static FRAMES_PENDING: Mutex<bool> = Mutex::new(false);
+static FRAMES_WANTED: Condvar = Condvar::new();
+
+/// Marks a window as wanting a frame and wakes the vsync thread.
+pub(crate) fn want_frame(wanted: &AtomicBool) {
+    wanted.store(true, Ordering::Release);
+    wake_vsync();
+}
+
+/// Wakes the vsync thread to look at the windows again (one was shown, or the devices need
+/// recreating).
+pub(crate) fn wake_vsync() {
+    *FRAMES_PENDING.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    FRAMES_WANTED.notify_all();
+}
+
+/// Sleeps until `wake_vsync`; true when `stop` was set instead.
+pub(crate) fn park_vsync(stop: &AtomicBool) -> bool {
+    let mut pending = FRAMES_PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        // A stopped thread leaves the wakeup to the thread that replaced it.
+        if stop.load(Ordering::Acquire) {
+            return true;
+        }
+        if *pending {
+            *pending = false;
+            return false;
+        }
+        pending = FRAMES_WANTED.wait(pending).unwrap_or_else(|e| e.into_inner());
+    }
+}
 
 const VSYNC_INTERVAL_THRESHOLD: Duration = Duration::from_millis(1);
 const DEFAULT_VSYNC_INTERVAL: Duration = Duration::from_micros(16_666); // ~60Hz

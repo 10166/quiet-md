@@ -16,11 +16,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
 repo = here.parent.parent
-work = Path(tempfile.mkdtemp(prefix="quiet-import-open-"))
+work = scratch_dir("quiet-import-open-")
 source = work / "source"
 # A folder to import into: 主页's "+" only opens folders, a folder's "+" brings things in.
 (source / "Inbox").mkdir(parents=True)
@@ -49,15 +49,16 @@ found = home / "Library/Mobile Documents/iCloud~md~obsidian/Documents/Thesis"
 (found / "Intro.md").write_text("# Intro\n\nFound.\n")
 
 # Inbox's "+" menu (English): what to click, with `pick` before the row that opens the file panel.
-# An Obsidian vault asks first, open it where it is or import a copy: these take the copy.
-APPS, COPY = "Import from Another App…", "Import a copy"
+# The import rows are in the menu's 导入 submenu (IMP opens it). An Obsidian vault asks first, open
+# it where it is or import a copy: these take the copy.
+IMP, APPS, COPY = "Import", "Import from Another App…", "Import a copy"
 CASES = {
-    "markdown_file": (["pick", "Import Markdown Files…"], files / "Single.md", "Single"),
-    "markdown_folder": (["pick", "Import Folder…"], files / "notes", "notes"),
-    "obsidian_vault": (["pick", "Import Folder…", COPY], files / "Vault", "Vault"),
-    "obsidian_app": ([APPS, "Obsidian", "pick", COPY], files / "Vault", "Vault"),
-    "siyuan": ([APPS, "pick", "SiYuan"], files / "siyuan", "SiYuan Import Report"),
-    "found_vault": ([APPS, "Obsidian · Thesis", COPY], None, "Thesis"),
+    "markdown_file": ([IMP, "pick", "Import Markdown Files…"], files / "Single.md", "Single"),
+    "markdown_folder": ([IMP, "pick", "Import Folder…"], files / "notes", "notes"),
+    "obsidian_vault": ([IMP, "pick", "Import Folder…", COPY], files / "Vault", "Vault"),
+    "obsidian_app": ([IMP, APPS, "Obsidian", "pick", COPY], files / "Vault", "Vault"),
+    "siyuan": ([IMP, APPS, "pick", "SiYuan"], files / "siyuan", "SiYuan Import Report"),
+    "found_vault": ([IMP, APPS, "Obsidian · Thesis", COPY], None, "Thesis"),
 }
 
 failed = []

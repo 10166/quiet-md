@@ -40,6 +40,8 @@ actions!(
         Copy,
         CopyMarkdown,
         SpaceCjk,
+        FormatJson,
+        CompactJson,
         Cut,
         Paste,
         PastePlain,
@@ -47,14 +49,22 @@ actions!(
         Redo,
         Save,
         Bold,
+        AddComment,
         Italic,
         Underline,
         Strike,
         InlineCode,
         Link,
         ApplyLastColor,
+        ApplyColorPreset1,
+        ApplyColorPreset2,
+        ApplyColorPreset3,
+        ApplyColorPreset4,
+        ApplyColorPreset5,
+        ApplyColorPreset6,
+        ApplyColorPreset7,
+        ApplyColorPreset8,
         InsertReminder,
-        AddComment,
         TurnText,
         TurnH1,
         TurnH2,
@@ -75,15 +85,22 @@ actions!(
         AlignLeft,
         AlignCenter,
         AlignRight,
+        AlignJustify,
         MoveBlockUp,
         MoveBlockDown,
+        VimCtrlR,
+        VimCtrlD,
+        VimCtrlU,
+        VimCtrlO,
+        VimCtrlI,
     ]
 );
 
 pub fn bind_keys(cx: &mut App) {
     // Moving, selecting and copying also work in 阅读模式 ("EditorRO"),
     // which binds nothing that edits.
-    for c in [Some("Editor"), Some("EditorRO")] {
+    // So do they outside Vim's Insert ("EditorVim"), where letters are commands.
+    for c in [Some("Editor"), Some("EditorRO"), Some("EditorVim")] {
         cx.bind_keys([
             KeyBinding::new("left", MoveLeft, c),
             KeyBinding::new("right", MoveRight, c),
@@ -118,6 +135,8 @@ pub fn bind_keys(cx: &mut App) {
             KeyBinding::new("escape", Escape, c),
             KeyBinding::new("cmd-a", SelectAll, c),
             KeyBinding::new("cmd-c", Copy, c),
+            // 评论 (飞书's ⌘⌥M): reading mode too
+            KeyBinding::new("cmd-alt-m", AddComment, c),
             KeyBinding::new("cmd-s", Save, c),
         ]);
     }
@@ -141,6 +160,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-v", Paste, c),
         KeyBinding::new("cmd-shift-v", PastePlain, c),
         KeyBinding::new("cmd-shift-c", CopyMarkdown, c),
+        // Adapted from VS Code's JSON Tools shortcuts (⌥⌘M / ⌥M); ⌥⌘M is AddComment here,
+        // and Alt+Shift avoids Ctrl+Alt (AltGr on Windows, #290).
+        KeyBinding::new("alt-shift-m", FormatJson, c),
+        KeyBinding::new("alt-shift-n", CompactJson, c),
         KeyBinding::new("cmd-z", Undo, c),
         KeyBinding::new("cmd-shift-z", Redo, c),
         KeyBinding::new("cmd-y", Redo, c),
@@ -151,8 +174,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-ctrl-c", InlineCode, c),
         KeyBinding::new("cmd-k", Link, c),
         KeyBinding::new("cmd-alt-h", ApplyLastColor, c),
+        // 我的配色: ⌃⌥ with its number (⌥⌘ with one is a heading); Alt+Shift on Windows and Linux.
+        KeyBinding::new("ctrl-alt-1", ApplyColorPreset1, c),
+        KeyBinding::new("ctrl-alt-2", ApplyColorPreset2, c),
+        KeyBinding::new("ctrl-alt-3", ApplyColorPreset3, c),
+        KeyBinding::new("ctrl-alt-4", ApplyColorPreset4, c),
+        KeyBinding::new("ctrl-alt-5", ApplyColorPreset5, c),
+        KeyBinding::new("ctrl-alt-6", ApplyColorPreset6, c),
+        KeyBinding::new("ctrl-alt-7", ApplyColorPreset7, c),
+        KeyBinding::new("ctrl-alt-8", ApplyColorPreset8, c),
         KeyBinding::new("cmd-alt-w", InsertReminder, c),
-        KeyBinding::new("cmd-alt-m", AddComment, c),
         KeyBinding::new("cmd-alt-0", TurnText, c),
         KeyBinding::new("cmd-alt-1", TurnH1, c),
         KeyBinding::new("cmd-alt-2", TurnH2, c),
@@ -178,6 +209,36 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-r", AlignRight, c),
         KeyBinding::new("ctrl-shift-up", MoveBlockUp, c),
         KeyBinding::new("ctrl-shift-down", MoveBlockDown, c),
+    ]);
+    // Vim's Ctrl keys, bound so that the window's own (Ctrl+O 打开 off the Mac, Ctrl+[ 后退) don't
+    // take them first; `shortcuts::pc_binding` leaves them as written.
+    let v = Some("EditorVim");
+    cx.bind_keys([
+        KeyBinding::new("cmd-z", Undo, v),
+        KeyBinding::new("cmd-shift-z", Redo, v),
+        KeyBinding::new("cmd-y", Redo, v),
+        // formats: on the selection or the word the caret is on (`VimState::format`). Before Vim's own,
+        // which win where the two are one key off the Mac (Ctrl+U; Ctrl+I outside Visual).
+        KeyBinding::new("cmd-b", Bold, v),
+        KeyBinding::new("cmd-i", Italic, v),
+        KeyBinding::new("cmd-u", Underline, v),
+        KeyBinding::new("cmd-shift-x", Strike, v),
+        KeyBinding::new("cmd-ctrl-c", InlineCode, v),
+        KeyBinding::new("cmd-alt-h", ApplyLastColor, v),
+        KeyBinding::new("ctrl-alt-1", ApplyColorPreset1, v),
+        KeyBinding::new("ctrl-alt-2", ApplyColorPreset2, v),
+        KeyBinding::new("ctrl-alt-3", ApplyColorPreset3, v),
+        KeyBinding::new("ctrl-alt-4", ApplyColorPreset4, v),
+        KeyBinding::new("ctrl-alt-5", ApplyColorPreset5, v),
+        KeyBinding::new("ctrl-alt-6", ApplyColorPreset6, v),
+        KeyBinding::new("ctrl-alt-7", ApplyColorPreset7, v),
+        KeyBinding::new("ctrl-alt-8", ApplyColorPreset8, v),
+        KeyBinding::new("ctrl-[", Escape, v),
+        KeyBinding::new("ctrl-r", VimCtrlR, v),
+        KeyBinding::new("ctrl-d", VimCtrlD, v),
+        KeyBinding::new("ctrl-u", VimCtrlU, v),
+        KeyBinding::new("ctrl-o", VimCtrlO, v),
+        KeyBinding::new("ctrl-i", VimCtrlI, v),
     ]);
     // PC clipboard keys (Ctrl+Insert after `shortcuts::pc_binding`).
     #[cfg(not(target_os = "macos"))]

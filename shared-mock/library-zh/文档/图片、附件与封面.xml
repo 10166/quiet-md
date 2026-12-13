@@ -6,7 +6,7 @@
 <h2>裁剪</h2><p>点击“裁剪”，调整裁剪框，然后点击“保存裁剪”或在框内双击。裁剪不会改动原始文件，之后随时可以重置图片。</p><img src=".assets/guides/sample-photo.jpg" width="690" crop="0.25,0.1,0.75,0.9" caption="同一张图片的中间部分，裁剪后原图保持不变" align="center"/>
 <h2>描述</h2><p>点击“添加描述”，可以写上图片来源、日期或一句简短说明。导出时描述会一并保留。</p>
 <h2>图片查看器</h2><p>再次点击已选中的图片，即可打开查看器。</p><table><colgroup><col width="300"/><col width="390"/></colgroup><tbody><tr><td><p>放大 / 缩小</p></td><td><p><code>⌘ +</code> / <code>⌘ -</code>，或 <code>↑</code> / <code>↓</code></p></td></tr><tr><td><p>适应页面 / 原始尺寸</p></td><td><p><code>⌘ 0</code> / <code>⌘ 1</code></p></td></tr><tr><td><p>上一张 / 下一张</p></td><td><p><code>←</code> / <code>→</code></p></td></tr><tr><td><p>旋转 / 关闭</p></td><td><p><code>R</code> / <code>Esc</code></p></td></tr></tbody></table>
-<h2>网络图片</h2><p>从网页粘贴来的内容，可能通过网址引用图片。在 设置 › 通用 中可以打开“自动下载网络图片”。关闭时，网络图片先显示为占位，等你点击后才加载。</p>
+<h2>网络图片</h2><p>从网页粘贴来的内容，可能通过网址引用图片。在 设置 › 网络与隐私 中可以打开“自动下载网络图片”。关闭时，网络图片先显示为占位，等你点击后才加载。</p>
 <h1>附件与视频</h1><p>在斜杠菜单中选择“视频或文件”，或者直接把文件拖进文档。PDF、Office 文档、音频、视频和压缩包都会复制一份到文档文件夹里。</p>
 <h2>附件的三种展示方式</h2><h3>卡片视图</h3><p>以紧凑的卡片显示文件的图标、名称和大小。</p><figure view-type="Card"><source path=".assets/guides/quiet-md-cheatsheet.pdf" name="quiet-md-cheatsheet.pdf"/></figure>
 <h3>预览视图</h3><p>直接在笔记里展示支持的内容：PDF、Office 文档、图片、文本和代码。音频文件可以显示播放器。</p><figure view-type="Preview"><source path=".assets/guides/meeting-notes.md" name="meeting-notes.md"/></figure>

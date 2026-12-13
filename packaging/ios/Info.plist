@@ -4,6 +4,20 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
+	<!-- the languages Quiet speaks (settings::Lang): UIKit's own words in it (the edit menu's Paste) follow the system's -->
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+		<string>ja</string>
+		<string>ko</string>
+		<string>fr</string>
+		<string>es</string>
+		<string>ar</string>
+		<string>tr</string>
+		<string>vi</string>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>quiet_md</string>
 	<key>CFBundleIdentifier</key>
@@ -11,13 +25,43 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Quiet.md</string>
+	<string>Quiet</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<!-- quietmd:// links: the QR code a computer shows to add this device to a server of one's own
+	     (Camera › Open in Quiet), and the sign-in sheets' return. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.s1dashu.quietmd</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>quietmd</string>
+			</array>
+		</dict>
+	</array>
+	<!-- 扫码 when this device is let into end-to-end encrypted sync (src/ios_scan.rs). -->
+	<key>NSCameraUsageDescription</key>
+	<string>Quiet uses the camera to scan the code shown on your other device, so this one can open your encrypted notes.</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<!-- No ITSAppUsesNonExemptEncryption yet: with it set to true, an upload needs ITSEncryptionExportComplianceCode
+	     from an approved declaration, and this app has none (0.2.8's upload was refused). Each build is answered in
+	     App Store Connect instead: standard algorithms (X25519 + ML-KEM-768, XChaCha20-Poly1305, Ed25519, HKDF,
+	     Argon2id), not on the French store (docs/design/cloud-e2ee.md §11.1); put the key back with the code that gives. -->
+	<!-- The iOS OAuth client of Google sign-in (no secret), from Config/*.xcconfig; empty: not set up in this build. -->
+	<key>QuietGoogleIOSClientID</key>
+	<string>$(GOOGLE_IOS_CLIENT_ID)</string>
+	<!-- The library in the app's Documents shows in the Files app (On My iPhone › Quiet.md), opened in place. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>MinimumOSVersion</key>
 	<string>17.0</string>
 	<key>UIApplicationSceneManifest</key>
@@ -43,10 +87,31 @@
 		<integer>1</integer>
 		<integer>2</integer>
 	</array>
+	<!-- The launch screen: the page's colour (light and dark), from the asset catalog. -->
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
 	<key>CFBundleDisplayName</key>
-	<string>Quiet.md</string>
+	<string>Quiet</string>
+	<!-- The home screen's icon: PNGs `icons.sh` makes from assets/branding/hamster-source.png (no asset catalog in this build). -->
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array><string>AppIcon60x60</string></array>
+		</dict>
+	</dict>
+	<key>CFBundleIcons~ipad</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array><string>AppIcon60x60</string><string>AppIcon76x76</string><string>AppIcon83.5x83.5</string></array>
+		</dict>
+	</dict>
 	<key>UIRequiresFullScreen</key>
 	<false/>
 	<key>UISupportedInterfaceOrientations</key>

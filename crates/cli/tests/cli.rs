@@ -2,18 +2,17 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU32, Ordering};
+use fdl_core::vfs::TestDir;
 
 use fdl_core::model::{Document, RichText};
 use fdl_core::store::Store;
 
-static N: AtomicU32 = AtomicU32::new(0);
 
 /// A fresh library holding `docs` (title, Markdown body).
-fn library(docs: &[(&str, &str)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("quiet-cli-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&dir);
-    let mut store = Store::open_at(dir.clone()).unwrap();
+/// Inside a folder of its own, so what goes beside it (`with_extension`: a usage file, sources) goes with it.
+fn library(docs: &[(&str, &str)]) -> TestDir {
+    let dir = TestDir::inside("quiet-cli-test", "lib");
+    let mut store = Store::open_at(dir.to_path_buf()).unwrap();
     for (title, md) in docs {
         let blocks = fdl_core::paste::markdown_to_blocks(md, fdl_core::paste::Off { file: true, ..Default::default() });
         store.create_from(&Document { title: RichText::plain(*title), blocks, ..Default::default() }).unwrap();
@@ -102,6 +101,59 @@ fn a_failing_script_writes_nothing() {
 }
 
 #[test]
+fn set_turns_heading_auto_numbering_on_and_off() {
+    let lib = library(&[("Plan", PLAN)]);
+    let file = || std::fs::read_to_string(lib.join("Plan.xml")).unwrap();
+    // On: blocks, outline and read --as json say so, and the file keeps seq="auto".
+    assert!(ok(&lib, &["help", "set"]).contains("--seq-auto"));
+    assert!(ok(&lib, &["set", "Plan#Goals", "--seq-auto"]).contains("set #1"));
+    assert_eq!(json(&lib, &["blocks", "Plan", "--kind", "h1"])["blocks"][0]["seq_auto"], true);
+    assert_eq!(json(&lib, &["read", "Plan", "--as", "json"])["blocks"][0]["seq_auto"], true);
+    let outline = json(&lib, &["outline", "Plan"]);
+    let seq = |text: &str| outline["headings"].as_array().unwrap().iter().find(|h| h["text"] == text).unwrap()["seq_auto"].clone();
+    assert_eq!((seq("Goals"), seq("Notes")), (serde_json::json!(true), serde_json::json!(false)));
+    assert!(file().contains("<h1 seq=\"auto\">Goals</h1>"), "{}", file());
+    // Off again: the read says so and the attribute is gone from the file.
+    ok(&lib, &["set", "Plan#Goals", "--no-seq-auto"]);
+    assert_eq!(json(&lib, &["blocks", "Plan", "--kind", "h1"])["blocks"][0]["seq_auto"], false);
+    assert!(!file().contains("seq=\"auto\""), "{}", file());
+    // A heading inserted from Markdown, numbered in a second call.
+    ok(&lib, &["insert", "Plan", "--md", "## Appendix"]);
+    ok(&lib, &["set", "Plan#Appendix", "--seq-auto"]);
+    assert!(file().contains("<h2 seq=\"auto\">Appendix</h2>"), "{}", file());
+    // --kind still makes a heading with numbering off unless --seq-auto says otherwise.
+    ok(&lib, &["set", "Plan#Appendix", "--kind", "h2"]);
+    assert!(!file().contains("seq=\"auto\""));
+    ok(&lib, &["set", "Plan#Appendix", "--kind", "h2", "--seq-auto"]);
+    assert!(file().contains("<h2 seq=\"auto\">Appendix</h2>"));
+    // Only headings take it; other blocks say what they are.
+    let todo = at(&json(&lib, &["blocks", "Plan", "--kind", "todo", "--undone"])["blocks"][0]["ref"]);
+    let o = quiet(&lib, &["set", &format!("Plan{todo}"), "--seq-auto"]);
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.starts_with("error[bad_kind]") && err.contains("only headings"), "{err}");
+    // Contradicting or malformed input is refused, not silently ignored.
+    for args in [&["set", "Plan#Goals", "--seq-auto", "--no-seq-auto"][..], &["set", "Plan#Goals", "--seq-auto=maybe"][..], &["set", "Plan#Goals", "--no-seq-auto=true"][..]] {
+        let o = quiet(&lib, args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[usage]"), "{args:?}");
+    }
+    let o = quiet(&lib, &["call", "set", r##"{"doc": "Plan", "at": "#1", "seq_auto": "yes"}"##]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[bad_args]"));
+    let o = quiet(&lib, &["read", "Plan", "--seq-auto"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("apply to `quiet set` only"));
+    // A Markdown page cannot keep heading numbering: refused, and its file is untouched.
+    ok(&lib, &["new", "Note", "--kind", "md", "--md", "## T"]);
+    let before = std::fs::read(lib.join("Note.md")).unwrap();
+    let o = quiet(&lib, &["set", "Note#T", "--seq-auto"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Markdown"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(std::fs::read(lib.join("Note.md")).unwrap(), before);
+}
+
+#[test]
 fn api_errors_keep_their_code() {
     let lib = library(&[("Plan", PLAN)]);
     let o = script(&lib, "lib.doc('Plan').remove('#40')", &[]);
@@ -162,7 +214,7 @@ fn the_sandbox_has_no_files_or_network() {
 #[test]
 fn reads_a_data_table() {
     let lib = library(&[]);
-    let mut store = Store::open_at(lib.clone()).unwrap();
+    let mut store = Store::open_at(lib.to_path_buf()).unwrap();
     store.create_table_in("Books", &fdl_core::table::Base::blank_named(0, "Shelf", "Column"), None).unwrap();
     drop(store);
     let t = json(&lib, &["table", "Books"]);
@@ -175,7 +227,7 @@ fn reads_a_data_table() {
 
 #[test]
 fn not_a_library() {
-    let dir = std::env::temp_dir().join(format!("quiet-cli-test-empty-{}", std::process::id()));
+    let dir = fdl_core::vfs::TestDir::new("quiet-cli-test-empty");
     std::fs::create_dir_all(&dir).unwrap();
     let o = quiet(&dir, &["ls"]);
     assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[no_library]"));
@@ -185,7 +237,7 @@ fn not_a_library() {
 #[test]
 fn a_library_begun_but_never_written_opens_empty() {
     // An earlier Quiet left only an empty `.quiet` at its first-launch pages.
-    let dir = std::env::temp_dir().join(format!("quiet-cli-test-begun-{}", std::process::id()));
+    let dir = fdl_core::vfs::TestDir::new("quiet-cli-test-begun");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join(".quiet")).unwrap();
     let o = quiet(&dir, &["ls", "-r", "--json"]);
@@ -309,10 +361,29 @@ fn imports_files_but_not_from_scripts() {
     assert!(String::from_utf8_lossy(&o.stderr).starts_with("error[sandbox]"));
 }
 
+/// `quiet path` (#549): the file on disk, and its path from the folder; both name the document back.
+#[test]
+fn path_prints_the_file_and_takes_it_back() {
+    let lib = library(&[("Plan", PLAN)]);
+    ok(&lib, &["mkdir", "Work"]);
+    ok(&lib, &["new", "Report", "--in", "Work", "--md", "Weekly."]);
+    let v = json(&lib, &["path", "Report"]);
+    let file = v["file"].as_str().unwrap().to_string();
+    assert!(Path::new(&file).is_file() && Path::new(&file).starts_with(&lib), "{file}");
+    assert_eq!(v["relative"], "Work/Report.xml");
+    assert_eq!(ok(&lib, &["path", "Report"]).trim(), file);
+    assert_eq!(ok(&lib, &["path", "Report", "--relative"]).trim(), "Work/Report.xml");
+    assert!(ok(&lib, &["read", &file]).contains("Weekly."));
+    assert!(ok(&lib, &["read", "Work/Report.xml"]).contains("Weekly."));
+    let dir = json(&lib, &["path", "Work"]);
+    assert!(Path::new(dir["file"].as_str().unwrap()).is_dir());
+    assert_eq!(dir["relative"], "Work");
+}
+
 #[test]
 fn every_command_has_help() {
     let lib = library(&[]);
-    for c in ["ls", "find", "outline", "read", "blocks", "links", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "history", "restore", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin"] {
+    for c in ["ls", "find", "outline", "read", "blocks", "links", "path", "check", "new", "mkdir", "insert", "replace", "delete", "move", "set", "rename", "mv", "rm", "table", "board", "history", "restore", "trash", "untrash", "import", "run", "call", "mcp", "guide", "telemetry", "folders", "open", "duplicate", "pin", "replace-text", "tidy-spacing", "settings", "assets", "info", "props", "convert", "export", "batch"] {
         let out = ok(&lib, &["help", c]);
         assert!(out.starts_with(&format!("quiet {c}")), "{c}: {out}");
     }
@@ -545,15 +616,14 @@ fn finished_days_are_sent_and_forgotten() {
 
 /// Two top-level folders, as the app keeps them: folders `Work` and `Personal` and a
 /// `folders.json` of their own (`QUIET_MD_FOLDERS`, so this computer's list is untouched).
-fn two_folders(work: &[(&str, &str)], personal: &[(&str, &str)]) -> (PathBuf, PathBuf, PathBuf) {
-    let (mut dirs, file) = top_folders(&[("Work", work), ("Personal", personal)]);
-    (dirs.remove(0), dirs.remove(0), file)
+fn two_folders(work: &[(&str, &str)], personal: &[(&str, &str)]) -> (PathBuf, PathBuf, PathBuf, TestDir) {
+    let (mut dirs, file, base) = top_folders(&[("Work", work), ("Personal", personal)]);
+    (dirs.remove(0), dirs.remove(0), file, base)
 }
 
-/// Top-level folders named and filled as given, in that order, and their `folders.json`.
-fn top_folders(list: &[(&str, &[(&str, &str)])]) -> (Vec<PathBuf>, PathBuf) {
-    let base = library(&[]).with_extension("folders");
-    let _ = std::fs::remove_dir_all(&base);
+/// Top-level folders named and filled as given, in that order, their `folders.json`, and the folder holding them.
+fn top_folders(list: &[(&str, &[(&str, &str)])]) -> (Vec<PathBuf>, PathBuf, TestDir) {
+    let base = TestDir::new("quiet-cli-folders");
     let mut dirs = vec![];
     for (name, docs) in list {
         let dir = base.join(name);
@@ -567,7 +637,7 @@ fn top_folders(list: &[(&str, &[(&str, &str)])]) -> (Vec<PathBuf>, PathBuf) {
     let list = serde_json::json!({ "v": 1, "folders": dirs.iter().enumerate().map(|(i, d)| serde_json::json!({ "key": format!("k{i}"), "path": d })).collect::<Vec<_>>() });
     let file = base.join("folders.json");
     std::fs::write(&file, list.to_string()).unwrap();
-    (dirs, file)
+    (dirs, file, base)
 }
 
 /// `quiet` on the top-level folders in `file`, as it runs beside the app (no --library).
@@ -589,7 +659,7 @@ fn folders_json(file: &Path, args: &[&str]) -> serde_json::Value {
 
 #[test]
 fn paths_start_at_the_top_folders() {
-    let (work, personal, file) = two_folders(&[("Plan", PLAN), ("Budget", "Rent and food.")], &[("Plan", "# Garden\nPlant the tomatoes."), ("Recipes", "Bread: flour, water, salt.")]);
+    let (work, personal, file, _base) = two_folders(&[("Plan", PLAN), ("Budget", "Rent and food.")], &[("Plan", "# Garden\nPlant the tomatoes."), ("Recipes", "Bread: flour, water, salt.")]);
     // `ls` alone: the top-level folders; their paths are where every path starts.
     let tops = folders_json(&file, &["ls"]);
     let names: Vec<&str> = tops.as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap()).collect();
@@ -627,8 +697,7 @@ fn paths_start_at_the_top_folders() {
 
 #[test]
 fn two_folders_of_one_name_are_told_apart_by_key() {
-    let base = library(&[]).with_extension("twins");
-    let _ = std::fs::remove_dir_all(&base);
+    let base = TestDir::new("quiet-cli-twins");
     let (a, b) = (base.join("one/笔记"), base.join("two/笔记"));
     for (dir, title) in [(&a, "甲"), (&b, "乙")] {
         let mut store = Store::open_at(dir.clone()).unwrap();
@@ -645,7 +714,7 @@ fn two_folders_of_one_name_are_told_apart_by_key() {
 
 #[test]
 fn new_documents_land_in_one_folder() {
-    let (work, personal, file) = two_folders(&[("Plan", PLAN)], &[("Recipes", "Bread.")]);
+    let (work, personal, file, _base) = two_folders(&[("Plan", PLAN)], &[("Recipes", "Bread.")]);
     // Nothing said: the first top-level folder, and the path says so.
     let out = folders_ok(&file, &["new", "Inbox", "--md", "first"]);
     assert!(out.contains("created Work/Inbox.xml"), "{out}");
@@ -663,12 +732,12 @@ fn new_documents_land_in_one_folder() {
     assert!(!work.join("Kitchen").exists());
     let made = folders_json(&file, &["new", "Notes", "--dry-run"]);
     assert_eq!(made["path"], "Work/Notes.xml");
-    // No moving between top-level folders yet; nor out beside the top-level folders.
-    let o = folders_run(&file, &["mv", "Work/Plan", "Personal/Kitchen"]);
-    assert!(String::from_utf8_lossy(&o.stderr).contains("error[cross_folder]"), "{}", String::from_utf8_lossy(&o.stderr));
+    // Not out beside the top-level folders; into another one, the file goes over (as a drag there).
     let o = folders_run(&file, &["mv", "Work/Plan", "/"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("error[bad_args]"));
     assert!(work.join("Plan.xml").is_file());
+    let out = folders_ok(&file, &["mv", "Work/Plan", "Personal/Kitchen"]);
+    assert!(out.contains("moved across Personal/Kitchen/Plan.xml") && personal.join("Kitchen/Plan.xml").is_file() && !work.join("Plan.xml").exists(), "{out}");
     // Each top-level folder's own 回收站: trashed in Personal, back in Personal.
     folders_ok(&file, &["rm", "Personal/Shopping"]);
     let trash = folders_json(&file, &["trash"]);
@@ -679,7 +748,7 @@ fn new_documents_land_in_one_folder() {
 
 #[test]
 fn a_missing_folder_is_listed_and_the_rest_work() {
-    let (work, personal, file) = two_folders(&[("Plan", PLAN)], &[("Recipes", "Bread.")]);
+    let (work, personal, file, _base) = two_folders(&[("Plan", PLAN)], &[("Recipes", "Bread.")]);
     std::fs::remove_dir_all(&work).unwrap();
     let list_json = folders_json(&file, &["ls"]);
     let list = list_json.as_array().unwrap();
@@ -703,7 +772,7 @@ fn a_missing_folder_is_listed_and_the_rest_work() {
 
 #[test]
 fn wiki_links_look_in_their_own_folder_first() {
-    let (dirs, file) = top_folders(&[
+    let (dirs, file, _base) = top_folders(&[
         ("Work", &[("Plan", "Ship it."), ("Notes", "Today.")]),
         ("Personal", &[("Plan", "Plant tomatoes."), ("Garden", "Beds."), ("Recipes", "Bread.")]),
         ("Attic", &[("Recipes", "Old ones.")]),
@@ -754,7 +823,7 @@ fn wiki_links_look_in_their_own_folder_first() {
 /// 添加文件夹 / 从侧栏移除, with its checks.
 #[test]
 fn folders_add_list_and_remove() {
-    let (_, file) = top_folders(&[("Work", &[("Plan", PLAN)])]);
+    let (_, file, _base) = top_folders(&[("Work", &[("Plan", PLAN)])]);
     let base = file.parent().unwrap().to_path_buf();
     let notes = base.join("Notes");
     std::fs::create_dir_all(notes.join("sub")).unwrap();
@@ -785,12 +854,11 @@ fn folders_add_list_and_remove() {
     assert!(sub.join(".quiet").is_dir() && folders_ok(&file, &["ls", "sub"]).contains("b.md") && folders_ok(&file, &["ls", "Notes/sub"]).contains("b.md"));
     assert!(folders_ok(&file, &["folders", "add", base.to_str().unwrap(), "--dry-run", "--force"]).starts_with("would add"));
     folders_ok(&file, &["folders", "remove", sub.to_str().unwrap()]);
-    // A code project asks first; --force adds it.
+    // A code project is added like any folder: its Markdown is shown.
     let code = base.join("code");
     std::fs::create_dir_all(&code).unwrap();
     std::fs::write(code.join("Cargo.toml"), "[package]\n").unwrap();
-    assert!(err(&["folders", "add", code.to_str().unwrap()]).starts_with("error[confirm]"));
-    folders_ok(&file, &["folders", "add", code.to_str().unwrap(), "--force"]);
+    folders_ok(&file, &["folders", "add", code.to_str().unwrap()]);
     // Removed by name, path or key: off the list, every file where it was.
     folders_ok(&file, &["folders", "remove", "notes"]);
     folders_ok(&file, &["folders", "rm", code.to_str().unwrap()]);
@@ -805,7 +873,7 @@ fn folders_add_list_and_remove() {
 /// folder or the trash; `new --open` opens what it made.
 #[test]
 fn open_hands_over_a_link() {
-    let (_, file) = top_folders(&[("Work", &[("Plan", PLAN)])]);
+    let (_, file, _base) = top_folders(&[("Work", &[("Plan", PLAN)])]);
     let caught = file.with_file_name("links.txt");
     let run = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_quiet")).env("QUIET_NO_TELEMETRY", "1").env_remove("QUIET_MD_HOME").env("QUIET_MD_FOLDERS", &file).env("QUIET_MD_OPEN_LOG", &caught).args(args).output().unwrap();
     let ok = |args: &[&str]| { let o = run(args); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap() };
@@ -894,4 +962,31 @@ fn guide_import_makes_a_folder_of_its_own() {
     assert!(!quiet(&lib, &["guide", "import", "--in", "Quiet Guide"]).status.success());
     assert!(ok(&lib, &["guide"]).contains("# quiet"));
     let _ = std::fs::remove_dir_all(&lib);
+}
+
+/// `quiet props` reads and writes 属性 as the panel under the title does:
+/// only the lines of what changed are rewritten in a Markdown file.
+#[test]
+fn props_read_and_write_front_matter() {
+    let lib = library(&[("周报", "本周")]);
+    std::fs::write(lib.join("笔记.md"), "---\n# 读书\ntitle: 三体\n评分: \"5\"\n旧: x\ntags: 日记\n---\n\n正文\n").unwrap();
+    let v = json(&lib, &["props", "笔记"]);
+    let ps = v["properties"].as_array().unwrap();
+    assert_eq!(ps[0], serde_json::json!({ "name": "title", "type": "text", "value": "三体" }));
+    assert_eq!(ps[3], serde_json::json!({ "name": "tags", "type": "list", "value": ["日记"] }));
+    ok(&lib, &["props", "笔记", "--set", "状态=在读", "--set", "截止=2026-12-20", "--add", "tags=科幻,小说", "--type", "评分=number", "--unset", "旧", "--rename", "title=书名"]);
+    assert_eq!(std::fs::read_to_string(lib.join("笔记.md")).unwrap(),
+        "---\n# 读书\n书名: 三体\n评分: 5\ntags:\n  - 日记\n  - 科幻\n  - 小说\n状态: 在读\n截止: 2026-12-20\n---\n\n正文\n");
+    ok(&lib, &["props", "笔记", "--remove", "tags=日记", "--set", "评分=4.5"]);
+    let v = json(&lib, &["props", "笔记"]);
+    let get = |n: &str| v["properties"].as_array().unwrap().iter().find(|p| p["name"] == n).cloned().unwrap();
+    assert_eq!(get("tags")["value"], serde_json::json!(["科幻", "小说"]));
+    assert_eq!(get("评分"), serde_json::json!({ "name": "评分", "type": "number", "value": "4.5" }));
+    assert_eq!(get("截止")["type"], "date");
+    // a Quiet document holds them too; --yaml replaces them all, and nothing left leaves none
+    ok(&lib, &["props", "周报", "--set", "done=true"]);
+    assert_eq!(json(&lib, &["props", "周报"])["properties"][0], serde_json::json!({ "name": "done", "type": "checkbox", "value": true }));
+    ok(&lib, &["props", "笔记", "--yaml", ""]);
+    assert_eq!(std::fs::read_to_string(lib.join("笔记.md")).unwrap(), "正文\n");
+    assert!(!quiet(&lib, &["props", "笔记", "--unset", "无"]).status.success());
 }

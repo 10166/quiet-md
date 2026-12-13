@@ -16,10 +16,10 @@ fn convert(trees: Vec<Value>, assets: Option<&Path>) -> (Vec<Document>, Report) 
     let lib: Vec<String> = (0..docs.len()).map(|i| format!("lib-{i}")).collect();
     let files: Vec<Option<PathBuf>> = docs.iter().map(|d| Some(PathBuf::from(format!("/lib/{}.xml", d.title)))).collect();
     let mut report = Report::default();
-    let root = crate::vfs::temp_dir().join(format!("qmd-siyuan-test-{}", uuid::Uuid::new_v4()));
-    let mut assets = Assets::new(root.clone());
+    let root = crate::vfs::TestDir::new("qmd-siyuan-test");
+    let mut assets = Assets::new(root.to_path_buf());
     let labels = Labels::default();
-    let out = (0..docs.len()).map(|at| Conv { src: &src, docs: &docs, index: &index, lib: &lib, files: &files, at, labels: &labels, dbs: &mut StaticTables, report: &mut report, assets: &mut assets, attrs: vec![], depth: 0, in_column: false }.document()).collect();
+    let out = (0..docs.len()).map(|at| Conv { src: &src, docs: &docs, index: &index, lib: &lib, files: &files, at, labels: &labels, dbs: &mut StaticTables, tables: &HashMap::new(), report: &mut report, assets: &mut assets, attrs: vec![], depth: 0, in_column: false }.document()).collect();
     let _ = crate::vfs::remove_dir_all(&root);
     (out, report)
 }
@@ -157,16 +157,18 @@ fn tabs_mindmaps_iframes_and_unknown_blocks_keep_their_content() {
 fn references_to_documents_headings_and_blocks() {
     let r = |id: &str, t: &str, sub: &str| { let mut m = mark("block-ref", t); m["TextMarkBlockRefID"] = json!(id); m["TextMarkBlockRefSubtype"] = json!(sub); m };
     let target = page("20240101000010-ttttttt", "目标 页", vec![
+        json!({"ID": "20240101000013-ppppppp", "Type": "NodeParagraph", "Children": [text("开头")]}),
         json!({"ID": "20240101000011-hhhhhhh", "Type": "NodeHeading", "HeadingLevel": 1, "Children": [text("一节 #1")]}),
         json!({"ID": "20240101000012-bbbbbbb", "Type": "NodeParagraph", "Children": [text("某段")]}),
     ]);
     let from = page("20240101000020-fffffff", "来源", vec![para(vec![
         r("20240101000010-ttttttt", "目标 页", "d"), r("20240101000010-ttttttt", "别名", "s"), r("20240101000011-hhhhhhh", "一节 #1", "d"),
-        r("20240101000012-bbbbbbb", "某段", "s"), r("20240101000099-mmmmmmm", "丢了", "s"),
+        text("；"), r("20240101000012-bbbbbbb", "某段", "s"), r("20240101000013-ppppppp", "开头", "s"), r("20240101000099-mmmmmmm", "丢了", "s"),
     ])]);
     let (docs, report) = convert(vec![target, from], None);
-    assert_eq!(body(&docs[1]), "<p><cite type=\"doc\" doc-id=\"lib-0\" file-type=\"docx\">目标 页</cite><a href=\"目标%20页.xml\">别名</a><a href=\"目标%20页.xml#一节%20%231\">一节 #1</a><a href=\"目标%20页.xml\">某段</a>丢了</p>\n".to_string());
-    assert_eq!(report.block_refs, [Ref { doc: "来源".into(), page: "lib-1".into(), text: "某段".into(), target: "20240101000012-bbbbbbb".into() }]);
+    assert_eq!(body(&docs[1]), "<p><cite type=\"doc\" doc-id=\"lib-0\" file-type=\"docx\">目标 页</cite><a href=\"目标%20页.xml\">别名</a><a href=\"目标%20页.xml#一节%20%231\">一节 #1</a>；<a href=\"目标%20页.xml#一节%20%231\">某段</a><a href=\"目标%20页.xml\">开头</a>丢了</p>\n".to_string());
+    // A plain block: the heading above it, else (nothing above) its document.
+    assert_eq!(report.block_refs, [Ref { doc: "来源".into(), page: "lib-1".into(), text: "某段".into(), target: "20240101000012-bbbbbbb".into() }, Ref { doc: "来源".into(), page: "lib-1".into(), text: "开头".into(), target: "20240101000013-ppppppp".into() }]);
     assert_eq!(report.broken_refs, [Ref { doc: "来源".into(), page: "lib-1".into(), text: "丢了".into(), target: "20240101000099-mmmmmmm".into() }]);
 }
 
@@ -216,7 +218,7 @@ fn attributes_icon_and_times() {
 
 #[test]
 fn images_and_attachments_are_copied() {
-    let dir = crate::vfs::temp_dir().join(format!("qmd-siyuan-assets-{}", uuid::Uuid::new_v4()));
+    let dir = crate::vfs::TestDir::new("qmd-siyuan-assets");
     crate::vfs::create_dir_all(dir.join("av")).unwrap();
     crate::vfs::write(dir.join("图-20240101000000-abcdefg.png"), b"png").unwrap();
     crate::vfs::write(dir.join("说明-20240101000000-hijklmn.pdf"), b"pdf").unwrap();
@@ -244,7 +246,7 @@ fn images_and_attachments_are_copied() {
 
 #[test]
 fn databases_become_static_tables() {
-    let dir = crate::vfs::temp_dir().join(format!("qmd-siyuan-av-{}", uuid::Uuid::new_v4()));
+    let dir = crate::vfs::TestDir::new("qmd-siyuan-av");
     crate::vfs::create_dir_all(dir.join("av")).unwrap();
     crate::vfs::write(dir.join("av").join("20240101000000-avavavv.json"), r#"{"id":"20240101000000-avavavv","name":"书单","keyValues":[{"key":{"id":"k1","name":"书名","type":"block"},"values":[{"blockID":"r1","block":{"content":"三体"}}]}],"views":[{"id":"v","table":{"columns":[{"id":"k1"}],"rowIds":["r1"]}}]}"#).unwrap();
     let (xml, ..) = { let (d, r) = convert(vec![page("20240101000000-aaaaaaa", "页", vec![json!({"Type": "NodeAttributeView", "AttributeViewID": "20240101000000-avavavv", "AttributeViewType": "table"}), json!({"Type": "NodeAttributeView", "AttributeViewID": "20240101000000-missing"})])], Some(&dir)); (body(&d[0]), r) };
@@ -266,8 +268,9 @@ fn colors_map_to_the_palette() {
 
 /// The fixture workspace (tests/fixtures/siyuan, made by hand after Lute's
 /// node types): every page the import writes, by path, with the copies'
-/// random names written alike, then the report.
-fn snapshot(lib: &Path, report: &Report) -> String {
+/// random names and table ids written alike, then the report.
+fn snapshot(store: &Store, report: &Report) -> String {
+    let lib = store.top_dir();
     fn files(dir: &Path, out: &mut Vec<PathBuf>) {
         for e in crate::vfs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
@@ -277,19 +280,96 @@ fn snapshot(lib: &Path, report: &Report) -> String {
     }
     let mut pages = vec![];
     files(lib, &mut pages);
+    let mut sheets = vec![];
+    fn sqlite(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in crate::vfs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) { continue }
+            if p.fs_is_dir() { sqlite(&p, out) } else if p.extension().is_some_and(|x| x == "sqlite") { out.push(p) }
+        }
+    }
+    sqlite(lib, &mut sheets);
+    pages.extend(sheets);
     pages.sort();
     let random = regex::Regex::new(r"\.assets/(?:[0-9a-f]{8}-|files/[0-9a-f-]{36}/)").unwrap();
     let mut out = String::new();
     for p in pages {
+        if p.extension().is_some_and(|x| x == "sqlite") {
+            out.push_str(&format!("==== {}\n{}\n", p.strip_prefix(lib).unwrap().to_string_lossy().replace('\\', "/"), random.replace_all(&describe(&crate::table::sqlite::load(&p).unwrap()), ".assets/…/")));
+            continue
+        }
         let xml = crate::vfs::read_to_string(&p).unwrap();
+        let mut doc = crate::docxml::parse(&xml).unwrap();
         // What the import wrote reads back to the same file.
-        assert_eq!(crate::docxml::serialize(&crate::docxml::parse(&xml).unwrap()), xml, "{}", p.display());
+        assert_eq!(crate::docxml::serialize(&doc), xml, "{}", p.display());
         // The library's own files relative to it, with `/` (docs/FORMAT.md).
         assert!(!xml.contains(&*lib.to_string_lossy()) && !xml.contains('\\'), "{}", p.display());
+        doc.for_each_block_mut(|b| if let BlockKind::DataTable(t) = &mut b.kind {
+            let id = t.doc_id.as_mut().expect("an imported standalone table has a document id");
+            assert_eq!(store.file_path(id), Some(lib.join(&t.src)), "{}", p.display());
+            *id = "…".into();
+        });
+        let xml = crate::docxml::serialize(&doc);
         out.push_str(&format!("==== {}\n{}\n", p.strip_prefix(lib).unwrap().to_string_lossy().replace('\\', "/"), random.replace_all(&xml, ".assets/…/")));
     }
-    out.push_str(&format!("==== 报告\n笔记本 {}，文档 {}，失败 {:?}\n降级 {:?}\n块引用 {:?}\n失效引用 {:?}\n嵌入 {}，查询 {}\n数据库 {:?}\n缺失资源 {:?}\n属性 {}\n",
-        report.notebooks, report.docs, report.failed, report.degraded, refs(&report.block_refs), refs(&report.broken_refs), report.embeds, report.queries, report.databases, report.missing_assets, report.attributes));
+    out.push_str(&format!("==== 报告\n笔记本 {}，文档 {}，失败 {:?}\n降级 {:?}\n块引用 {:?}\n失效引用 {:?}\n嵌入 {}，查询 {}\n数据库 {:?}\n数据表 {:?}\n数据表降级 {:?}\n缺失资源 {:?}\n属性 {}\n闪卡 {}\n",
+        report.notebooks, report.docs, report.failed, report.degraded, refs(&report.block_refs), refs(&report.broken_refs), report.embeds, report.queries, report.databases,
+        report.tables.iter().map(|(_, t)| t).collect::<Vec<_>>(), report.table_losses, report.missing_assets, report.attributes, report.flashcards));
+    out
+}
+
+/// A 数据表 file as text: each table's fields (with their settings, other
+/// fields and tables by name), its records as the cells show them, its views.
+/// Dates as the UTC time 思源 wrote (what a 数据表 holds is local wall-clock
+/// time), and a time stamped at import as `now`, so the text is the same anywhere.
+fn describe(base: &crate::table::Base) -> String {
+    use crate::table::{field, FieldType, Value as V};
+    let base = crate::table::Doc::new(base.clone()).base;
+    let name_of = |id: u64| base.tables.iter().flat_map(|t| t.fields.iter().map(move |f| (f.id, format!("{}.{}", t.name, f.name)))).find(|(i, _)| *i == id).map(|(_, n)| n).unwrap_or_else(|| "?".into());
+    let off = crate::time::local_offset() * 1000;
+    let date = |ms: i64| if ms > 1_735_689_600_000 { "now".to_string() } else { field::iso_utc(ms - off) };
+    let mut out = String::new();
+    for t in &base.tables {
+        out.push_str(&format!("## {}\n", t.name));
+        for f in &t.fields {
+            let mut o = vec![];
+            if !f.opts.options.is_empty() { o.push(format!("options={:?}", f.opts.options.iter().map(|x| format!("{}#{}", x.name, x.color)).collect::<Vec<_>>())); }
+            if f.opts.style != Default::default() { o.push(format!("style={:?}", f.opts.style)); }
+            if !f.opts.currency.is_empty() { o.push(format!("currency={}", f.opts.currency)); }
+            if f.opts.time { o.push("time".into()); }
+            if let Some(l) = f.opts.link_table { o.push(format!("link={}", base.table(l).map_or("?", |t| t.name.as_str()))); }
+            if let Some(b) = f.opts.back { o.push(format!("back={}", name_of(b))); }
+            if let Some(v) = f.opts.via { o.push(format!("via={}", name_of(v))); }
+            if let Some(x) = f.opts.target { o.push(format!("target={} {:?}", name_of(x), f.opts.rollup)); }
+            if !f.desc.is_empty() { o.push(format!("desc={:?}", f.desc)); }
+            out.push_str(&format!("- {}: {} {}\n", f.name, f.ty.key(), o.join(" ")));
+        }
+        for r in &t.records {
+            let cells: Vec<String> = t.fields.iter().map(|f| match r.get(f.id) {
+                V::Date(ms) => date(*ms),
+                V::List(l) => format!("{:?}", l.iter().map(|v| match v { V::Text(s) => s.clone(), V::Number(n) => field::plain_number(*n), x => format!("{x:?}") }).collect::<Vec<_>>()),
+                V::Files(fs) => format!("{:?}", fs.iter().map(|a| format!("{} <{}>", a.name, a.path)).collect::<Vec<_>>()),
+                v if f.ty == FieldType::Note => format!("{v:?}"),
+                v => field::display_in(&base, f, v),
+            }).collect();
+            out.push_str(&format!("  | {}\n", cells.join(" | ")));
+        }
+        for v in &t.views {
+            let n = |id: &u64| t.field(*id).map_or("?".to_string(), |f| f.name.clone());
+            let mut o = vec![format!("order={:?}", t.visible_fields(v).iter().map(|f| f.name.clone()).collect::<Vec<_>>())];
+            let mut hidden: Vec<String> = v.opts.hidden.iter().map(n).collect(); hidden.sort();
+            if !hidden.is_empty() { o.push(format!("hidden={hidden:?}")); }
+            if !v.opts.widths.is_empty() { let mut w: Vec<String> = v.opts.widths.iter().map(|(k, w)| format!("{}={w}", n(k))).collect(); w.sort(); o.push(format!("widths={w:?}")); }
+            if v.opts.frozen > 0 { o.push(format!("frozen={}", v.opts.frozen)); }
+            if v.opts.row_height != Default::default() { o.push(format!("rows={:?}", v.opts.row_height)); }
+            if !v.opts.filter.conds.is_empty() { o.push(format!("filter({})={:?}", if v.opts.filter.all { "且" } else { "或" }, v.opts.filter.conds.iter().map(|c| format!("{} {:?} {:?}{}", n(&c.field), c.op, c.value, if c.date == Default::default() { String::new() } else { format!(" {:?}", c.date) })).collect::<Vec<_>>())); }
+            if !v.opts.sorts.is_empty() { o.push(format!("sorts={:?}", v.opts.sorts.iter().map(|x| format!("{}{}", n(&x.field), if x.desc { "↓" } else { "↑" })).collect::<Vec<_>>())); }
+            if !v.opts.groups.is_empty() { o.push(format!("groups={:?}", v.opts.groups.iter().map(|x| format!("{}{}", n(&x.field), if x.desc { "↓" } else { "↑" })).collect::<Vec<_>>())); }
+            if !v.opts.stats.is_empty() { let mut st: Vec<String> = v.opts.stats.iter().map(|(k, x)| format!("{}={x:?}", n(k))).collect(); st.sort(); o.push(format!("stats={st:?}")); }
+            for (label, f) in [("stack", v.opts.stack), ("date", v.opts.date), ("end", v.opts.end)] { if let Some(f) = f { o.push(format!("{label}={}", n(&f))); } }
+            out.push_str(&format!("* {} [{:?}] {}\n", v.name, v.kind, o.join(" ")));
+        }
+    }
     out
 }
 
@@ -298,11 +378,11 @@ fn refs(r: &[Ref]) -> Vec<(&str, &str, &str)> { r.iter().map(|r| (r.doc.as_str()
 
 fn fixtures() -> PathBuf { Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("siyuan") }
 
-fn import_into_new_library(src: &Path) -> (PathBuf, Store, Report) {
-    let lib = crate::vfs::temp_dir().join(format!("qmd-siyuan-lib-{}", uuid::Uuid::new_v4()));
-    let mut store = Store::open_at(lib.clone()).unwrap();
+fn import_into_new_library(src: &Path) -> (crate::vfs::TestDir, Store, Report) {
+    let lib = crate::vfs::TestDir::new("qmd-siyuan-lib");
+    let mut store = Store::open_at(lib.to_path_buf()).unwrap();
     store.begin_batch().unwrap();
-    let report = import(&mut store, &open(src).unwrap(), None, &Labels::default(), &mut StaticTables).unwrap();
+    let report = import(&mut store, &open(src).unwrap(), None, &Labels::default(), &mut DataTables).unwrap();
     store.end_batch().unwrap();
     (lib, store, report)
 }
@@ -310,7 +390,7 @@ fn import_into_new_library(src: &Path) -> (PathBuf, Store, Report) {
 #[test]
 fn the_fixture_workspace_imports_exactly_as_expected() {
     let (lib, mut store, report) = import_into_new_library(&fixtures().join("data"));
-    let got = snapshot(&lib, &report);
+    let got = snapshot(&store, &report);
     let want = fixtures().join("expected.txt");
     if std::env::var_os("FDL_UPDATE_FIXTURES").is_some() { crate::vfs::write(&want, &got).unwrap(); }
     let entries = store.list();
@@ -343,18 +423,18 @@ fn a_sy_zip_export_imports_like_its_notebook() {
     add(&data.join("assets"), "读书笔记/assets", &mut entries);
     add(&data.join("storage"), "读书笔记/storage", &mut entries);
     let refs: Vec<(&str, &[u8])> = entries.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
-    let dir = crate::vfs::temp_dir().join(format!("qmd-siyuan-zip-{}", uuid::Uuid::new_v4()));
+    let dir = crate::vfs::TestDir::new("qmd-siyuan-zip");
     crate::vfs::create_dir_all(&dir).unwrap();
     let zip_path = dir.join("读书笔记.sy.zip");
     crate::vfs::write(&zip_path, zip::pack(&refs)).unwrap();
     assert!(recognizes(&zip_path) && recognizes(&data) && recognizes(&nb) && !recognizes(&data.join("assets")));
     assert_eq!(count_docs(&data, 100), 4);
-    let (lib, _store, report) = import_into_new_library(&zip_path);
-    let got = snapshot(&lib, &report);
+    let (lib, store, report) = import_into_new_library(&zip_path);
+    let got = snapshot(&store, &report);
     let _ = crate::vfs::remove_dir_all(&lib);
     let _ = crate::vfs::remove_dir_all(&dir);
-    let (workspace_lib, _s, _) = import_into_new_library(&data);
-    let all = snapshot(&workspace_lib, &Report::default());
+    let (workspace_lib, workspace_store, _) = import_into_new_library(&data);
+    let all = snapshot(&workspace_store, &Report::default());
     let _ = crate::vfs::remove_dir_all(&workspace_lib);
     // The same pages as the workspace's 读书笔记, and nothing of 收件箱.
     let pages = |s: &str| s.split("==== ").filter(|p| p.starts_with("读书笔记/")).map(str::to_string).collect::<Vec<_>>();

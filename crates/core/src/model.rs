@@ -49,33 +49,9 @@ pub struct Marks {
     /// Inline object (equation, button, mention, ...). Each object is one
     /// U+FFFC in the text.
     pub inline: Option<Inline>,
-    /// Inline comment thread IDs anchoring this text run (deduped, ordered).
-    pub comment_ids: Vec<String>,
-}
-
-/// One reply in a comment thread.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommentReply {
-    pub id: String,
-    /// Optional author display name (empty in single-user local mode).
-    pub author: String,
-    pub body: String,
-    /// Unix seconds.
-    pub created: u64,
-    pub updated: u64,
-}
-
-/// A comment thread attached to a text range or a block (or orphaned when its
-/// anchor was deleted).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CommentThread {
-    pub id: String,
-    /// Snapshot of the commented text or block summary.
-    pub quote: String,
-    pub resolved: bool,
-    /// Unix seconds.
-    pub created: u64,
-    pub replies: Vec<CommentReply>,
+    /// 评论: the ids of the threads (`Document::comments`) this text is the
+    /// anchor of, sorted, no repeats (`<span comment-ids>`).
+    pub comments: Vec<String>,
 }
 
 /// An inline object. `xml` is its element exactly as read or as
@@ -323,23 +299,13 @@ impl RichText {
         // Marks that typing at `offset` should inherit: the run ending at or
         // containing offset (prefer the left side, like most editors).
         let mut last = Marks::default();
-        let mut iter = self.spans().peekable();
-        while let Some((range, marks)) = iter.next() {
+        for (range, marks) in self.spans() {
             if range.start < offset && offset < range.end {
-                // Strictly inside a run: links, inline code and comment anchors extend.
+                // Strictly inside a run: links and inline code extend too.
                 return Marks { inline: None, ..marks.clone() };
             }
             if range.start < offset && offset == range.end {
-                let mut m = typing_marks(marks);
-                // At a formatting boundary inside a comment, keep comment IDs shared by both sides.
-                if let Some((_, next)) = iter.peek() {
-                    for cid in &marks.comment_ids {
-                        if next.comment_ids.contains(cid) {
-                            m.comment_ids.push(cid.clone());
-                        }
-                    }
-                }
-                return m;
+                return typing_marks(marks);
             }
             if range.start >= offset {
                 if offset == 0 {
@@ -424,14 +390,13 @@ impl RichText {
     }
 }
 
-/// Marks inherited by newly typed text: links, code, inline objects and
-/// comment anchors don't extend past their edges.
+/// Marks inherited by newly typed text: links, code and inline objects don't extend.
 fn typing_marks(m: &Marks) -> Marks {
     Marks {
         link: None,
         code: false,
         inline: None,
-        comment_ids: vec![],
+        comments: vec![],
         ..m.clone()
     }
 }
@@ -442,6 +407,7 @@ pub enum Align {
     Left,
     Center,
     Right,
+    Justify,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -480,9 +446,14 @@ pub struct Table {
     pub header_rows: usize,
     /// The first column is a header column (标题列).
     pub header_col: bool,
+    /// 表注: one free-text line above the table, never numbered.
+    pub caption: Option<String>,
     /// A full rows × columns grid; slots hidden under a merged cell hold
     /// [`TableCell::covered`] (DocxXML simply omits them).
     pub rows: Vec<Vec<TableCell>>,
+    /// Columns set not to wrap (自动换行 off): their text keeps to one line, cut with an ellipsis.
+    /// Empty when every column wraps, else one per column (`repair` keeps it so).
+    pub nowrap: Vec<bool>,
 }
 
 impl Table {
@@ -491,6 +462,22 @@ impl Table {
 
     pub fn ncols(&self) -> usize {
         self.col_widths.len()
+    }
+
+    /// Column `c` keeps its text to one line.
+    pub fn nowrap(&self, c: usize) -> bool {
+        self.nowrap.get(c) == Some(&true)
+    }
+
+    /// Sets 自动换行 for columns `cols`.
+    pub fn set_nowrap(&mut self, cols: impl IntoIterator<Item = usize>, nowrap: bool) {
+        self.nowrap.resize(self.ncols(), false);
+        for c in cols { if let Some(x) = self.nowrap.get_mut(c) { *x = nowrap; } }
+        self.tidy_nowrap();
+    }
+
+    fn tidy_nowrap(&mut self) {
+        if self.nowrap.contains(&true) { self.nowrap.resize(self.ncols(), false) } else { self.nowrap.clear() }
     }
 
     /// A table nobody has sized: every column still at `DEFAULT_WIDTH`. It fills the text column
@@ -576,6 +563,7 @@ impl Table {
             }
         }
         self.header_rows = self.header_rows.min(nrows);
+        self.tidy_nowrap();
     }
 
     /// Visible cells as `(top, left, rowspan, colspan, cell)`.
@@ -633,6 +621,7 @@ impl Table {
         });
         let cells = cells.collect();
         self.col_widths.insert(at, Self::DEFAULT_WIDTH);
+        if !self.nowrap.is_empty() { self.nowrap.insert(at.min(self.nowrap.len()), false); }
         self.put_cells(nrows, cells);
     }
 
@@ -666,6 +655,7 @@ impl Table {
         });
         let cells = cells.collect();
         self.col_widths.drain(a..b);
+        if !self.nowrap.is_empty() { self.nowrap.drain(a.min(self.nowrap.len())..b.min(self.nowrap.len())); }
         self.put_cells(nrows, cells);
     }
 
@@ -681,6 +671,7 @@ impl Table {
     pub fn move_cols(&mut self, range: std::ops::Range<usize>, to: usize) {
         let order = reordered(self.col_widths.len(), range, to);
         self.col_widths = order.iter().map(|&i| self.col_widths[i]).collect();
+        if !self.nowrap.is_empty() { self.nowrap.resize(order.len(), false); self.nowrap = order.iter().map(|&i| self.nowrap[i]).collect(); }
         for row in &mut self.rows {
             *row = permute(std::mem::take(row), &order);
         }
@@ -798,9 +789,12 @@ pub enum BlockKind {
     Ordered { seq: Option<u32> },
     Todo { done: bool },
     /// `show_code`: a Mermaid block shows its source instead of the diagram
-    /// (`view="code"`). Kept for a future renderer: the app draws no diagrams
-    /// yet, so every Mermaid block shows its code.
-    Code { lang: String, caption: Option<String>, wrap: bool, show_code: bool },
+    /// (`view="code"`; the diagram is the default, see src/mermaid.rs).
+    /// `raw`: an HTML block of a Markdown file (`<div>`, `<details>`, a JSX `<Note>`,
+    /// MDX's `import` / `export` lines), its source shown here and written back as it
+    /// is, without a fence (DocxXML `md-raw="true"`).
+    /// `lines`: the line-number gutter shows (the default; off is `line-numbers="false"`).
+    Code { lang: String, caption: Option<String>, wrap: bool, show_code: bool, raw: bool, lines: bool },
     Quote,
     Callout {
         emoji: String,
@@ -824,6 +818,10 @@ pub enum BlockKind {
         /// Visible part as [left, top, right, bottom] fractions of the full
         /// image (the `image.crop` attribute); None: uncropped.
         crop: Option<[f32; 4]>,
+        /// Its width as a share of the column it is in (0–1, `width-ratio`): set by 25 / 50 / 75 /
+        /// 100%, so it keeps that share on a phone and as the window changes. `width`/`height`
+        /// still say the size it was set at, for what reads only those. See `picture`.
+        share: Option<f32>,
     },
     Table(Table),
     Grid,
@@ -845,7 +843,29 @@ pub enum BlockKind {
     Raw { tag: String, xml: String },
 }
 
+/// 设置 › 编辑 › 代码块自动换行: whether a code block made now (typed, inserted, pasted, imported,
+/// read from a Markdown file, which can't say) wraps its long lines. One a document already keeps
+/// says for itself.
+static CODE_WRAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_code_wrap(on: bool) {
+    CODE_WRAP.store(on, Ordering::Relaxed);
+    #[cfg(test)]
+    CODE_WRAP_HERE.with(|c| c.set(on));
+}
+#[cfg(not(test))]
+pub fn code_wrap() -> bool { CODE_WRAP.load(Ordering::Relaxed) }
+// Tests run side by side: each its own.
+#[cfg(test)]
+thread_local! { static CODE_WRAP_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+#[cfg(test)]
+pub fn code_wrap() -> bool { CODE_WRAP_HERE.with(|c| c.get()) }
+
 impl BlockKind {
+    /// A new code block in `lang`, wrapping as 设置 says (`code_wrap`).
+    pub fn code(lang: impl Into<String>) -> BlockKind {
+        BlockKind::Code { lang: lang.into(), caption: None, wrap: code_wrap(), show_code: false, raw: false, lines: true }
+    }
+
     /// Blocks that own a rich-text line that the caret can enter.
     pub fn has_text(&self) -> bool {
         matches!(
@@ -883,11 +903,6 @@ impl BlockKind {
             self,
             BlockKind::Text | BlockKind::Heading { .. } | BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. } | BlockKind::Quote
         )
-    }
-
-    /// Blocks that can carry a block-level comment (`comment-ids`).
-    pub fn takes_comment(&self) -> bool {
-        !matches!(self, BlockKind::Raw { .. } | BlockKind::Column { .. })
     }
 }
 
@@ -973,8 +988,9 @@ pub struct Block {
     /// Collapsed (`folded="true"`): hides children, and for a heading its
     /// section too.
     pub folded: bool,
-    /// Block-level comment thread IDs (`comment-ids` on the block's tag).
-    pub comment_ids: Vec<String>,
+    /// 评论 on the whole block, for blocks without text a comment could mark
+    /// (an image, a code block, a board …): thread ids, sorted (`comment-ids`).
+    pub comments: Vec<String>,
 }
 
 impl Block {
@@ -987,7 +1003,7 @@ impl Block {
             bg: None,
             children: vec![],
             folded: false,
-            comment_ids: vec![],
+            comments: vec![],
         }
     }
 
@@ -1000,17 +1016,11 @@ impl Block {
         self
     }
 
-    /// Deep clone with fresh ids (used for paste / duplicate), stripping comment
-    /// anchors so pasted copies never alias existing threads.
+    /// Deep clone with fresh ids (used for paste / duplicate).
     pub fn fresh_ids(&self) -> Block {
         let mut b = self.clone();
         fn walk(b: &mut Block) {
             b.id = BlockId::new();
-            b.comment_ids.clear();
-            if b.text.runs.iter().any(|r| !r.marks.comment_ids.is_empty()) {
-                let len = b.text.len();
-                b.text.update_marks(0..len, |m| m.comment_ids.clear());
-            }
             for c in &mut b.children {
                 walk(c);
             }
@@ -1036,8 +1046,13 @@ pub struct Document {
     pub icon: Option<String>,
     pub cover: Option<Cover>,
     pub blocks: Vec<Block>,
-    /// Document comment threads (`<comments>` at the end of DocxXML).
-    pub comments: Vec<CommentThread>,
+    /// 属性: the front matter's YAML, its lines between the `---`s (`props`).
+    /// None: the page has no say — a Markdown file keeps what it has on disk;
+    /// `Some("")`: none.
+    pub props: Option<String>,
+    /// 评论: the discussion threads, oldest first (`comments.rs`). Their anchors
+    /// are in the text (`Marks::comments`, `Block::comments`).
+    pub comments: Vec<crate::comments::Thread>,
 }
 
 /// 封面: a local image plus `offset_ratio_x/y` (0 = centred).
@@ -1055,6 +1070,7 @@ impl Default for Document {
             icon: None,
             cover: None,
             blocks: vec![Block::text("")],
+            props: None,
             comments: vec![],
         }
     }
@@ -1097,50 +1113,30 @@ impl Document {
         self.title.is_empty()
             && self.icon.is_none()
             && self.cover.is_none()
-            && self.comments.is_empty()
-            && matches!(self.blocks.as_slice(), [b] if matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty() && b.comment_ids.is_empty())
-    }
-
-    /// First block carrying an anchor (block-level or inline) for `thread_id`,
-    /// in document order.
-    pub fn comment_anchor(&self, thread_id: &str) -> Option<BlockId> {
-        let mut found = None;
-        self.for_each_block(|b| {
-            if found.is_some() { return; }
-            if b.comment_ids.iter().any(|c| c == thread_id)
-                || b.text.runs.iter().any(|r| r.marks.comment_ids.iter().any(|c| c == thread_id))
-            {
-                found = Some(b.id);
-            }
-        });
-        found
-    }
-
-    /// Document-order rank of every anchored comment thread (block or inline).
-    pub fn comment_positions(&self) -> std::collections::HashMap<String, (usize, BlockId)> {
-        let mut out = std::collections::HashMap::new();
-        let mut ord = 0usize;
-        self.for_each_block(|b| {
-            let here = ord;
-            ord += 1;
-            for cid in &b.comment_ids {
-                out.entry(cid.clone()).or_insert((here, b.id));
-            }
-            for r in &b.text.runs {
-                for cid in &r.marks.comment_ids {
-                    out.entry(cid.clone()).or_insert((here, b.id));
-                }
-            }
-        });
-        out
-    }
-
-    /// Count of unresolved comment threads in this document.
-    pub fn open_comment_count(&self) -> usize {
-        self.comments.iter().filter(|t| !t.resolved).count()
+            && matches!(self.blocks.as_slice(), [b] if matches!(b.kind, BlockKind::Text) && b.text.is_empty() && b.children.is_empty())
     }
 
     /// Plain text of the whole document (for search and snippets).
+    /// Its tags: its 属性's `tags`, then the `#标签` in its text (code and
+    /// links aside), each once (`props::tags`, `props::body_tags`).
+    pub fn tags(&self) -> Vec<String> {
+        let mut out = self.props.as_deref().map(crate::props::tags).unwrap_or_default();
+        fn walk(blocks: &[Block], out: &mut Vec<String>) {
+            for b in blocks {
+                if !matches!(b.kind, BlockKind::Code { .. }) && b.text.text.contains('#') {
+                    for (r, m) in b.text.spans() { if !m.code && m.link.is_none() { crate::props::body_tags(&b.text.text[r], out) } }
+                }
+                walk(&b.children, out);
+                if let BlockKind::Table(t) = &b.kind { for c in t.rows.iter().flatten() { walk(&c.blocks, out) } }
+            }
+        }
+        walk(&self.blocks, &mut out);
+        out
+    }
+
+    /// The other names `[[…]]` finds it by (`props::aliases`).
+    pub fn aliases(&self) -> Vec<String> { self.props.as_deref().map(crate::props::aliases).unwrap_or_default() }
+
     pub fn plain_text(&self) -> String {
         let mut out = String::new();
         fn walk(blocks: &[Block], out: &mut String) {
@@ -1172,6 +1168,20 @@ impl Document {
         }
         walk(&self.blocks, &mut out);
         out
+    }
+
+    /// `for_each_block`, able to change them.
+    pub fn for_each_block_mut(&mut self, mut f: impl FnMut(&mut Block)) {
+        fn walk(blocks: &mut [Block], f: &mut dyn FnMut(&mut Block)) {
+            for b in blocks {
+                f(b);
+                walk(&mut b.children, f);
+                if let BlockKind::Table(t) = &mut b.kind {
+                    t.rows.iter_mut().flatten().for_each(|cell| walk(&mut cell.blocks, f));
+                }
+            }
+        }
+        walk(&mut self.blocks, &mut f);
     }
 
     /// Visit every block in document order, including table cells.
@@ -1325,19 +1335,6 @@ mod tests {
     }
 
     #[test]
-    fn comment_marks_extend_across_inner_format_boundaries_only() {
-        let mut t = RichText::plain("ab cd ef");
-        t.update_marks(3..5, |m| m.bold = true);
-        // Comment spans "ab cd" (plain "ab " + bold "cd").
-        t.update_marks(0..5, |m| m.comment_ids.push("c1".into()));
-        // Outer left edge (0) and outer right edge (5) do not extend.
-        assert!(t.marks_at(0).comment_ids.is_empty());
-        assert!(t.marks_at(5).comment_ids.is_empty());
-        // Formatting boundary between plain "ab " and bold "cd" at offset 3 stays inside c1.
-        assert_eq!(t.marks_at(3).comment_ids, vec!["c1"]);
-    }
-
-    #[test]
     fn unsized_tables_fill_their_column() {
         let mut t = grid(2, 3);
         assert!(t.fits());
@@ -1349,11 +1346,30 @@ mod tests {
         assert_eq!(t.widths_in(700.), vec![100., 160., 100.], "a sized table keeps its widths");
     }
 
+    /// 自动换行 follows its column through inserts, deletes and moves, and an all-wrapping table keeps none.
+    #[test]
+    fn nowrap_follows_its_column() {
+        let mut t = grid(2, 3);
+        t.set_nowrap([1], true);
+        assert_eq!(t.nowrap, vec![false, true, false]);
+        t.insert_col(0);
+        assert!(t.nowrap(2) && !t.nowrap(1));
+        t.move_cols(2..3, 0);
+        assert!(t.nowrap(0));
+        assert_eq!(t.nowrap.len(), 4);
+        t.delete_cols(0..1);
+        assert!(t.nowrap.is_empty(), "every column wraps: nothing kept");
+        t.set_nowrap(0..9, true);
+        assert_eq!(t.nowrap, vec![true; 3]);
+        t.set_nowrap(0..3, false);
+        assert!(t.nowrap.is_empty());
+    }
+
     fn grid(nr: usize, nc: usize) -> Table {
         let rows = (0..nr)
             .map(|r| (0..nc).map(|c| TableCell { blocks: vec![Block::text(&format!("{r}{c}"))], ..TableCell::empty() }).collect())
             .collect();
-        Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, rows }
+        Table { col_widths: vec![100.; nc], header_rows: 0, header_col: false, caption: None, rows, nowrap: vec![] }
     }
 
     fn text(t: &Table, r: usize, c: usize) -> String {

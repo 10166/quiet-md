@@ -365,6 +365,8 @@ pub(crate) fn save(v: &mut TableView, cx: &mut Context<TableView>) {
     match store.save_editor(&id, &doc) {
         Ok(meta) => {
             if let Some(o) = v.notes.open.as_mut() { o.dirty = false; }
+            // changed outside since it was read: the save merged the two, the editor takes the merge
+            if let Ok(Some(m)) = store.with(Some(&id), |s| Ok(s.take_outside_merge(&id))) { editor.update(cx, |e, cx| e.receive_external(&m.doc, cx)); }
             editor.update(cx, |e, _| e.modified = meta.modified);
             // the cell follows the file; the index is put right at once so the cell never reads 找不到笔记 in between
             if let Some(h) = v.notes.place.clone() {
@@ -421,7 +423,7 @@ enum Choice { New, Note(String) }
 /// notes whose titles have it, by title.
 fn choices(index: &HashMap<String, NoteInfo>, query: &str, new: bool) -> Vec<Choice> {
     let query = query.trim().to_lowercase();
-    let mut notes: Vec<(&String, &NoteInfo)> = index.iter().filter(|(_, n)| query.is_empty() || n.title.to_lowercase().contains(&query)).collect();
+    let mut notes: Vec<(&String, &NoteInfo)> = index.iter().filter(|(_, n)| query.is_empty() || (n.title.to_lowercase().contains(&query) || fdl_core::spell::matches(&n.title, &query))).collect();
     notes.sort_by(|a, b| field::text_cmp(&a.1.title, &b.1.title).then(a.0.cmp(b.0)));
     new.then_some(Choice::New).into_iter().chain(notes.into_iter().take(200).map(|(rel, _)| Choice::Note(rel.clone()))).collect()
 }
@@ -445,7 +447,7 @@ fn take(v: &mut TableView, cell: CellId, c: Choice, window: &mut Window, cx: &mu
 
 /// Enter in the picker's search box.
 pub(crate) fn pick_first(v: &mut TableView, cell: CellId, new: bool, window: &mut Window, cx: &mut Context<TableView>) {
-    let query = v.aux.read(cx).text.clone();
+    let query = v.aux.read(cx).query().into_owned();
     let rows = choices(&v.notes.index, &query, new);
     if let Some(c) = first(&rows, &query).cloned() { take(v, cell, c, window, cx); }
 }
@@ -453,7 +455,7 @@ pub(crate) fn pick_first(v: &mut TableView, cell: CellId, new: bool, window: &mu
 /// The library's documents, narrowed by what is typed; a click points the cell at one. Opened from an
 /// empty cell, 新建笔记 heads the list.
 pub(crate) fn pick_popup(v: &TableView, rec: RecId, fid: FieldId, new: bool, cx: &Context<TableView>) -> AnyElement {
-    let query = v.aux.read(cx).text.clone();
+    let query = v.aux.read(cx).query().into_owned();
     let rows = choices(&v.notes.index, &query, new);
     let hit = first(&rows, &query).cloned();
     let mut list = crate::design::scroll::make_room(div().id("tb-note-list").max_h(px(320.)).overflow_y_scroll().track_scroll(&crate::design::scroll::handle("tb-note-list")).flex().flex_col(), "tb-note-list", crate::design::menu::PAD);
@@ -544,7 +546,7 @@ pub(crate) fn pane(v: &TableView, rec: RecId, cx: &Context<TableView>) -> Option
     let sep = || div().mx(px(3.)).flex_none().child(icon("chevron-right", 12., Theme::icon()));
     let crumbs = div().h(px(20.)).min_w_0().overflow_hidden().flex().items_center().text_size(px(13.)).line_height(px(20.))
         .child(div().id("tb-note-crumb").flex_none().max_w(px(200.)).px(px(4.)).rounded(px(4.)).overflow_hidden().whitespace_nowrap().text_ellipsis()
-            .text_color(Theme::text_caption()).cursor_pointer().hover(|s| s.text_color(crate::theme::Theme::primary_500())).child(ui_text(table))
+            .text_color(Theme::text_caption()).cursor_control().hover(|s| s.text_color(crate::theme::Theme::primary_500())).child(ui_text(table))
             .on_click(cx.listener(|v, _, window, cx| record::close(v, window, cx))))
         .child(sep())
         .child(div().min_w_0().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(Theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(ui_text(title)));
@@ -586,6 +588,15 @@ fn owned(v: &TableView, records: &[RecId], fields: &[FieldId], cx: &App) -> Vec<
 /// Delete records. Notes of theirs that are the table's own are asked about first.
 pub(crate) fn remove_records(v: &mut TableView, ids: Vec<RecId>, window: &mut Window, cx: &mut Context<TableView>) {
     if ids.is_empty() { return; }
+    // a 文件夹表's rows are its pages: they go to the 回收站, asked first
+    if v.state.read(cx).folder.is_some() {
+        let (tid, n) = (v.table, ids.len());
+        let body = crate::localized_format!("{} 篇文档会移进回收站，可以在回收站里恢复。", "{} documents go to the Trash; they can be restored from there.", n);
+        if v.expanded.is_some_and(|r| ids.contains(&r)) { v.expanded = None; }
+        v.rows_sel.clear();
+        v.sel = None;
+        return v.ask_then(crate::settings::tr("删除文档", "Delete documents"), body, cx, move |d| { d.remove_records(tid, &ids); });
+    }
     refresh(v, cx);
     let notes = owned(v, &ids, &[], cx);
     if notes.is_empty() { return finish(v, ids, vec![], false, window, cx); }
@@ -739,7 +750,8 @@ pub(crate) fn ask(v: &TableView, window: &mut Window, cx: &Context<TableView>) -
             .child(crate::design::Button::destructive("tb-note-ask-all").label(label("一起删除")).on_click(cx.listener(move |v, _, window, cx| finish(v, records.clone(), fields.clone(), true, window, cx)))));
     Some(deferred(anchored().position(point(px(0.), px(0.))).child(
         crate::design::scrim().id("tb-note-ask-scrim").occlude().relative().w(vp.width).h(vp.height)
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, cx| { v.notes.ask = None; cx.notify(); }))
+            // an alert closes by its buttons and Esc only (Radix's AlertDialog): a press outside does nothing
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(crate::design::Dialog::alert("tb-note-ask").w(px(420.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .title(label(if a.fields.is_empty() { "删除记录" } else { "删除字段/列" }))

@@ -8,17 +8,33 @@
 //! - [`SyncRemote`]: what sync needs of a remote. [`GitHub`] is the real one,
 //!   [`FakeRemote`] an in-memory one for tests and UI work.
 //! - [`engine`]: one [`sync`](engine::sync) of a folder against a remote.
+//! - [`Gh`]: a mirror's GitHub repository and credential through an installed
+//!   GitHub CLI, for `quiet sync mirror`; no process is started per commit.
+//! - [`cloud`]: Quiet's own hosted sync (docs/design/cloud-sync.md): the
+//!   object format, the API's types, [`cloud::QuietCloud`] and an in-memory
+//!   server, [`cloud::FakeCloud`].
 
+pub mod cloud;
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 mod curl;
 pub mod engine;
 mod fake;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+mod gh;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+pub mod proxy;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+mod ureq_http;
 mod github;
 mod tar;
 
 #[cfg(not(any(target_family = "wasm", target_os = "ios")))]
 pub use curl::CurlHttp;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+pub use ureq_http::UreqHttp;
 pub use fake::FakeRemote;
+#[cfg(not(any(target_family = "wasm", target_os = "ios")))]
+pub use gh::{Gh, GhCommand, GhRepo, GhStatus, SystemGh};
 pub use github::GitHub;
 
 /// A commit's or blob's id: 40 hex digits.
@@ -38,8 +54,16 @@ pub enum Error {
     Rejected,
     /// Too many requests; `reset` is when it lifts (Unix seconds), when known.
     RateLimited { reset: Option<u64> },
+    /// The account's space or a size limit is used up (cloud sync): the
+    /// message says which, for the interface to put in plain words.
+    Quota(String),
+    /// The service no longer speaks this app's protocol: update Quiet.
+    Upgrade,
     /// The folder on this device could not be read or written.
     Local(String),
+    /// An end-to-end encrypted folder this device can't open (no keys here yet, or no longer on the
+    /// device list): unlock it (pair, or the recovery key). Not a sign-in problem; nothing to retry.
+    Locked(String),
     Other(String),
 }
 
@@ -47,11 +71,14 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Error::Offline(m) => write!(f, "offline: {m}"),
+            Error::Locked(m) => write!(f, "end-to-end encrypted, locked here: {m}"),
             Error::Auth(m) => write!(f, "not signed in or not allowed: {m}"),
             Error::NotFound(m) => write!(f, "not found: {m}"),
             Error::Rejected => write!(f, "the branch moved: pull first"),
             Error::RateLimited { reset: Some(t) } => write!(f, "rate limited until {t}"),
             Error::RateLimited { reset: None } => write!(f, "rate limited"),
+            Error::Quota(m) => write!(f, "out of space: {m}"),
+            Error::Upgrade => write!(f, "update Quiet to keep syncing"),
             Error::Local(m) => write!(f, "this device: {m}"),
             Error::Other(m) => write!(f, "{m}"),
         }
@@ -88,7 +115,23 @@ impl Response {
 /// ([`Error::Offline`] / [`Error::Other`]); any status is a response.
 pub trait Http {
     fn send(&self, req: Request) -> Result<Response>;
+    /// [`send`](Self::send), told how many bytes of the body have gone out as they go (where the client can tell; else all at the end).
+    fn send_counted(&self, req: Request, sent: &dyn Fn(u64)) -> Result<Response> {
+        let n = req.body.as_ref().map_or(0, |b| b.len() as u64);
+        let r = self.send(req)?;
+        sent(n);
+        Ok(r)
+    }
+    /// [`send_counted`](Self::send_counted), given up as soon as `stop` is set (the person paused):
+    /// where the client can, in the middle of the body going out or coming in.
+    fn send_until(&self, req: Request, sent: &dyn Fn(u64), stop: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Response> {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) { return Err(Error::Offline(PAUSED.into())) }
+        self.send_counted(req, sent)
+    }
 }
+
+/// The error of a request given up because the person paused ([`Http::send_until`]).
+pub const PAUSED: &str = "paused";
 
 /// A file a commit changed (compare `from...to`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +157,10 @@ pub struct Entry {
 
 /// What sync needs of a remote: one branch of one repository, read and
 /// moved forward a commit at a time. Paths are relative, with `/`.
+/// How far a push has got: files whose contents are all up (or were there already), and bytes, each of all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sent { pub files: (u64, u64), pub bytes: (u64, u64) }
+
 pub trait SyncRemote {
     /// The branch's head; None when the branch (or the whole repository) is empty.
     fn head(&self, branch: &str) -> Result<Option<Sha>>;
@@ -122,13 +169,35 @@ pub trait SyncRemote {
     /// Every file in a commit (regular files only: no links, no submodules).
     fn tree(&self, commit: &str) -> Result<Vec<Entry>>;
     fn blob(&self, sha: &str) -> Result<Vec<u8>>;
-    /// Every file in a commit with its contents, in one go (a new device's first download).
+    /// Every file in a commit with its contents, in one go (a small library's export; a
+    /// first download goes by [`tree`](Self::tree) and [`blobs`](Self::blobs) instead).
     fn snapshot(&self, commit: &str) -> Result<Vec<(String, Vec<u8>)>>;
+    /// Several small blobs at once (a first download's batch); one by one unless the remote can do better.
+    fn blobs(&self, shas: &[Sha]) -> Result<std::collections::HashMap<Sha, Vec<u8>>> {
+        shas.iter().map(|s| Ok((s.clone(), self.blob(s)?))).collect()
+    }
+    /// The batch a first download will ask [`blobs`](Self::blobs) for next, told as soon as the
+    /// one before it has come: a remote that can fetches it while that one is being written.
+    fn prefetch(&self, _shas: &[Sha]) {}
+    /// A blob handed to `part` in pieces (a large file chunk by chunk, never whole in
+    /// memory), checked against its id before the last piece returns.
+    fn blob_parts(&self, sha: &str, part: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> { part(&self.blob(sha)?) }
     /// A commit on top of `parent` (None: the branch's first) with `changes`
     /// (contents, or None to remove) over the parent's files, and the branch
     /// moved to it without force. [`Error::Rejected`] when the branch is no
     /// longer at `parent`.
     fn commit(&self, branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str) -> Result<Sha>;
+    /// [`commit`](Self::commit) in small requests, told after each how far the upload has got (a first upload's progress).
+    fn commit_sent(&self, branch: &str, parent: Option<&str>, changes: &[(String, Option<Vec<u8>>)], message: &str, _sent: &dyn Fn(Sent)) -> Result<Sha> { self.commit(branch, parent, changes, message) }
+    /// The messages of the commits after `from` up to `to`, newest first
+    /// (for their trailers, [`engine::KEPT_MINE`]); empty where not known.
+    fn messages(&self, _from: &str, _to: &str) -> Result<Vec<String>> { Ok(vec![]) }
+    /// The id of the commit the last [`commit`](Self::commit) made (or tried to: its answer may
+    /// have been lost after the remote took it), where the remote knows it before the answer.
+    fn tried(&self) -> Option<Sha> { None }
+    /// Whether `commit` is `head` or one of its ancestors, looking back no further than `since`
+    /// (an ancestor of both); false where the remote can't tell.
+    fn descends(&self, head: &str, commit: &str, _since: Option<&str>) -> Result<bool> { Ok(head == commit) }
 }
 
 /// Git's id for a file's contents (`git hash-object`), so a file on disk can

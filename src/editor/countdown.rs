@@ -14,6 +14,7 @@ use crate::editor_ui::{TipExt, ToastKind, icon};
 use crate::design::{self as design, Button, ButtonSize, Checkbox, Field, FieldSize, MenuItem, Popover, Radio, color, menu as dmenu};
 use gpui::{prelude::FluentBuilder, *};
 use web_time::Instant;
+use crate::design::Pointer;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -49,13 +50,17 @@ fn hex(s: &str) -> Hsla {
     u32::from_str_radix(s.trim_start_matches('#'), 16).map(theme::c).unwrap_or(theme::c(craft::old::O500))
 }
 
-/// The fill behind the white figures: the colour as drawn in the light look; in the dark not
-/// mirrored light (white on the mirrored blue read 2.1:1) but that same vivid colour, lowered until
-/// the white reads 4.5:1 under the 15% white wash too (about 6.6:1 bare).
-fn tile(s: &str) -> Hsla {
-    if !crate::theme::dark() { return hex(s) }
-    crate::theme::under_white(crate::theme::light(|| hex(s)), 6.)
-}
+/// The fill behind the white figures: the colour as the light look draws it, lowered in OKLab
+/// lightness (hue and chroma kept) until the white reads. In the dark not mirrored light (white on
+/// the mirrored blue read 2.1:1) but that vivid colour, until the white reads 4.5:1 under the 15%
+/// white wash too (about 6.6:1 bare). In the light look the large figures (26pt bold) need 3:1 under
+/// the wash (about 3.6:1 bare): the Feishu look's pastel swatches and Craft's yellow and grey carried
+/// white at 1.1–2.5:1 (a user's report, 12-12).
+fn tile(s: &str) -> Hsla { tile_of(crate::theme::light(|| hex(s))) }
+fn tile_of(fill: Hsla) -> Hsla { crate::theme::under_white(fill, if crate::theme::dark() { 6. } else { 3.6 }) }
+/// The units under the tiles and the colons between them, in the tile's colour on the page: 4.5:1
+/// (lifted in the dark, lowered in the light, where a pastel unit all but vanished on white).
+fn unit_of(tile: Hsla) -> Hsla { if crate::theme::dark() { crate::theme::lift(tile, 4.5) } else { crate::theme::under_white(tile, 4.5) } }
 
 /// Selection and focus: the accent.
 fn accent() -> Hsla {
@@ -133,7 +138,9 @@ pub(super) struct CdUi {
     bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     /// The duration list, then the time panel's hour and minute columns.
     lists: [ScrollHandle; 3],
-    _tick: Task<()>,
+    /// Runs only while a countdown is on screen (#497): drawing one starts it (`R::countdown`).
+    ticking: Rc<std::cell::Cell<bool>>,
+    tick: RefCell<Option<Task<()>>>,
 }
 
 impl CdUi {
@@ -176,14 +183,6 @@ impl CdUi {
                 })
             })
             .collect();
-        let tick = cx.spawn(async |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                if this.update(cx, |e, cx| e.tick_countdowns(cx)).is_err() {
-                    break;
-                }
-            }
-        });
         let ui = CdUi {
             hover: None,
             palette: None,
@@ -196,7 +195,8 @@ impl CdUi {
             last: HashMap::new(),
             bounds: Rc::default(),
             lists: std::array::from_fn(|_| ScrollHandle::new()),
-            _tick: tick,
+            ticking: Rc::default(),
+            tick: RefCell::new(None),
         };
         (ui, subs)
     }
@@ -228,15 +228,37 @@ impl R<'_> {
         let now = crate::time::now_ms();
         if !self.ghost {
             ed.cd.drawn.borrow_mut().insert(id, Instant::now());
+            if !ed.cd.ticking.replace(true) {
+                let ticking = ed.cd.ticking.clone();
+                *ed.cd.tick.borrow_mut() = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(250)).await;
+                        // stops once no countdown was drawn for a while (scrolled away, deleted)
+                        if !this.update(cx, |e, cx| e.tick_countdowns(cx)).unwrap_or(false) {
+                            break;
+                        }
+                    }
+                    ticking.set(false);
+                }));
+            }
         }
         let left = c.remaining(now);
         let parts = [left / 86_400, left / 3600 % 24, left / 60 % 60, left % 60];
         let color = tile(&c.color);
-        let unit = crate::theme::lift(color, 4.5);
+        let unit = unit_of(color);
         let progress = if c.duration > 0. { (left as f32 / c.duration as f32).clamp(0., 1.) } else { 0. };
         let menu_on = matches!(&ed.menu, Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) if *block == id);
         let selected = !menu_on && self.selected.contains(&id);
 
+        // `.wave-wrapper`: a white 15% wash over the boxes, its top falling
+        // from above the boxes (all the time left) to their foot (none). Each box
+        // carries its own, so the gaps under the colons stay the page's colour
+        // (one across the row read as grey bars between the boxes in the dark).
+        let top = 49. - 60. * progress;
+        let wash = || {
+            div().absolute().left_0().right_0().top(px(top.max(0.))).bottom_0().rounded_b(px(RADIUS))
+                .when(top <= 0., |d| d.rounded_t(px(RADIUS))).bg(theme::rgbaf(255, 255, 255, 0.15))
+        };
         let mut content = div().relative().w(px(256.)).h(px(74.)).whitespace_nowrap();
         for (i, v) in parts.iter().enumerate() {
             content = content.child(
@@ -253,7 +275,9 @@ impl R<'_> {
                         .text_size(px(26.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(gpui::white())
-                        .child(format!("{v:02}")),
+                        .relative()
+                        .child(format!("{v:02}"))
+                        .child(wash()),
                 )
                 .child(div().mt(px(4.)).text_size(px(13.)).line_height(px(20.)).text_color(unit).child(crate::settings::text(UNITS[i]))),
             );
@@ -275,19 +299,6 @@ impl R<'_> {
                     .child(":"),
             );
         }
-        // `.wave-wrapper`: a white 15% wash over the boxes, its top falling
-        // from above the boxes (all the time left) to their foot (none).
-        let top = 49. - 60. * progress;
-        content = content.child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(px(52.))
-                .overflow_hidden()
-                .child(div().absolute().left_0().right_0().top(px(top)).bottom_0().bg(theme::rgbaf(255, 255, 255, 0.15))),
-        );
 
         let tools = !self.ghost && !ed.read_only && (ed.cd.hover == Some(id) || ed.cd.palette == Some(id));
         let tool = |key: &'static str, name: &'static str| Button::ghost((key, id.0)).sized(ButtonSize::Xs).icon(name);
@@ -329,7 +340,7 @@ impl R<'_> {
                         .justify_center()
                         .border_2()
                         .rounded(px(6.))
-                        .cursor_pointer()
+                        .cursor_control()
                         .when(active, |d| d.border_color(accent()).bg(crate::theme::raised(gpui::white())))
                         .when(!active, |d| d.border_color(sw).bg(sw).hover(|s| s.border_color(rim_hover()).bg(crate::theme::raised(gpui::white()))))
                         .child(div().size(px(16.)).rounded(px(4.)).bg(sw))
@@ -431,11 +442,13 @@ impl Editor {
 
     /// Redraws on-screen countdowns when a digit changes, and shows
     /// 倒计时已结束 when one reaches zero.
-    fn tick_countdowns(&mut self, cx: &mut Context<Self>) {
+    /// False once no countdown was drawn for a while: the tick stops until one is drawn again.
+    fn tick_countdowns(&mut self, cx: &mut Context<Self>) -> bool {
         let now = crate::time::now_ms();
         let recent: Vec<BlockId> = {
             let mut drawn = self.cd.drawn.borrow_mut();
             drawn.retain(|_, t| t.elapsed() < Duration::from_secs(5));
+            if drawn.is_empty() { return false }
             drawn.iter().filter(|(_, t)| t.elapsed() < Duration::from_millis(1500)).map(|(id, _)| *id).collect()
         };
         let (mut dirty, mut ended) = (false, false);
@@ -454,6 +467,7 @@ impl Editor {
         if dirty {
             cx.notify();
         }
+        true
     }
 
     // ---- 倒计时设置
@@ -594,7 +608,7 @@ impl Editor {
                 .border_1()
                 .border_color(if active { accent() } else { Theme::line_border() })
                 .rounded(px(10.))
-                .when(!active, |d| d.cursor_pointer().hover(|s| s.border_color(rim_hover())))
+                .when(!active, |d| d.cursor_control().hover(|s| s.border_color(rim_hover())))
         };
         let title = |on: bool, label: &'static str| {
             div().flex().items_center().child(Radio::new(on)).child(div().ml(px(8.)).line_height(px(22.)).child(label))
@@ -613,7 +627,7 @@ impl Editor {
                 .relative()
                 .w(px(50.))
                 .overflow_hidden()
-                .cursor_pointer()
+                .cursor_control()
                 .child(div().w_full().child(self.cd.fields[i].clone()))
                 .child(track(bounds, key))
                 .when(by_date, |d| {
@@ -662,7 +676,7 @@ impl Editor {
             .disabled(!by_date)
             .relative()
             .w(px(278.))
-            .cursor_pointer()
+            .cursor_control()
             .child(track(bounds, "cd-stamp"))
             .child(
                 div()
@@ -709,7 +723,7 @@ impl Editor {
                     .id("cd-notify")
                     .flex()
                     .items_center()
-                    .cursor_pointer()
+                    .cursor_control()
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|e, _, _, cx| {
@@ -819,7 +833,7 @@ impl Editor {
                     .child(col(self, 2, 60, mm, cx));
                 (panel.into_any_element(), 113., 240.)
             }
-            Drop::Date => (self.cd_calendar(d, cx).into_any_element(), 278., 316.),
+            Drop::Date => (self.cd_calendar(d, cx).into_any_element(), crate::design::calendar::W, crate::design::calendar::H),
         };
         let x = f32::from(a.left()).min(f32::from(vp.width) - w - 8.).max(8.);
         let below = f32::from(a.bottom()) + 4.;
@@ -856,91 +870,46 @@ impl Editor {
 
     fn cd_calendar(&self, d: &Dialog, cx: &mut Context<Self>) -> impl IntoElement {
         let (vy, vm) = d.month;
-        let (ty, tm, td, _, _) = crate::time::civil(crate::time::now_ms() / 1000);
-        let first = crate::time::days_from_civil(vy, vm, 1);
-        let start = first - i64::from(crate::time::weekday(vy, vm, 1));
-        let nav = |key: &'static str, name: &'static str, delta: i32| {
-            Button::ghost(key)
-                .sized(ButtonSize::Xs)
-                .icon(name)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |e, _, _, cx| {
-                        if let Some(d) = &mut e.cd.dialog {
-                            let k = d.month.0 * 12 + i64::from(d.month.1) - 1 + i64::from(delta);
-                            d.month = (k.div_euclid(12), k.rem_euclid(12) as u32 + 1);
-                        }
-                        cx.notify();
-                    }),
-                )
-        };
-        let header = div()
-            .pt(px(15.))
-            .pr(px(15.))
-            .pb(px(10.))
-            .pl(px(23.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(div().text_size(px(13.)).line_height(px(22.)).font_weight(FontWeight::SEMIBOLD).child(crate::localized_format!("{vy}年 {vm}月", "{vy}-{vm:02}")))
-            .child(div().flex().gap(px(4.)).child(nav("cd-prev", "chevron-left", -1)).child(nav("cd-next", "chevron-right", 1)));
-        let mut weeks = div().mb(px(4.)).flex().justify_between();
-        for w in [crate::settings::text("一"), crate::settings::text("二"), crate::settings::text("三"), crate::settings::text("四"), crate::settings::text("五"), crate::settings::text("六"), crate::settings::text("日")] {
-            weeks = weeks.child(div().w(px(32.)).h(px(32.)).flex().items_center().justify_center().text_size(px(12.)).text_color(Theme::text_placeholder()).child(w));
-        }
-        let mut body = div().flex().flex_col().gap(px(4.)).child(weeks);
-        for r in 0..6 {
-            let mut row = div().flex().justify_between();
-            for c in 0..7 {
-                let day = start + r * 7 + c;
-                let (y, m, dd) = from_days(day);
-                let sel = (y, m, dd) == d.date;
-                let today = (y, m, dd) == (ty, tm, td);
-                let inside = (y, m) == (vy, vm);
-                // Day cells: radius 8; the chosen day on the accent, today in
-                // accent semibold, a grey hover.
-                row = row.child(
-                    div()
-                        .id(("cd-day", day as usize))
-                        .size(px(32.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(8.))
-                        .text_size(px(13.))
-                        .cursor_pointer()
-                        .text_color(if sel {
-                            gpui::white()
-                        } else if today {
-                            accent()
-                        } else if inside {
-                            Theme::text()
-                        } else {
-                            Theme::text_placeholder()
-                        })
-                        .when(sel, |d| d.bg(accent()).font_weight(FontWeight::SEMIBOLD))
-                        .when(today && !sel, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .when(!sel, |d| d.hover(|s| s.bg(Theme::fill_hover())))
-                        .child(dd.to_string())
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |e, _, _, cx| {
-                                if let Some(d) = &mut e.cd.dialog {
-                                    d.date = (y, m, dd);
-                                    d.drop = None;
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                );
-            }
-            body = body.child(row);
-        }
-        list_box("cd-calendar").w(px(278.)).child(header).child(div().px(px(15.)).pb(px(16.)).child(body))
+        let ent = cx.entity();
+        let cal = crate::design::Calendar::new("cd-cal", vy, vm).monday_first().selected(Some(d.date))
+            .on_month({ let ent = ent.clone(); move |y, m, _, cx| ent.update(cx, |e, cx| { if let Some(d) = &mut e.cd.dialog { d.month = (y, m) } cx.notify() }) })
+            .on_pick(move |day, _, cx| ent.update(cx, |e, cx| { if let Some(d) = &mut e.cd.dialog { d.date = day; d.month = (day.0, day.1); d.drop = None; } cx.notify() }));
+        list_box("cd-calendar").w(px(crate::design::calendar::W)).child(cal)
     }
 }
 
 /// The dropdown shell (`ud__select-dropdown`): a popover.
 pub(super) fn list_box(id: impl Into<ElementId>) -> Popover {
     Popover::new(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{tile_of, unit_of, HUES};
+    use gpui::{Hsla, Rgba};
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let l = |c: Hsla| { let Rgba { r, g, b, .. } = Rgba::from(c); let ch = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }; 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b) };
+        let (x, y) = (l(a), l(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+    /// Every preset in both looks, light and dark: the white figures read 3:1 under the 15% wash
+    /// (large text, WCAG), the units 4.5:1 on the page (12-12: yellow and grey were unreadable).
+    #[test]
+    fn presets_read_in_either_look() {
+        for dark in [false, true] {
+            crate::theme::with_dark(dark, || {
+                let page = crate::theme::adapt(gpui::white());
+                for h in HUES {
+                    for (look, fill) in [("feishu", crate::theme::light(|| crate::feishu_theme::callout_border_swatch(h))), ("craft", crate::theme::light(|| crate::theme::callout_border_swatch(h)))] {
+                        let t = tile_of(fill.unwrap());
+                        let Rgba { r, g, b, .. } = Rgba::from(t);
+                        let washed: Hsla = Rgba { r: r + (1. - r) * 0.15, g: g + (1. - g) * 0.15, b: b + (1. - b) * 0.15, a: 1. }.into();
+                        assert!(contrast(gpui::white(), washed) >= 3., "{look} {h} dark={dark}: figures {:.2}", contrast(gpui::white(), washed));
+                        let u = unit_of(t);
+                        assert!(contrast(u, page) >= 4.5, "{look} {h} dark={dark}: units {:.2}", contrast(u, page));
+                    }
+                }
+            });
+        }
+    }
 }

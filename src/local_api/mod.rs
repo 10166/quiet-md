@@ -2,13 +2,13 @@
 //! Disabled by default (zero threads, zero open ports). On WASM builds this
 //! module compiles to no-op stubs.
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(mobile, target_family = "wasm")))]
 pub mod bridge;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(mobile, target_family = "wasm")))]
 pub mod config;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(mobile, target_family = "wasm")))]
 pub mod http;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(mobile, target_family = "wasm")))]
 pub mod mcp;
 
 use gpui::*;
@@ -23,17 +23,17 @@ pub enum ServerStatus {
 pub fn init(cx: &mut App) { imp::init(cx); }
 pub fn shutdown(cx: &mut App) { imp::shutdown(cx); }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(mobile, target_family = "wasm")))]
 pub use imp::{apply_config, config, regenerate_token, status};
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(mobile, target_family = "wasm"))]
 mod imp {
     use super::*;
     pub fn init(_: &mut App) {}
     pub fn shutdown(_: &mut App) {}
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(mobile, target_family = "wasm")))]
 mod imp {
     use super::bridge::{handle_request, BridgeReq, GpuiBackend};
     use super::config::{self, LocalApiConfig};

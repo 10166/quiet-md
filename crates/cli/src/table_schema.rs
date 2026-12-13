@@ -210,6 +210,17 @@ impl Session {
         Ok(out)
     }
 
+    /// 复制字段: right after it, named `… 副本`, its cells copied where its type allows.
+    pub(crate) fn table_field_duplicate(&mut self, a: &Value) -> R<Value> {
+        let (k, tid) = self.open_table(a)?;
+        let fid = field_of(self.tab(k, tid), need(a, "field")?)?.id;
+        let made = self.tables[k].doc.duplicate_field(tid, fid).ok_or_else(|| fail("not_found", "no such field"))?;
+        let t = self.tab(k, tid);
+        let (name, ty) = t.field(made).map(|f| (f.name.clone(), f.ty.key().to_string())).unwrap_or_default();
+        self.tables[k].log.push(format!("+ field {name} (a copy)"));
+        Ok(json!({ "src": self.tables[k].src, "added": name, "type": ty }))
+    }
+
     pub(crate) fn table_field_delete(&mut self, a: &Value) -> R<Value> {
         let (k, tid) = self.open_table(a)?;
         let t = self.tab(k, tid);
@@ -255,6 +266,7 @@ impl Session {
             if !o.sorts.is_empty() { v["sort"] = json!(o.sorts.iter().map(|s| sort_text(t, s)).collect::<Vec<_>>()); }
             if !o.groups.is_empty() { v["group"] = json!(o.groups.iter().map(|s| sort_text(t, s)).collect::<Vec<_>>()); }
             if !o.hidden.is_empty() { v["hidden"] = json!(t.ordered_fields(w).iter().filter(|f| o.hidden.contains(&f.id)).map(|f| f.name.as_str()).collect::<Vec<_>>()); }
+            if !o.nowrap.is_empty() { v["nowrap"] = json!(t.ordered_fields(w).iter().filter(|f| o.nowrap.contains(&f.id)).map(|f| f.name.as_str()).collect::<Vec<_>>()); }
             if !o.order.is_empty() { v["order"] = json!(t.ordered_fields(w).iter().map(|f| f.name.as_str()).collect::<Vec<_>>()); }
             for (key, f) in [("stack", o.stack), ("date", o.date), ("end", o.end)] { if let Some(f) = f { v[key] = json!(name(f)); } }
             if !o.stats.is_empty() { v["stats"] = json!(o.stats.iter().map(|(f, s)| (name(*f), json!(key_of(*s)))).collect::<serde_json::Map<_, _>>()); }
@@ -303,7 +315,7 @@ impl Session {
 
     /// A view's settings: `clear` first (filter, sort, group, stats, hidden),
     /// then `where` (+ `any`) replaces its 筛选, `sort` and `group` theirs,
-    /// `hide` / `show` / `order` the fields, `stack` / `date` / `end` the
+    /// `hide` / `show` / `order` the fields, `wrap` / `nowrap` their 自动换行, `stack` / `date` / `end` the
     /// fields a 看板 / 日历 / 甘特 uses, `stats` {field: stat}.
     pub(crate) fn table_view_set(&mut self, a: &Value) -> R<Value> {
         let (k, tid) = self.open_table(a)?;
@@ -334,6 +346,9 @@ impl Session {
             v.opts.hidden.insert(id);
         }
         for id in ids("show")? { v.opts.hidden.remove(&id); }
+        // 自动换行 per field: off keeps its text to one line, cut with an ellipsis
+        for id in ids("nowrap")? { v.opts.nowrap.insert(id); }
+        for id in ids("wrap")? { v.opts.nowrap.remove(&id); }
         let order = ids("order")?;
         if !order.is_empty() { v.opts.order = order; }
         for (key, ok, what) in [("stack", (|f: &Field| f.ty.select()) as fn(&Field) -> bool, "a single_select, multi_select or person"), ("date", |f: &Field| f.ty.is_date(), "a date"), ("end", |f: &Field| f.ty.is_date(), "a date")] {

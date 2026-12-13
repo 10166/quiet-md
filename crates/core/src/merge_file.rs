@@ -17,7 +17,8 @@ pub enum Kind { Xml, Markdown, Other }
 impl Kind {
     /// By extension, the way the library tells its documents apart.
     pub fn of_name(name: &str) -> Kind {
-        match DocKind::of_name(name) { Some((DocKind::Doc, false)) => Kind::Xml, Some((DocKind::Doc, true)) => Kind::Markdown, _ => Kind::Other }
+        // (an HTML page, an Obsidian Base are no DocxXML: merged as text, as any other file)
+        match DocKind::of_name(name) { _ if crate::store::read_only_name(name) => Kind::Other, Some((DocKind::Doc, false)) => Kind::Xml, Some((DocKind::Doc, true)) => Kind::Markdown, _ => Kind::Other }
     }
 }
 
@@ -49,12 +50,24 @@ pub fn merge_file(base: Option<&[u8]>, ours: &[u8], theirs: &[u8], kind: Kind) -
     if regions.is_empty() { FileMerge::Clean(out) } else { FileMerge::Conflicts { merged: out, regions, theirs: theirs.to_vec() } }
 }
 
+/// A document file's contents as a document; None when it isn't one or doesn't parse.
+pub fn parse_doc(bytes: &[u8], kind: Kind) -> Option<Document> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    match kind { Kind::Xml => docxml::parse(s).ok(), Kind::Markdown => Some(markdown::parse_file(s, "", None)), Kind::Other => None }
+}
+
+/// `doc` written back as a file of `kind`, keeping what `original` had that the document doesn't hold.
+pub fn write_doc(doc: &Document, original: &str, kind: Kind) -> String { write(doc, original, kind) }
+
 /// Markdown keeps our front matter and, through `original`, every line of our
 /// file the merge left alone as it was written (a BOM is dropped).
 fn write(doc: &Document, ours: &str, kind: Kind) -> String {
     if kind == Kind::Xml { return docxml::serialize(doc) }
     let ours = ours.trim_start_matches('\u{feff}');
-    markdown::write_file_with(doc, markdown::front_matter(ours).0, &Options { original: Some(ours), ..Default::default() }).text
+    // the merged 属性 (`merge::merge3` merges them property by property), framed as ours were
+    let front = markdown::front_matter(ours).0;
+    let front = doc.props.as_deref().map_or_else(|| front.to_string(), |yaml| markdown::framed_front(yaml, front));
+    markdown::write_file_with(doc, &front, &Options { original: Some(ours), ..Default::default() }).text
 }
 
 /// The name for the conflict copy of `stem.ext`: `周报（冲突 · iPad · 11-22 14.30）.xml`,
@@ -103,6 +116,16 @@ mod tests {
         whole(merge_file(Some(&b), &o, &t, Kind::Xml), &o, &t);
     }
 
+    /// Front matter both sides changed merges property by property, as a
+    /// DocxXML page's `<properties>` do: theirs isn't lost under ours.
+    #[test]
+    fn markdown_properties_merge_one_by_one() {
+        let base = b"---\n# c\na: 1\nb: 2\n---\n\ntext\n";
+        let ours = b"---\n# c\na: 9\nb: 2\n---\n\ntext\n";
+        let theirs = b"---\n# c\na: 1\nb: 2\ntags:\n  - x\n---\n\ntext more\n";
+        assert_eq!(String::from_utf8(clean(merge_file(Some(base), ours, theirs, Kind::Markdown))).unwrap(), "---\n# c\na: 9\nb: 2\ntags:\n  - x\n---\n\ntext more\n");
+    }
+
     #[test]
     fn xml_edits_to_different_paragraphs_both_land() {
         let base = xml(&["一", "二", "三", "四"]);
@@ -116,7 +139,7 @@ mod tests {
         let (ours, theirs) = (xml(&["一", "今天上海天气好", "三"]), xml(&["一", "今天天气好！", "三"]));
         let FileMerge::Conflicts { merged, regions, theirs: t } = merge_file(Some(&base), &ours, &theirs, Kind::Xml) else { panic!() };
         assert_eq!((merged, t), (ours, theirs));
-        assert_eq!(regions, vec![Conflict::Blocks { parent: vec![], start: 1, len: 1 }]);
+        assert!(matches!(regions.as_slice(), [Conflict::Blocks { parent, start: 1, len: 1, .. }] if parent.is_empty()), "{regions:?}");
     }
 
     const MD: &str = "# 周报\n\nfirst paragraph with **bold** text.\n\n- item one\n- item two\n\nsecond paragraph with a [link](https://example.com).\n\n```rust\nfn main() {}\n```\n\nlast paragraph here.\n";

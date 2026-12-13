@@ -387,6 +387,36 @@ grep -a 'frame-time\|busy' $TMPDIR/perf/hover/log
 python3 tools/perf/mem_probe.py tools/perf/mem/library.txt $TMPDIR/perf/vault $TMPDIR/perf/mem after
 ```
 
+## 瀑布流: a folder of 3,000 pictures
+
+A folder page shown as 瀑布流 (`src/masonry/`) builds only the cards within about one view above and below the scrolled one; the rest are numbers in the layout. The pictures are listed with their pixel sizes read from the file headers on the background executor (the sizes kept by file length and time, so the folder opened again costs a directory listing), and decoded through the documents' picture cache at a column-width step (`rung`: 160, 240, 320, 480, 640 pt), so dragging 大小 or resizing the window decodes again now and then, the previous step drawn until the new one is in. While a slider is held the step doesn't change.
+
+Measured 2026-11-28 on an M5 Pro at 2× scale, `tools/perf/gen_library.py --gallery 3000` (3,000 PNGs of ten shapes from 3:1 to 1:3, 300–2,400 px, four subfolders and three pages), window 1280 × 800, four columns. [masonry.txt](../tools/perf/masonry.txt) opens `Gallery`, wheels down 9,000 pt slowly, 90,000 pt fast twice, then all the way back up, `bench` drawing a frame per step; `FDL_FRAMES` logs every frame in between too, while the decodes come in.
+
+| | |
+|---|---|
+| First listing of the folder (3,000 headers read, background) | 68 ms |
+| Frames, all 9,599 of the run | P50 1.3 ms, P95 3.2 ms, P99 3.5 ms; none over 8.3 ms but the window's first |
+| `bench` steps, slow / fast / back up | P95 2.9 / 1.3–1.5 / 1.5 ms, 0 drops |
+
+Footprint (`tools/perf/mem_probe.py`, MB, one run):
+
+| Point | Total | pixels | small | gpu |
+|---|---|---|---|---|
+| Opened, top | 172 | 2 | 30 | 93 |
+| After the slow scroll | 467 | 60 | 55 | 268 |
+| After the fast ones | 771–892 | 128–167 | 160–180 | 398–461 |
+| Back at the top | 762 | 119 | 184 | 374 |
+| 35 s later, still | 377 | 2 | 185 | 110 |
+
+What a fast scroll leaves is the picture cache's: pictures drawn keep their atlas textures until unused for 30 s, then the sweep lets them go (`gpu` back to 110). `small` staying near 185 MB after the scroll has not been looked into yet.
+
+```sh
+python3 tools/perf/gen_library.py --gallery 3000 $TMPDIR/perf/gallery-lib/Gallery
+FDL_FRAMES=1 python3 tools/perf/mem_probe.py tools/perf/masonry.txt $TMPDIR/perf/gallery-lib $TMPDIR/perf/masonry masonry
+grep -a 'bench\|frame-time' $TMPDIR/perf/masonry/log
+```
+
 ## Database thumbnails
 
 A folder page's card shows a 数据库 (a table file, or a block in a page) as the top-left of its grid in miniature, drawn as the grid draws it (`src/table/still.rs`). Built from the grid's own elements, a page of such cards tripled the frame time, so the miniature is laid out once into a list of fills, lines and shaped text and painted from that list each frame. The cut-down data (`table::Still`) is read and built on the background executor, as the text table was ([Folder pages](#folder-pages-hover-card-previews-and-opening)); the main thread only lays it out, once per card and look. This compares it with the plain text table of 8 rows × 5 columns the cards showed before.

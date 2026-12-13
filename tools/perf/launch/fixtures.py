@@ -9,6 +9,9 @@ notes-1k    1,000 Markdown notes in nested folders (gen_library.py --vault 1000)
 notes-10k   10,000 Markdown notes in nested folders (gen_library.py --vault 10000)
 flat-10k    one folder of 10,000 short notes: the folder page and sidebar list test
 normal      one 3,000-word Markdown note (Normal.md) with headings, lists and a table
+flat-15k    the 15,000 notes of gen_library.py --vault 15000 in one folder Notes/, with the vault's
+            attachments/ (docs/MEMORY.md, large libraries): the memory test
+md-50mb     the first 50 MB of md-100mb (same generator and seed)
 md-100mb    one 100 MB Markdown file (Big.md) of ordinary notes: headings, paragraphs,
             lists, quotes, code and small tables, a third of it Chinese
 """
@@ -97,6 +100,17 @@ def make(root, name):
         flat(out, 10000)
     elif name == "normal":
         markdown(os.path.join(out, "Normal.md"), 20_000, 3000)
+    elif name == "flat-15k":
+        import glob, shutil, tempfile
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run([sys.executable, os.path.join(HERE, "..", "gen_library.py"), "--vault", "15000", t], check=True)
+            os.makedirs(os.path.join(out, "Notes"))
+            for f in glob.glob(os.path.join(t, "**", "*.md"), recursive=True):
+                shutil.copy2(f, os.path.join(out, "Notes", os.path.basename(f)))
+            if os.path.isdir(os.path.join(t, "attachments")):
+                shutil.copytree(os.path.join(t, "attachments"), os.path.join(out, "attachments"))
+    elif name == "md-50mb":
+        markdown(os.path.join(out, "Big.md"), 50 * 1024 * 1024, 100)
     elif name == "md-100mb":
         markdown(os.path.join(out, "Big.md"), 100 * 1024 * 1024, 100)
     elif name != "empty":
@@ -104,7 +118,7 @@ def make(root, name):
     print(f"made {out}")
 
 
-ALL = ["empty", "notes-1k", "notes-10k", "flat-10k", "normal", "md-100mb"]
+ALL = ["empty", "notes-1k", "notes-10k", "flat-10k", "flat-15k", "normal", "md-50mb", "md-100mb"]
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit(__doc__)

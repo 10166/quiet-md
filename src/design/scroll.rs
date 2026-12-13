@@ -27,6 +27,10 @@ pub const MIN: f32 = 24.;
 pub const HIDE: Duration = Duration::from_millis(600);
 /// Fade in and out.
 pub const FADE: Duration = Duration::from_millis(150);
+/// On a touch screen, which has no pointer to hover the box with: how long the thumb shows when a
+/// box that overflows first appears (UIKit's `flashScrollIndicators`), so a menu cut off at a row's
+/// edge (a phone held sideways) says there is more below.
+pub const FLASH: Duration = Duration::from_millis(1000);
 
 /// How far the thumb keeps from the box's top and bottom inside a surface rounded `r`: the whole
 /// corner, then the same `PAD` it keeps from the side, so it runs only along the straight part of the
@@ -238,6 +242,8 @@ pub struct ScrollBar {
     memo: std::cell::RefCell<Option<ElementId>>,
     /// Over a picture, not a surface: the thumb is opaque (`solid_tone`).
     solid: Cell<bool>,
+    /// When the box was first seen to overflow (touch screens: `FLASH`).
+    shown: Cell<Option<Instant>>,
 }
 
 impl ScrollBar {
@@ -311,18 +317,31 @@ impl ScrollBar {
                 sb.over.set(over);
                 let on_thumb = hitbox.is_hovered(window) && mouse.y >= top && mouse.y <= top + h;
                 sb.on_thumb.set(on_thumb);
-                let a = sb.fade.step(over || held, f32::from(offset), window, cx);
+                let first = sb.shown.get().is_none();
+                let shown = *sb.shown.get().get_or_insert(Instant::now());
+                sb.shown.set(Some(shown));
+                let flash = super::touch() && shown.elapsed() < FLASH;
+                // `Fade` sets no timer while told to show: one wakes it when the flash is over
+                if flash && first { wake(window, cx, FLASH + Duration::from_millis(1)); }
+                let a = sb.fade.step(over || held || flash, f32::from(offset), window, cx);
                 let tone = sb.tone.step(if held { HELD } else if on_thumb { HOVER } else { 0. }, window, cx);
                 if a > 0. {
                     let thumb = Bounds::new(point(area.right() - inset - px(THUMB), top), size(px(THUMB), h));
                     paint_thumb(window, thumb, if sb.solid.get() { solid_tone(tone, a) } else { thumb_tone(tone, a) });
                 }
                 window.on_mouse_event({
-                    let (sb, hitbox) = (sb.clone(), hitbox.clone());
+                    let (sb, hitbox, list) = (sb.clone(), hitbox.clone(), list2.clone());
                     move |ev: &MouseDownEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble || ev.button != MouseButton::Left || !hitbox.is_hovered(window) { return; }
-                        // On the thumb: hold it where it was taken; on the bar: centre it there first.
-                        let dy = if ev.position.y >= top && ev.position.y <= top + h { ev.position.y - top } else { h / 2. };
+                        // On the thumb: hold it where it was taken; on the bar: the thumb jumps to centre
+                        // there at once (the press, not the first move after it), then follows the pointer.
+                        let on = ev.position.y >= top && ev.position.y <= top + h;
+                        let dy = if on { ev.position.y - top } else { h / 2. };
+                        if !on {
+                            let travel = (track - h).max(px(1.));
+                            let f = ((ev.position.y - dy - area.top() - px(ends_for(sb.radius.get().0))) / travel).clamp(0., 1.);
+                            list.set_offset(point(list.offset().x, -list.max_offset().y * f));
+                        }
                         sb.grab.set(Some((dy, content, h)));
                         cx.stop_propagation();
                         redraw(view, window, cx);

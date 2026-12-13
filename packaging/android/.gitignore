@@ -1,0 +1,7 @@
+# Gradle output, the Rust library build-rust.sh copies in, local SDK paths.
+/build/
+/app/build/
+/.gradle/
+/.kotlin/
+/app/src/main/jniLibs/
+/local.properties

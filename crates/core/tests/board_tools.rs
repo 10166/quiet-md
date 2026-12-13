@@ -694,9 +694,9 @@ mod board {
     // clipboard.test.tsx
     // ---------------------------------------------------------------------------
 
-    struct Paste { scene: Scene, files: BTreeMap<String, FileData>, app: AppState }
+    struct Paste { scene: Scene, files: BTreeMap<String, FileData>, app: AppState, whole: bool }
     impl Paste {
-        fn new(elements: Vec<Element>) -> Self { Paste { scene: Scene::new(elements), files: BTreeMap::new(), app: AppState::default() } }
+        fn new(elements: Vec<Element>) -> Self { Paste { scene: Scene::new(elements), files: BTreeMap::new(), app: AppState::default(), whole: false } }
         /// A paste event with this text at `at` (the frame under the cursor
         /// as the app finds it).
         fn paste(&mut self, text: &str, plain: bool, at: Point, frame: Option<&str>) -> Option<PasteResult> {
@@ -704,7 +704,7 @@ mod board {
             match route_paste(&data, &[], plain) {
                 PasteContent::Elements { elements, .. } => {
                     let els = restore_pasted_elements(&elements);
-                    let o = PasteOpts { scene_point: at, grid_size: None, retain_seed: plain, preserve_frame_children_order: true, top_layer_frame: frame, measure: M, hooks: &NO_BINDING_HOOKS };
+                    let o = PasteOpts { scene_point: at, grid_size: None, retain_seed: plain, preserve_frame_children_order: true, top_layer_frame: frame, whole: self.whole, measure: M, hooks: &NO_BINDING_HOOKS };
                     add_elements_from_paste_or_library(&mut self.scene, &mut self.files, &els, None, &self.app, &o)
                 }
                 PasteContent::Text(t) => {
@@ -874,6 +874,23 @@ mod board {
     }
 
     #[test]
+    fn whole_paste_goes_into_a_frame_only_if_it_fits() {
+        // a chart pasted across a frame's edge: upstream took the elements
+        // overlapping the frame, which clipped its tallest bar, title and axis
+        setup();
+        let f = frame("frame", 0., 0., 100., 100.);
+        let (r1, r2) = (rect("r1", 0., 0., 50., 50.), rect("r2", 100., 100., 50., 50.));
+        let mut p = Paste { whole: true, ..Paste::new(vec![f.clone()]) };
+        p.paste(&clip(&[&r1, &r2]), false, [90., 90.], Some("frame"));
+        assert_eq!(p.els().len(), 3);
+        assert!(p.els().iter().all(|e| e.frame_id.is_none()), "half outside: none of it in the frame");
+        let (r1, r2) = (rect("r1", 0., 0., 20., 20.), rect("r2", 30., 30., 20., 20.));
+        let mut p = Paste { whole: true, ..Paste::new(vec![f]) };
+        p.paste(&clip(&[&r1, &r2]), false, [50., 50.], Some("frame"));
+        assert_eq!(p.els().iter().filter(|e| e.frame_id.as_deref() == Some("frame")).count(), 2, "inside: all of it");
+    }
+
+    #[test]
     fn paste_keeps_other_frames_and_children() {
         setup();
         let f = frame("frame", 0., 0., 100., 100.);
@@ -924,6 +941,13 @@ mod board {
         assert_eq!(route_paste(&d, &[], false), PasteContent::SvgText("<svg></svg>".into()));
         assert_eq!(route_paste(&d, &[mime::PNG], false), PasteContent::ImageFiles(vec![0]));
         assert_eq!(route_paste(&parse_clipboard(Some(""), None, false), &[], false), PasteContent::Nothing);
+        // spreadsheets before images, Mermaid after elements; neither on a plain paste
+        let d = parse_clipboard(Some("a\tb\n1\t2\n3\t4"), None, false);
+        assert!(matches!(route_paste(&d, &[mime::PNG], false), PasteContent::Spreadsheet { .. }));
+        assert_eq!(route_paste(&d, &[], true), PasteContent::Text("a\tb\n1\t2\n3\t4".into()));
+        let d = parse_clipboard(Some("flowchart LR\nA-->B"), None, false);
+        assert_eq!(route_paste(&d, &[], false), PasteContent::Mermaid("flowchart LR\nA-->B".into()));
+        assert_eq!(route_paste(&d, &[], true), PasteContent::Text("flowchart LR\nA-->B".into()));
         // copying: the selection with bound text and frame children
         let mut c = rect("c", 0., 0., 10., 10.);
         c.bound_elements = Some(vec![BoundElement { id: "t".into(), kind: BoundType::Text }]);

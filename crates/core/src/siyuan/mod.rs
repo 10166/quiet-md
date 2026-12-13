@@ -9,11 +9,13 @@
 
 mod av;
 mod markdown;
+#[cfg(not(target_family = "wasm"))]
+mod table;
 pub mod zip;
 #[cfg(test)]
 mod tests;
 
-pub use av::{AttributeView, Databases, StaticTables};
+pub use av::{AttributeView, DataTables, Databases, StaticTables};
 pub use markdown::{markdown_text, markdown_times};
 
 use crate::model::{Align, Block, BlockKind, ColorName, Cover, Document, FileBlock, FileView, InlineDocLink, InlineKind, Marks, RichText, Table, TableCell};
@@ -35,11 +37,16 @@ pub struct Labels {
     pub document: String,
     /// Before an embed whose query could not be run.
     pub query: String,
+    /// A 数据表's column naming each row's document; a date's end column and an
+    /// 附件 field's web links column, after the field's name.
+    pub note: String,
+    pub end: String,
+    pub links: String,
 }
 
 impl Default for Labels {
     fn default() -> Self {
-        Labels { attributes: "思源笔记属性".into(), block: "块".into(), name: "属性".into(), value: "值".into(), document: "文档".into(), query: "思源笔记嵌入块（查询结果没有导入）：".into() }
+        Labels { attributes: "思源笔记属性".into(), block: "块".into(), name: "属性".into(), value: "值".into(), document: "文档".into(), query: "思源笔记嵌入块（查询结果没有导入）：".into(), note: "文档".into(), end: "（结束）".into(), links: "（链接）".into() }
     }
 }
 
@@ -75,10 +82,17 @@ pub struct Report {
     pub queries: usize,
     /// Databases put on their pages as static tables, by name.
     pub databases: Vec<String>,
+    /// 数据表 the databases became: each file's library id and its tables' names.
+    pub tables: Vec<(String, Vec<String>)>,
+    /// What of a database has no 数据表 counterpart and became the nearest thing, by kind
+    /// (`template`, `view:gallery`, `filter:Starts with`, `calc:Median`, …), and how often.
+    pub table_losses: BTreeMap<String, usize>,
     /// Images and files that were not found: kept as their 思源 paths.
     pub missing_assets: Vec<String>,
     /// Attributes (自定义属性, 命名, 别名, 备注, 书签, 标签) listed on their pages.
     pub attributes: usize,
+    /// Blocks that were 闪卡 (`custom-riff-decks`): their content is here, their reviews are not.
+    pub flashcards: usize,
 }
 
 /// A 思源 workspace, notebook or export, ready to read.
@@ -240,21 +254,25 @@ struct Doc {
 
 /// What a 思源 block id names, and on which page.
 #[derive(Clone, Debug)]
-enum Target { Doc, Heading(String), Block }
+/// What a block reference points at; a plain block carries the heading above it, the nearest place a link reaches.
+enum Target { Doc, Heading(String), Block(Option<String>) }
 
 fn index(docs: &[Doc]) -> HashMap<String, (usize, Target)> {
-    fn walk(n: &Value, d: usize, out: &mut HashMap<String, (usize, Target)>) {
+    // In reading order, so `above` is the last heading before each block.
+    fn walk(n: &Value, d: usize, above: &mut Option<String>, out: &mut HashMap<String, (usize, Target)>) {
         let id = st(n, "ID");
-        if !id.is_empty() {
-            let t = match ty(n) { "NodeDocument" => Target::Doc, "NodeHeading" => Target::Heading(plain(n).trim().to_string()), _ => Target::Block };
-            out.entry(id.to_string()).or_insert((d, t));
-        }
-        for k in kids(n) { walk(k, d, out); }
+        let t = match ty(n) {
+            "NodeDocument" => Target::Doc,
+            "NodeHeading" => { let h = plain(n).trim().to_string(); *above = Some(h.clone()).filter(|h| !h.is_empty()); Target::Heading(h) }
+            _ => Target::Block(above.clone()),
+        };
+        if !id.is_empty() { out.entry(id.to_string()).or_insert((d, t)); }
+        for k in kids(n) { walk(k, d, above, out); }
     }
     let mut out = HashMap::new();
     for (d, doc) in docs.iter().enumerate() {
         out.insert(doc.sy.clone(), (d, Target::Doc));
-        walk(&doc.tree, d, &mut out);
+        walk(&doc.tree, d, &mut None, &mut out);
     }
     out
 }
@@ -283,9 +301,14 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
     }
     let files: Vec<Option<PathBuf>> = lib.iter().map(|id| store.file_path(id)).collect();
     let mut assets = Assets::new(Store::assets_in(store.top_dir()));
+    // The databases as 数据表, before the pages that show them.
+    #[cfg(not(target_family = "wasm"))]
+    let tables = if dbs.data_tables() { data_tables(store, src, &docs, &index, &lib, &files, &report.folders.clone(), labels, &mut assets, &mut report) } else { HashMap::new() };
+    #[cfg(target_family = "wasm")]
+    let tables = HashMap::new();
     for i in 0..docs.len() {
         if lib[i].is_empty() { continue }
-        let doc = Conv { src, docs: &docs, index: &index, lib: &lib, files: &files, at: i, labels, dbs: &mut *dbs, report: &mut report, assets: &mut assets, attrs: vec![], depth: 0, in_column: false }.document();
+        let doc = Conv { src, docs: &docs, index: &index, lib: &lib, files: &files, at: i, labels, dbs: &mut *dbs, tables: &tables, report: &mut report, assets: &mut assets, attrs: vec![], depth: 0, in_column: false }.document();
         if let Err(e) = store.save(&lib[i], &doc) { report.failed.push(format!("{}：{e}", docs[i].title)); continue }
         let made = time(&docs[i].sy).unwrap_or_else(crate::time::now);
         let changed = time(prop(&docs[i].tree, "updated")).unwrap_or(made).max(made);
@@ -294,6 +317,60 @@ pub fn import(store: &mut Store, src: &Source, parent: Option<&str>, labels: &La
         report.docs += 1;
     }
     Ok(report)
+}
+
+#[cfg(not(target_family = "wasm"))]
+use table::Placed;
+/// Where a database went (none without 数据表).
+#[cfg(target_family = "wasm")]
+#[derive(Clone, Debug, Default)]
+struct Placed { table: String, views: HashMap<String, String>, current: String }
+
+/// The databases the pages show (and those they relate to) as 数据表 files: a
+/// file per group of related databases, in the notebook folder of the first
+/// page showing one. A file that cannot be made leaves its databases to `dbs`.
+#[cfg(not(target_family = "wasm"))]
+#[allow(clippy::too_many_arguments)]
+fn data_tables(store: &mut Store, src: &Source, docs: &[Doc], index: &HashMap<String, (usize, Target)>, lib: &[String], files: &[Option<PathBuf>],
+    folders: &[String], labels: &Labels, assets: &mut Assets, report: &mut Report) -> HashMap<String, (String, Placed)> {
+    // Each database in the order its pages come, with the first page showing it.
+    fn walk(n: &Value, d: usize, out: &mut Vec<(String, usize)>) {
+        if ty(n) == "NodeAttributeView" { let id = st(n, "AttributeViewID"); if !id.is_empty() && !out.iter().any(|(x, _)| x == id) { out.push((id.to_string(), d)); } }
+        for k in kids(n) { walk(k, d, out); }
+    }
+    let mut shown: Vec<(String, usize)> = vec![];
+    for (d, doc) in docs.iter().enumerate() { walk(&doc.tree, d, &mut shown); }
+    if shown.is_empty() { return HashMap::new() }
+    let raws = table::load(&src.avs, &shown.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
+    let top = store.top_dir().to_path_buf();
+    let doc_of = |sy: &str| -> Option<(String, String)> {
+        match index.get(sy) { Some((d, Target::Doc)) if !lib[*d].is_empty() => Some((docs[*d].title.clone(), table::rel_of(&top, files[*d].as_deref()?))), _ => None }
+    };
+    let mut out = HashMap::new();
+    for group in table::groups(&raws) {
+        // The notebook folder of the first page showing one of them (the first notebook's, if none does).
+        let first = group.iter().filter_map(|&i| shown.iter().position(|(id, _)| *id == raws[i].id)).min();
+        let nb = first.map_or(0, |f| docs[shown[f].1].notebook);
+        let Some(folder) = folders.get(nb) else { continue };
+        let dir = store.folder_dir(Some(folder)).map(|d| table::rel_of(&top, &d)).unwrap_or_default();
+        let mut asset = |href: &str| -> Option<String> {
+            let rest = crate::markdown::percent_decode(href.trim()).trim_start_matches("./").strip_prefix("assets/").map(str::to_string)?;
+            let from = src.assets.iter().map(|d| d.join(&rest)).find(|p| p.fs_is_file())?;
+            assets.copy(&from).map(|to| table::rel_of(&top, &to))
+        };
+        let mut env = table::Env { doc: &doc_of, asset: &mut asset, file: if dir.is_empty() { "t.sqlite".into() } else { format!("{dir}/t.sqlite") }, note: labels.note.clone(), end: labels.end.clone(), links: labels.links.clone() };
+        let (base, placed) = table::build(&raws, &group, &mut env, report);
+        let title = base.tables.first().map(|t| t.name.clone()).unwrap_or_default();
+        match store.create_table_in(&title, &base, Some(folder)) {
+            Ok(id) => {
+                let rel = store.file_path(&id).map(|p| table::rel_of(&top, &p)).unwrap_or_default();
+                report.tables.push((id, base.tables.iter().map(|t| t.name.clone()).collect()));
+                for (av, p) in placed { out.insert(av, (rel.clone(), p)); }
+            }
+            Err(e) => report.failed.push(format!("{title}：{e}")),
+        }
+    }
+    out
 }
 
 /// Unix seconds of a 思源 time (`20240102150405`, local), or of an id, which starts with one.
@@ -465,6 +542,8 @@ struct Conv<'a> {
     at: usize,
     labels: &'a Labels,
     dbs: &'a mut dyn Databases,
+    /// The 数据表 each database became: (file path from the library's top, where it is in it).
+    tables: &'a HashMap<String, (String, Placed)>,
     report: &'a mut Report,
     assets: &'a mut Assets,
     /// (block, attribute, value) for the page's attribute table.
@@ -497,10 +576,10 @@ impl Conv<'_> {
             let cell = |s: &str| TableCell { blocks: s.split('\n').map(Block::text).collect(), ..TableCell::empty() };
             let mut rows = vec![[&self.labels.block, &self.labels.name, &self.labels.value].map(|s| cell(s)).to_vec()];
             rows.extend(self.attrs.iter().map(|r| r.iter().map(|s| cell(s)).collect()));
-            blocks.push(Block::new(BlockKind::Table(Table { col_widths: vec![180., 140., 260.], header_rows: 1, header_col: false, rows }), RichText::default()));
+            blocks.push(Block::new(BlockKind::Table(Table { col_widths: vec![180., 140., 260.], header_rows: 1, header_col: false, caption: None, rows, nowrap: vec![] }), RichText::default()));
         }
         if blocks.is_empty() { blocks.push(Block::text("")); }
-        Document { title: RichText::plain(&self.docs[self.at].title), icon: emoji(prop(tree, "icon")), cover, blocks, comments: Vec::new() }
+        Document { title: RichText::plain(&self.docs[self.at].title), icon: emoji(prop(tree, "icon")), cover, blocks, props: None, comments: vec![] }
     }
 
     /// `n`'s own attributes (命名, 别名, 备注, 书签, 标签, 自定义属性), for the
@@ -526,6 +605,7 @@ impl Conv<'_> {
 
     fn block(&mut self, n: &Value, out: &mut Vec<Block>) {
         let start = out.len();
+        if self.depth == 0 && !prop(n, "custom-riff-decks").is_empty() { self.report.flashcards += 1; }
         match ty(n) {
             "NodeParagraph" => self.paragraph(n, out),
             "NodeHeading" => {
@@ -758,7 +838,7 @@ impl Conv<'_> {
         let widths: Vec<f32> = prop(n, "colgroup").split('|').map(|c| css(c, "width").and_then(|w| w.trim_end_matches("px").trim().parse().ok()).unwrap_or(0.)).collect();
         let auto = crate::paste::pipe_table_widths(&rows, ncols);
         let col_widths = (0..ncols).map(|i| widths.get(i).copied().filter(|w| *w > 0.).unwrap_or(auto[i]).max(Table::MIN_WIDTH)).collect();
-        let mut t = Table { col_widths, header_rows: header_rows.min(rows.len()), header_col: false, rows };
+        let mut t = Table { col_widths, header_rows: header_rows.min(rows.len()), header_col: false, caption: None, rows, nowrap: vec![] };
         t.repair();
         out.push(Block::new(BlockKind::Table(t), RichText::default()));
     }
@@ -843,6 +923,11 @@ impl Conv<'_> {
 
     fn database(&mut self, n: &Value, out: &mut Vec<Block>) {
         let id = st(n, "AttributeViewID");
+        if let Some((rel, p)) = self.tables.get(id) {
+            let view = p.views.get(prop(n, "custom-sy-av-view")).cloned().unwrap_or_else(|| p.current.clone());
+            let r = crate::table::TableRef { table: Some(p.table.clone()), view: Some(view), ..crate::table::TableRef::new(rel.clone()) };
+            return out.push(Block::new(BlockKind::DataTable(r), RichText::default()));
+        }
         let json = self.src.avs.iter().map(|d| d.join(format!("{id}.json"))).find(|p| p.fs_is_file()).and_then(|p| crate::vfs::read_to_string(p).ok());
         let (docs, index) = (self.docs, self.index);
         let title = |b: &str| index.get(b).map(|(d, _)| docs[*d].title.clone());
@@ -883,7 +968,7 @@ impl Conv<'_> {
             }
         };
         let width = css(prop(n, "style"), "width").and_then(|w| w.strip_suffix("px")).and_then(|w| w.trim().parse::<f32>().ok());
-        let mut b = Block::new(BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption: Some(title).filter(|t| !t.trim().is_empty()), crop: None }, RichText::default());
+        let mut b = Block::new(BlockKind::Image { src_kind: "src".into(), src, width, height: None, caption: Some(title).filter(|t| !t.trim().is_empty()), crop: None, share: None }, RichText::default());
         b.align = Align::Center;
         b
     }
@@ -985,7 +1070,7 @@ impl Conv<'_> {
 
     /// 块引用 `((id "text"))`: to a document, an @文档 link (or a link
     /// with the reference's own text, when it has one); to a heading, a
-    /// link to it; to any other block, a link to its document.
+    /// link to it; to any other block, a link to the heading above it, else its document.
     fn reference(&mut self, target: &str, text: &str, subtype: &str, m: &Marks, out: &mut Vec<Piece>) {
         let (here, page) = (self.docs[self.at].title.clone(), self.lib[self.at].clone());
         let note = |text: &str| Ref { doc: here.clone(), page: page.clone(), text: text.to_string(), target: target.to_string() };
@@ -1005,9 +1090,9 @@ impl Conv<'_> {
             }
             Target::Doc => { let h = href(None); push(out, &text, &Marks { link: Some(h).filter(|h| !h.is_empty()), ..m.clone() }) }
             Target::Heading(h) => push(out, &text, &Marks { link: Some(href(Some(&h))), ..m.clone() }),
-            Target::Block => {
+            Target::Block(above) => {
                 self.report.block_refs.push(note(&text));
-                let h = href(None);
+                let h = href(above.as_deref());
                 push(out, &text, &Marks { link: Some(h).filter(|h| !h.is_empty()), ..m.clone() })
             }
         }
@@ -1038,7 +1123,7 @@ fn equation(src: &str) -> Block {
 
 fn code_block(lang: &str, code: &str) -> Block {
     let code = code.strip_suffix('\n').unwrap_or(code);
-    Block::new(BlockKind::Code { lang: crate::lang::from_token(lang), caption: None, wrap: false, show_code: false }, RichText::plain(code))
+    Block::new(BlockKind::code(crate::lang::from_token(lang)), RichText::plain(code))
 }
 
 /// Line breaks 思源 keeps at a line's ends, which show nothing.

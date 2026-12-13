@@ -43,6 +43,9 @@ pub enum Def {
     Tok(&'static str),
     /// A colour of its own.
     Rgb(u32),
+    /// The colour of that token, which the property only reads: setting the
+    /// property leaves the token (and everything else drawn with it) alone.
+    Like(&'static str),
     /// No colour of its own: the surrounding text colour.
     Inherit,
     Family(&'static str),
@@ -97,7 +100,7 @@ pub static PROPS: LazyLock<Vec<Prop>> = LazyLock::new(|| {
         let l = i as u8 + 1;
         let (c, f) = (crate::theme::heading_metrics(l), crate::feishu_theme::heading_metrics(l));
         v.extend([
-            p(h, "font-family", &format!("{h}.font"), Font, Family(SYSTEM), Unused),
+            p(h, "font-family", &format!("{h}.font"), Font, Family(SYSTEM), Family(SYSTEM)),
             p(h, "font-size", &format!("{h}.size"), Len, N(c.size), N(f.size)),
             p(h, "line-height", &format!("{h}.line"), Len, N(c.line_height), N(f.line_height)),
             p(h, "font-weight", &format!("{h}.weight"), Weight, N(crate::theme::heading_weight(l).0), N(500.)),
@@ -107,55 +110,55 @@ pub static PROPS: LazyLock<Vec<Prop>> = LazyLock::new(|| {
         ]);
     }
     v.extend([
-        p("strong", "font-weight", "strong.weight", Weight, N(700.), Unused),
+        p("strong", "font-weight", "strong.weight", Weight, N(700.), N(700.)),
         p("strong", "color", "strong.color", Color, Inherit, Inherit),
         p("em", "color", "em.color", Color, Inherit, Inherit),
         p("a", "color", "a.color", Color, Tok("link"), Tok("link")),
-        p("a", "text-decoration", "a.underline", Underline, B(false), Unused),
-        p("a", "text-decoration-color", "a.underline-color", Color, Inherit, Unused),
+        p("a", "text-decoration", "a.underline", Underline, B(false), B(false)),
+        p("a", "text-decoration-color", "a.underline-color", Color, Inherit, Inherit),
         p("a:hover", "color", "a.hover", Color, Tok("link_hover"), Tok("link_hover")),
         p("code", "color", "code.color", Color, Inherit, Inherit),
-        p("code", "background-color", "code.bg", Color, Tok("code_chip"), Unused),
-        p("code", "border-color", "code.border", Color, Tok("code_chip_border"), Unused),
+        p("code", "background-color", "code.bg", Color, Tok("code_chip"), Like("bg_overlay")),
+        p("code", "border-color", "code.border", Color, Tok("code_chip_border"), Like("line_border")),
         p("code", "border-radius", "code.radius", Len, N(3.), N(4.)),
         p("code", "padding-left", "code.pad", Len, N(4.), N(2.)),
         p("pre", "font-family", "pre.font", Font, Family(SYSTEM_MONO), Family(crate::feishu_theme::MONO_FONT)),
-        p("pre", "font-size", "pre.size", Len, N(13.), Unused),
-        p("pre", "line-height", "pre.line", Len, N(20.), Unused),
-        p("pre", "color", "pre.color", Color, Tok("code_text"), Tok("code_text")),
-        p("pre", "background-color", "pre.bg", Color, Tok("code_bg"), Tok("code_bg")),
-        p("pre", "border-color", "pre.border", Color, Tok("code_border"), Tok("code_border")),
-        p("pre", "border-radius", "pre.radius", Len, N(6.), Unused),
-        p(".line-numbers", "display", "pre.numbers", Display, B(true), Unused),
-        p(".line-numbers", "color", "pre.number-color", Color, Tok("code_line_number"), Tok("code_line_number")),
+        p("pre", "font-size", "pre.size", Len, N(13.), N(14.)),
+        p("pre", "line-height", "pre.line", Len, N(20.), N(22.)),
+        p("pre", "color", "pre.color", Color, Tok("code_text"), Like("text_code")),
+        p("pre", "background-color", "pre.bg", Color, Tok("code_bg"), Like("bg_overlay")),
+        p("pre", "border-color", "pre.border", Color, Tok("code_border"), Like("line_border")),
+        p("pre", "border-radius", "pre.radius", Len, N(6.), N(8.)),
+        p(".line-numbers", "display", "pre.numbers", Display, B(true), B(true)),
+        p(".line-numbers", "color", "pre.number-color", Color, Tok("code_line_number"), Like("text_caption")),
         p(".line-numbers", "background-color", "pre.gutter", Color, Tok("code_gutter"), Tok("code_gutter")),
-        p("blockquote", "border-left-width", "quote.bar", Len, N(4.), Unused),
+        p("blockquote", "border-left-width", "quote.bar", Len, N(4.), N(2.)),
         p("blockquote", "border-left-color", "quote.bar-color", Color, Tok("quote_bar"), Tok("quote_bar")),
-        p("blockquote", "padding-left", "quote.indent", Len, N(16.), Unused),
-        p("blockquote", "color", "quote.color", Color, Inherit, Unused),
-        p("blockquote", "font-style", "quote.italic", Italic, B(false), Unused),
-        p("ul", "padding-left", "list.indent", Len, N(25.), Unused),
-        p("ul li::marker", "color", "bullet.color", Color, Inherit, Unused),
-        p("ol li::marker", "color", "number.color", Color, Inherit, Unused),
-        p(".task", "width", "task.size", Len, N(17.), Unused),
-        p(".task", "border-radius", "task.radius", Len, N(5.), Unused),
-        p(".task", "border-color", "task.border", Color, Tok("todo_box"), Tok("todo_box")),
+        p("blockquote", "padding-left", "quote.indent", Len, N(16.), N(14.)),
+        p("blockquote", "color", "quote.color", Color, Inherit, Like("text_caption")),
+        p("blockquote", "font-style", "quote.italic", Italic, B(false), B(false)),
+        p("ul", "padding-left", "list.indent", Len, N(25.), N(25.)),
+        p("ul li::marker", "color", "bullet.color", Color, Inherit, Like("primary")),
+        p("ol li::marker", "color", "number.color", Color, Inherit, Like("primary")),
+        p(".task", "width", "task.size", Len, N(17.), N(16.)),
+        p(".task", "border-radius", "task.radius", Len, N(5.), N(4.)),
+        p(".task", "border-color", "task.border", Color, Tok("todo_box"), Like("text")),
         p(".task:checked", "background-color", "task.checked", Color, Tok("primary"), Unused),
-        p(".task:checked", "color", "task.check", Color, Rgb(0xffffff), Unused),
+        p(".task:checked", "color", "task.check", Color, Rgb(0xffffff), Like("primary_500")),
         p(".task-done", "color", "done.color", Color, Tok("todo_done"), Tok("todo_done")),
-        p(".task-done", "text-decoration", "done.strike", Strike, B(true), Unused),
-        p("hr", "border-top-style", "hr.style", LineStyle, Line(self::LineStyle::Dotted), Unused),
-        p("hr", "border-top-width", "hr.width", Len, N(1.5), Unused),
-        p("hr", "border-top-color", "hr.color", Color, Tok("separator_dots"), Tok("separator_dots")),
-        p("table", "font-size", "table.size", Len, N(14.), Unused),
-        p("table", "line-height", "table.line-height", Len, N(20.), Unused),
+        p(".task-done", "text-decoration", "done.strike", Strike, B(true), B(true)),
+        p("hr", "border-top-style", "hr.style", LineStyle, Line(self::LineStyle::Dotted), Line(self::LineStyle::Solid)),
+        p("hr", "border-top-width", "hr.width", Len, N(1.5), N(1.)),
+        p("hr", "border-top-color", "hr.color", Color, Tok("separator_dots"), Like("line_divider")),
+        p("table", "font-size", "table.size", Len, N(14.), N(14.)),
+        p("table", "line-height", "table.line-height", Len, N(20.), N(22.)),
         p("table", "border-color", "table.line", Color, Tok("table_line"), Tok("table_line")),
-        p("table", "border-radius", "table.radius", Len, N(0.), Unused),
+        p("table", "border-radius", "table.radius", Len, N(0.), N(0.)),
         p("th", "background-color", "th.bg", Color, Tok("table_header"), Tok("table_header")),
-        p(".callout", "border-radius", "callout.radius", Len, N(4.), Unused),
-        p(".callout", "border-width", "callout.border", Len, N(1.), Unused),
-        p(".callout", "padding-top", "callout.pad-y", Len, N(12.), Unused),
-        p(".callout", "padding-left", "callout.pad-x", Len, N(14.), Unused),
+        p(".callout", "border-radius", "callout.radius", Len, N(4.), N(8.)),
+        p(".callout", "border-width", "callout.border", Len, N(1.), N(1.)),
+        p(".callout", "padding-top", "callout.pad-y", Len, N(12.), N(16.)),
+        p(".callout", "padding-left", "callout.pad-x", Len, N(14.), N(16.)),
     ]);
     // Code highlighting, in Prism's class names.
     for (sel, key, rgb) in [
@@ -169,6 +172,14 @@ pub static PROPS: LazyLock<Vec<Prop>> = LazyLock::new(|| {
 });
 
 static BY_KEY: LazyLock<HashMap<&'static str, usize>> = LazyLock::new(|| PROPS.iter().enumerate().map(|(i, p)| (p.key.as_str(), i)).collect());
+
+/// Values the feishu.css of 0.2.1 and earlier wrote for properties the feishu
+/// base then ignored (it drew its own colours). A copy of that file made to edit
+/// the theme still holds them: read as unset, so the copy keeps its look.
+const FEISHU_UNDRAWN: &[(&str, &str)] = &[
+    ("pre.color", "#4c4d50"), ("pre.bg", "#fbfbfb"), ("pre.border", "#eaebeb"), ("pre.number-color", "#c2c2c3"),
+    ("task.border", "#00000038"), ("hr.color", "#1f222580"),
+];
 
 /// `--token-*` names the app no longer reads (`scrollbar_thumb`: every scrollbar is `design::scroll`'s).
 const RETIRED: &[&str] = &["scrollbar_thumb"];
@@ -253,6 +264,7 @@ impl Style {
             _ => match self.def(key) {
                 Def::Tok(t) => Some(self.token(t)),
                 Def::Rgb(v) => Some(crate::theme::c(v)),
+                Def::Like(t) => Some(self.token(t)),
                 _ => None,
             },
         }
@@ -286,6 +298,11 @@ impl Style {
     }
     /// The named colour this style draws: its own, else its base's.
     pub fn named(&self, kind: &str, name: &str) -> Option<Hsla> { self.palette(kind, name).or_else(|| base_named(kind, name, self.feishu)) }
+    /// A callout's border: the theme names it by hue alone (`--border-red` for `light-red` too), the base by the full name.
+    pub fn callout_border(&self, name: &str) -> Option<Hsla> {
+        let hue = name.strip_prefix("light-").or_else(|| name.strip_prefix("medium-")).unwrap_or(name);
+        self.palette("border", hue).or_else(|| base_named("border", name, self.feishu))
+    }
 }
 
 pub struct Theme {
@@ -329,9 +346,23 @@ static PLAIN: LazyLock<Style> = LazyLock::new(|| Style::plain(false));
 
 /// The theme being drawn.
 pub fn active() -> &'static Style {
+    #[cfg(test)]
+    if let Some(st) = TEST_STYLE.with(|t| t.get()) { return st }
     let p = ACTIVE.load(Ordering::Relaxed);
     if p.is_null() { &PLAIN } else { unsafe { &*p } }
 }
+#[cfg(test)]
+thread_local! { static TEST_STYLE: std::cell::Cell<Option<&'static Style>> = const { std::cell::Cell::new(None) }; }
+/// Tests: draw with `st` on this thread only (its base too, `settings::feishu`), leaving the app's theme alone.
+#[cfg(test)]
+pub fn with_style<R>(st: &'static Style, f: impl FnOnce() -> R) -> R {
+    let was = TEST_STYLE.with(|t| t.replace(Some(st)));
+    let r = f();
+    TEST_STYLE.with(|t| t.set(was));
+    r
+}
+#[cfg(test)]
+pub fn test_base() -> Option<bool> { TEST_STYLE.with(|t| t.get()).map(|st| st.feishu) }
 pub fn color(i: usize) -> Option<Hsla> {
     let c = active().tokens.get(i).copied().flatten().map(crate::theme::adapt)?;
     // a link is coloured text on the page: lifted until it reads in the dark, like `a.color`
@@ -346,12 +377,19 @@ static DOC_FONT: RwLock<Option<&'static str>> = RwLock::new(None);
 
 pub fn set_doc_font(family: &str) { crate::fonts::store(&DOC_FONT, family) }
 
+/// 外观 › 代码字体 (#495): code's family when the reader picked one.
+static CODE_FONT: RwLock<Option<&'static str>> = RwLock::new(None);
+pub fn set_code_font(family: &str) { crate::fonts::store(&CODE_FONT, family) }
+
 /// The family `key` (`page.font`, `title.font`, `h1.font` …) is drawn in: the
 /// reader's choice for the document's text, else the theme's.
 pub fn doc_font(key: &str) -> &'static str { doc_font_in(active(), key) }
 
 /// `doc_font` for a theme that need not be the active one (外观's sample).
-pub fn doc_font_in(st: &Style, key: &str) -> &'static str { pick_font(*DOC_FONT.read().unwrap(), st, key) }
+pub fn doc_font_in(st: &Style, key: &str) -> &'static str {
+    if key == "pre.font" { return CODE_FONT.read().unwrap().unwrap_or_else(|| st.font(key)) }
+    pick_font(*DOC_FONT.read().unwrap(), st, key)
+}
 
 fn pick_font(chosen: Option<&'static str>, st: &Style, key: &str) -> &'static str {
     match chosen {
@@ -406,15 +444,90 @@ pub fn doc_size_pt(pref: &str, body: f32) -> f32 { custom_size(pref).unwrap_or(b
 
 /// A type metric of the note (font size or line height) at the reader's
 /// 正文字号, for the active theme.
-pub fn doc_len(n: f32) -> f32 { doc_len_in(active(), n) }
+pub fn doc_len(n: f32) -> f32 {
+    // 放大 / 缩小 on its way: the size this frame draws at, still in whole pixels
+    let (live, body) = (f32::from_bits(DOC_LIVE.load(Ordering::Relaxed)), active().num("page.size"));
+    if live > 0. && body > 0. && live_ms() < DOC_LIVE_UNTIL.load(Ordering::Relaxed) { return (n * live / body).round() }
+    doc_len_in(active(), n)
+}
+/// The body size in pt 放大 / 缩小 is passing through (`Editor::zoom_anim`), 0 when none: the
+/// note glides there over a few frames, and `doc_size` already holds where it ends.
+/// A note that stops drawing mid-glide (another page opened) can't leave it behind: it lapses
+/// half a second after the frame that set it.
+static DOC_LIVE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static DOC_LIVE_UNTIL: AtomicU64 = AtomicU64::new(0);
+fn live_ms() -> u64 {
+    static T0: LazyLock<web_time::Instant> = LazyLock::new(web_time::Instant::now);
+    T0.elapsed().as_millis() as u64
+}
+pub fn set_doc_live(pt: f32) {
+    DOC_LIVE_UNTIL.store(live_ms() + 500, Ordering::Relaxed);
+    if DOC_LIVE.swap(pt.to_bits(), Ordering::Relaxed) != pt.to_bits() { touch(); }
+}
+
+/// 外观 › 行高 / 段间距 (#591, every note alike): the body's line height as a multiple of its
+/// size (bits of an f32, 0 = the theme's `page.line`), and the gap between text blocks — 1 紧凑,
+/// 2 宽松, 3 `GAP_ABS` pt, 0 the theme's `p.gap`. Headings, code and tables keep the theme's.
+static LINE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GAP_MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GAP_ABS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// 行高's presets in 外观's order (紧凑 / 标准 / 宽松) as `Preferences::line_height` stores them,
+/// and a custom one's range and step (自定义 stores the multiple, "1.7").
+pub const LINE_PRESETS: [&str; 3] = ["compact", "", "loose"];
+pub const LINE_MIN: f32 = 1.2;
+pub const LINE_MAX: f32 = 2.5;
+/// 段间距's presets (紧凑 / 标准 / 宽松) as `Preferences::para_gap` stores them, and a custom
+/// gap's range in pt (自定义 stores it, "12").
+pub const GAP_PRESETS: [&str; 3] = ["compact", "", "loose"];
+pub const GAP_MIN: f32 = 0.;
+pub const GAP_MAX: f32 = 40.;
+/// The line-height multiple `pref` sets, `None` for the theme's: 紧凑 1.4 (the issue's low end),
+/// 宽松 1.85, or a custom one within `LINE_MIN..=LINE_MAX` to a tenth.
+pub fn line_factor(pref: &str) -> Option<f32> {
+    match pref.trim() {
+        "compact" => Some(1.4),
+        "loose" => Some(1.85),
+        p => p.parse::<f32>().ok().filter(|n| (LINE_MIN..=LINE_MAX).contains(n)).map(|n| (n * 10.).round() / 10.),
+    }
+}
+/// The block gap `pref` gives where the theme's is `gap` and the body is `body` pt: 紧凑 two fifths
+/// of it, 宽松 a little over half a line more, a custom gap as it is.
+pub fn gap_for(pref: &str, gap: f32, body: f32) -> f32 {
+    match pref.trim() {
+        "compact" => (gap * 0.4).round(),
+        "loose" => (gap + body * 0.6).round(),
+        p => p.parse::<f32>().ok().filter(|n| (GAP_MIN..=GAP_MAX).contains(n)).map_or(gap, f32::round),
+    }
+}
+pub fn set_spacing(line: &str, gap: &str) {
+    let l = line_factor(line).unwrap_or(0.).to_bits();
+    let (mode, abs) = match gap.trim() { "compact" => (1, 0.), "loose" => (2, 0.), p => match p.parse::<f32>().ok().filter(|n| (GAP_MIN..=GAP_MAX).contains(n)) { Some(n) => (3, n.round()), None => (0, 0.) } };
+    let changed = (LINE.swap(l, Ordering::Relaxed) != l) | (GAP_MODE.swap(mode, Ordering::Relaxed) != mode) | (GAP_ABS.swap(abs.to_bits(), Ordering::Relaxed) != abs.to_bits());
+    if changed { touch(); }
+}
+/// The body's line height at body size `size`, where the theme's (already at that size) is `theme`.
+pub fn body_line_for(size: f32, theme: f32) -> f32 {
+    let f = f32::from_bits(LINE.load(Ordering::Relaxed));
+    if f > 0. { (size * f).round() } else { theme }
+}
+/// The gap between text blocks where the theme's is `gap` and the body is `body` pt.
+pub fn block_gap_for(gap: f32, body: f32) -> f32 {
+    match GAP_MODE.load(Ordering::Relaxed) {
+        1 => gap_for("compact", gap, body),
+        2 => gap_for("loose", gap, body),
+        3 => f32::from_bits(GAP_ABS.load(Ordering::Relaxed)),
+        _ => gap,
+    }
+}
 
 /// `doc_len` for a theme that need not be the active one (外观's sample).
+// iOS: the reader's Dynamic Type size on top of it.
 pub fn doc_len_in(st: &Style, n: f32) -> f32 {
     let body = st.num("page.size");
     // a custom size is absolute: its step is from this theme's body, so every theme lands on it
     let abs = f32::from_bits(DOC_ABS.load(Ordering::Relaxed));
     let step = if abs > 0. { (abs - body).round() as i32 } else { DOC_STEP.load(Ordering::Relaxed) };
-    scale_len(n, body, step)
+    crate::phone::text(scale_len(n, body, step))
 }
 
 /// Whole pixels keep baselines crisp; step 0 returns `n` untouched.
@@ -730,6 +843,8 @@ fn parse_with_fonts<'a>(css: &str, fonts: &mut dyn FnMut() -> &'a [String]) -> R
         };
         let Some(val) = val else { warn.push(format!("{} {{ {}: {v} }}", p.sel, p.prop)); continue };
         let def = if feishu { p.feishu } else { p.craft };
+        // A full copy of the older feishu.css carries these values, which that base never drew.
+        if feishu && FEISHU_UNDRAWN.iter().any(|(k, old)| *k == p.key && v.trim().eq_ignore_ascii_case(old)) { continue }
         if matches!(def, Def::Unused) {
             warn.push(format!("{} {{ {} }} — {}", p.sel, p.prop, crate::settings::tr("飞书基础样式不使用", "unused by the feishu base")));
             continue;
@@ -1066,6 +1181,67 @@ mod tests {
         }
         // The feishu chip keeps its own default padding and radius.
         assert_eq!((Style::plain(true).num("code.pad"), Style::plain(true).num("code.radius")), (2., 4.));
+    }
+
+    /// The feishu base only supplies defaults: a theme's callout fills and borders, callout
+    /// shape, list markers, quote, code block and divider win over it, as on craft.
+    #[test]
+    fn feishu_base_takes_the_themes_values() {
+        let css = r#"
+            :root { --theme-base: feishu; --callout-light-green: #eef6f8; --callout-light-blue: #f1f3f9; --border-green: #7fa7b5; --border-blue: #8a96c4; --token-primary: #4f6d8a; }
+            .callout { border-radius: 3px; border-width: 2px; padding: 10px 12px; }
+            li::marker { color: #6b7f99; }
+            blockquote { border-left: 3px solid #999; color: #555; font-style: italic; }
+            pre { background: #fafafa; border-radius: 4px; font-size: 13px; }
+            .line-numbers { display: none; }
+            hr { border-top: 2px dashed #aaa; }
+            .task { width: 18px; border-radius: 2px; }
+            table { border-radius: 6px; }
+            strong { font-weight: 600; }
+        "#;
+        let (st, _, warn) = parse(css, &[]).unwrap();
+        assert!(st.feishu);
+        assert!(warn.is_empty(), "{warn:?}");
+        let c = |v| Some(crate::theme::adapt(crate::theme::c(v)));
+        for (kind, name, v) in [("callout", "light-green", 0xeef6f8), ("callout", "light-blue", 0xf1f3f9), ("border", "green", 0x7fa7b5), ("border", "blue", 0x8a96c4)] {
+            assert_eq!(st.palette(kind, name), c(v), "{kind}.{name}");
+            assert_eq!(st.named(kind, name), c(v), "{kind}.{name}");
+        }
+        assert_eq!(st.color("bullet.color"), c(0x6b7f99).map(|x| crate::theme::lift(x, 3.)));
+        assert_eq!(st.color("number.color"), st.color("bullet.color"));
+        assert_eq!([st.num("callout.radius"), st.num("callout.border"), st.num("callout.pad-y"), st.num("callout.pad-x")], [3., 2., 10., 12.]);
+        assert_eq!((st.num("quote.bar"), st.color("quote.color"), st.flag("quote.italic")), (3., c(0x555555), true));
+        assert_eq!((st.color("pre.bg"), st.num("pre.radius"), st.num("pre.size"), st.flag("pre.numbers")), (c(0xfafafa), 4., 13., false));
+        assert_eq!((st.line("hr.style"), st.num("hr.width"), st.color("hr.color")), (LineStyle::Dashed, 2., c(0xaaaaaa)));
+        assert_eq!((st.num("task.size"), st.num("task.radius"), st.num("table.radius"), st.num("strong.weight")), (18., 2., 6., 600.));
+        // the marker colour is the marker's own: the accent token everything else uses stays the theme's
+        assert_eq!(st.token("primary"), crate::theme::adapt(crate::theme::c(0x4f6d8a)));
+        // Left out, each is what the feishu base has always drawn.
+        let plain = Style::plain(true);
+        assert_eq!(plain.named("callout", "light-orange"), crate::feishu_theme::callout_bg("light-orange"));
+        assert_eq!(plain.color("bullet.color"), Some(crate::theme::lift(plain.token("primary"), 3.)));
+        assert_eq!([plain.num("callout.radius"), plain.num("callout.border"), plain.num("callout.pad-y"), plain.num("callout.pad-x")], [8., 1., 16., 16.]);
+        assert_eq!((plain.num("quote.bar"), plain.num("quote.indent"), plain.color("quote.color")), (2., 14., Some(plain.token("text_caption"))));
+        assert_eq!((plain.line("hr.style"), plain.num("hr.width"), plain.color("hr.color")), (LineStyle::Solid, 1., Some(plain.token("line_divider"))));
+        assert_eq!((plain.color("pre.bg"), plain.color("pre.border"), plain.num("pre.radius")), (Some(plain.token("bg_overlay")), Some(plain.token("line_border")), 8.));
+        assert_eq!((plain.num("task.size"), plain.num("task.radius"), plain.color("task.check")), (16., 4., Some(plain.token("primary_500"))));
+    }
+
+    /// A copy of the older feishu.css (written when the theme was opened for editing) keeps
+    /// drawing as before: the colours it lists for properties that base ignored stay unset.
+    #[test]
+    fn older_feishu_copies_keep_their_look() {
+        // the rules of 0.2.1's feishu.css whose values it then ignored
+        let old = ":root { --theme-base: feishu; }\npre { font-family: Menlo; color: #4c4d50; background-color: #fbfbfb; border-color: #eaebeb; }\n.line-numbers { color: #c2c2c3; background-color: #f8f8f8; }\nblockquote { border-left-color: #bbbfc4; }\n.task { border-color: #00000038; }\nhr { border-top-color: #1f222580; }\n";
+        let (st, _, warn) = parse(old, &[]).unwrap();
+        assert!(warn.iter().all(|w| !w.contains("pre") && !w.contains("hr") && !w.contains(".task")), "{warn:?}");
+        let plain = Style::plain(true);
+        for key in ["pre.color", "pre.bg", "pre.border", "pre.number-color", "task.border", "hr.color", "bullet.color", "quote.color"] {
+            assert_eq!(st.color(key), plain.color(key), "{key}");
+        }
+        // a value of the user's own still counts
+        let mine = old.replacen("background-color: #fbfbfb", "background-color: #fdfdfd", 1);
+        assert_eq!(parse(&mine, &[]).unwrap().0.color("pre.bg"), Some(crate::theme::adapt(crate::theme::c(0xfdfdfd))));
     }
 
     #[test]

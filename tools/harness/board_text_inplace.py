@@ -19,14 +19,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 from PIL import Image, ImageChops
+from hlib import scratch_dir
 
 here = Path(__file__).resolve().parent
 repo = here.parent.parent
 font = repo / "assets/fonts/excalidraw/Xiaolai-Regular.ttf.zlib"
 name = next(e for e in json.loads((repo / "packaging/fonts.json").read_text())["fonts"] if e["id"] == "xiaolai")["files"][0]["name"]
-work = Path(os.environ.get("BOARD_TEXT_OUT") or tempfile.mkdtemp(prefix="quiet-board-text-"))
+work = Path(os.environ.get("BOARD_TEXT_OUT") or scratch_dir("quiet-board-text-"))
 work.mkdir(parents=True, exist_ok=True)
 
 # Board coordinates (`origin board`): the properties panel's Nunito and sharp
@@ -48,7 +48,7 @@ CASES = [
 
 
 def script(tag):
-    s = "resize 1040 860\nwait 500\nmove 700 700\nwait 1500\nrow lib\nwait 800\nanchor create-folder\nwait 300\nrow Board\nwait 1200\nkey cmd-]\nwait 600\norigin board\n"
+    s = "resize 1040 860\nwait 500\nmove 700 700\nwait 1500\nrow lib\nwait 800\nanchor create-folder\nwait 300\nrow Board\nwait 1200\nkey cmd-\\\nwait 600\norigin board\n"
     for case, make, at in CASES:
         steps = make.split("\n") + ["key escape", "click 700 480", "move 700 480", "wait 250", f"shot {tag}-{case}-a"]
         steps += [f"dclick {at}", "key cmd-left", "move 700 480", "wait 250", f"shot {tag}-{case}-b", "key escape", "key cmd-a", "key backspace", "wait 400"]
@@ -74,10 +74,10 @@ def run(tag, appearance, cache):
 
 def moved(a, b):
     """The difference beyond the caret (a column at most 4px wide: a 2pt caret at 2x), as a box."""
-    # the canvas right of the properties panel and its shadow (the panel
+    # the canvas right of the properties panel and its shadow (`shadow::frame`, faint to x≈530; the panel
     # shows while editing), below the hint, above the zoom bar; the sidebar is
-    # closed first (`key cmd-]`), so the board starts at the window's left
-    box = (520, 280, a.width, a.height - 60)
+    # closed first (`key cmd-\\`), so the board starts at the window's left
+    box = (540, 280, a.width, a.height - 60)
     d = ImageChops.difference(a.convert("RGB").crop(box), b.convert("RGB").crop(box)).convert("L").point(lambda v: 255 if v else 0)
     bb = d.getbbox()
     if bb is None or bb[2] - bb[0] <= 4:

@@ -10,18 +10,25 @@ fn only_quiet_mds_files_are_synced() {
         "周报.xml", "a/b/提案.md", "白板.excalidraw", "表.sqlite", "README.MD", ".gitignore",
         ".assets/a1b2.png", ".assets/x/y.pdf", ".quiet/format.json", ".quiet/meta/device-1.json",
         ".quiet/meta/device-1/device.json", ".quiet/meta/device-1/3f.json", ".quiet/meta/device-1/07 2.json",
-        ".quiet/trash/周报.xml", ".quiet/trash/a/b.png", ".quiet/themes/暖色.json",
+        ".quiet/trash/周报.xml", ".quiet/trash/a/b.png", ".quiet/themes/暖色.json", ".quiet/comments/device-1/3e5c.json",
+        // An Obsidian vault's attachments wherever it keeps them, and the setting that says where.
+        "photo.png", "Vault/attachments/截图 1.PNG", "Vault/attachments/a.jpeg", "x/paper.pdf", "notes.markdown", "a/b.mdown",
+        ".obsidian/app.json", "Vault/.obsidian/app.json",
     ] { assert!(synced(p), "{p}") }
     for p in [
         ".quiet/history/周报/1.xml", ".quiet/history-trash/x.xml", ".quiet/index.json", ".quiet/settings.json", ".quiet/.lock",
         ".quiet/meta/x.txt", ".quiet/trash", ".assets/thumbs/a.png", ".assets", "表.sqlite-journal", "周报.xml.1234.tmp",
-        ".DS_Store", "a/.DS_Store", "Thumbs.db", ".git/config", ".obsidian/x.md", "a/.hidden/x.xml", "photo.png", "notes.txt",
+        ".DS_Store", "a/.DS_Store", "Thumbs.db", ".git/config", ".obsidian/x.md", "a/.hidden/x.xml", "notes.txt", "song.mp3", "a/main.rs",
+        "node_modules/x.png", "app/node_modules/a/README.md", "a/__pycache__/x.md", "a/.hidden/x.png", ".obsidian/workspace.json",
+        ".obsidian/plugins/p/app.json", "a/.hidden/.obsidian/app.json", "node_modules/v/.obsidian/app.json",
         "a/.gitignore", "x.lock", ".quiet/trash/index.json", ".quiet/trash/index.json.v5",
         ".quiet/meta/device-1.json.single", ".quiet/meta/device-1.tmp/07.json", ".quiet/meta/device-1.tmp/device.json",
         ".quiet/meta/device-1/07.json.bak", ".quiet/meta/device-1/07.json.1234.tmp", ".quiet/meta/device-1/x/07.json",
+        ".quiet/comments/x.json", ".quiet/comments/device-1/a.json.1234.tmp", ".quiet/comments/device-1/x/a.json",
     ] { assert!(!synced(p), "{p}") }
     // A conversion's folder is not even looked into.
     assert!(skipped_dir(".quiet/meta/device-1.tmp") && !skipped_dir(".quiet/meta/device-1"));
+    assert!(!skipped_dir("Vault/.obsidian") && skipped_dir("Vault/.obsidian/plugins") && skipped_dir("a/node_modules") && skipped_dir(".git") && !skipped_dir("Vault/attachments"));
 }
 
 #[test]
@@ -40,6 +47,15 @@ fn gitignore_keeps_the_persons_rules() {
 }
 
 #[test]
+fn the_quiet_folders_own_gitignore() {
+    let g = quiet_gitignore();
+    for r in ["history/", "index.json", "settings.json", ".lock", "trash/index.json", "moving/", "migration.json", "*.tmp", ".DS_Store"] { assert!(g.lines().any(|l| l == r), "{r}: {g}") }
+    // Only rules for .quiet/ and for any folder; the trash itself is synced.
+    assert!(!g.contains(".quiet/") && !g.contains(".assets") && !g.lines().any(|l| l == "trash/"), "{g}");
+    assert!(g.ends_with('\n'));
+}
+
+#[test]
 fn titles_of_the_documents() {
     let paths = ["方案/方案.xml", "周报.xml", ".assets/a.png", "周报.xml", ".quiet/meta/d.json", "白板.excalidraw"].map(String::from);
     assert_eq!(titles(&paths), ["方案", "周报", "白板"]);
@@ -48,13 +64,9 @@ fn titles_of_the_documents() {
 // ------------------------------------------------------------ two devices
 
 /// A device: its library folder and the folder its sync state lives in.
-struct Device { name: &'static str, root: PathBuf, state: PathBuf }
+struct Device { name: &'static str, root: vfs::TestDir, state: vfs::TestDir }
 
-fn temp(what: &str) -> PathBuf {
-    let p = vfs::temp_dir().join(format!("quiet-sync-{what}-{}", uuid::Uuid::new_v4()));
-    vfs::create_dir_all(&p).unwrap();
-    p
-}
+fn temp(what: &str) -> vfs::TestDir { vfs::TestDir::new(&format!("quiet-sync-{what}")) }
 
 fn copy_name(name: &str, path: &str) -> String {
     match path.rsplit_once('.') { Some((s, e)) => format!("{s}（冲突 · {name}）.{e}"), None => format!("{path}（冲突 · {name}）") }
@@ -62,7 +74,7 @@ fn copy_name(name: &str, path: &str) -> String {
 
 impl Device {
     fn new(name: &'static str) -> Self { Device { name, root: temp(name), state: temp(&format!("{name}-state")) } }
-    fn folder(&self) -> Dir { Dir(self.root.clone()) }
+    fn folder(&self) -> Dir { Dir(self.root.to_path_buf()) }
     fn write(&self, p: &str, s: &str) { self.folder().write(p, s.as_bytes()).unwrap() }
     fn read(&self, p: &str) -> Option<String> { vfs::read(self.root.join(p)).ok().map(|b| String::from_utf8(b).unwrap()) }
     fn remove(&self, p: &str) { self.folder().remove(p).unwrap() }
@@ -83,6 +95,19 @@ impl Device {
         sync(&self.folder(), remote, &self.state, &o)
     }
     fn sync(&self, remote: &FakeRemote) -> Outcome { self.sync_with(remote, |_| {}).unwrap() }
+    /// A sync with conflicts recorded, progress heard or a stop asked (borrowed from the test).
+    fn sync_heard(&self, remote: &FakeRemote, record: Option<&dyn Fn(&Found) -> Result<()>>, on_file: Option<&dyn Fn(u64, u64)>, stop: Option<&dyn Fn() -> bool>) -> Result<Outcome> {
+        if !self.state.join(STATE).fs_exists() { State::new("o/r", "main").save(&self.state).unwrap() }
+        let copy = |p: &str| copy_name(self.name, p);
+        let message = |paths: &[String]| format!("{} ({})", titles(paths).join("、"), self.name);
+        let mut o = Options::new(&copy, &message);
+        o.merger = &KeepBoth;
+        o.first = First::Merge;
+        o.record_conflict = record;
+        o.on_file = on_file;
+        o.stop = stop;
+        sync(&self.folder(), remote, &self.state, &o)
+    }
 }
 
 impl Drop for Device {
@@ -202,6 +227,108 @@ fn a_rename_is_a_removal_and_an_addition() {
     assert_eq!(b.files(), map(&[("新/甲.xml", "甲")]));
 }
 
+fn mv(d: &Device, from: &str, to: &str) { let s = d.read(from).unwrap(); d.remove(from); d.write(to, &s) }
+
+/// Moved on one side, changed on the other: one file, at the new path, with the change.
+#[test]
+fn a_move_meets_a_change() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
+    a.write("甲.xml", "1");
+    a.write("乙.xml", "1");
+    a.sync(&r);
+    b.sync(&r);
+    // Moved here first, changed there.
+    mv(&a, "甲.xml", "f/甲.xml");
+    b.write("甲.xml", "2");
+    // Changed here first, moved there.
+    a.write("乙.xml", "2");
+    mv(&b, "乙.xml", "g/乙.xml");
+    a.sync(&r);
+    b.sync(&r);
+    a.sync(&r);
+    let want = map(&[("f/甲.xml", "2"), ("g/乙.xml", "2")]);
+    assert_eq!((a.files(), b.files(), remote_text(&r)), (want.clone(), want.clone(), want));
+}
+
+#[test]
+fn a_move_meets_a_change_the_other_way_round() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
+    a.write("甲.xml", "1");
+    a.sync(&r);
+    b.sync(&r);
+    b.write("甲.xml", "2");
+    b.sync(&r);
+    mv(&a, "甲.xml", "f/甲.xml");
+    a.sync(&r);
+    b.sync(&r);
+    let want = map(&[("f/甲.xml", "2")]);
+    assert_eq!((a.files(), b.files(), remote_text(&r)), (want.clone(), want.clone(), want));
+}
+
+/// Both moved it, to different places: the later name wins, no second copy.
+#[test]
+fn both_moving_a_file_keeps_one() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
+    a.write("甲.xml", "1");
+    a.sync(&r);
+    b.sync(&r);
+    mv(&a, "甲.xml", "a.xml");
+    mv(&b, "甲.xml", "b.xml");
+    a.sync(&r);
+    b.sync(&r);
+    a.sync(&r);
+    let want = map(&[("b.xml", "1")]);
+    assert_eq!((a.files(), b.files(), remote_text(&r)), (want.clone(), want.clone(), want));
+}
+
+/// A folder renamed on one side while the other adds to it: the addition lands in the renamed folder.
+#[test]
+fn an_addition_follows_its_folders_rename() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
+    a.write("旧/甲.xml", "甲");
+    a.write("旧/子/乙.xml", "乙");
+    a.sync(&r);
+    b.sync(&r);
+    mv(&a, "旧/甲.xml", "新/甲.xml");
+    mv(&a, "旧/子/乙.xml", "新/子/乙.xml");
+    b.write("旧/丙.xml", "丙");
+    b.write("旧/子/丁.xml", "丁");
+    // And the other way round, renamed there first.
+    b.sync(&r);
+    a.sync(&r);
+    b.sync(&r);
+    let want = map(&[("新/甲.xml", "甲"), ("新/子/乙.xml", "乙"), ("新/丙.xml", "丙"), ("新/子/丁.xml", "丁")]);
+    assert_eq!((a.files(), b.files(), remote_text(&r)), (want.clone(), want.clone(), want));
+    mv(&b, "新/甲.xml", "再/甲.xml");
+    mv(&b, "新/子/乙.xml", "再/子/乙.xml");
+    mv(&b, "新/丙.xml", "再/丙.xml");
+    mv(&b, "新/子/丁.xml", "再/子/丁.xml");
+    a.write("新/戊.xml", "戊");
+    b.sync(&r);
+    a.sync(&r);
+    b.sync(&r);
+    assert_eq!(a.files().keys().filter(|p| !p.starts_with("再/")).count(), 0, "{:?}", a.files());
+    assert_eq!((a.files(), remote_text(&r)), (b.files(), b.files()));
+}
+
+/// A name Windows can't write, made here: it stays here and is listed; the other files sync.
+/// (Made on a Mac: Windows can't make it to begin with.)
+#[cfg(unix)]
+#[test]
+fn a_name_some_system_cant_write_stays_here() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
+    a.write("a:b.xml", "x");
+    a.write("好.xml", "1");
+    let out = a.sync(&r);
+    assert_eq!(out.skipped, ["a:b.xml"]);
+    assert_eq!(remote_text(&r), map(&[("好.xml", "1")]));
+    a.write("好.xml", "2");
+    assert_eq!(a.sync(&r).skipped, ["a:b.xml"]);
+    b.sync(&r);
+    assert_eq!(b.files(), map(&[("好.xml", "2")]));
+    assert_eq!(a.read("a:b.xml").as_deref(), Some("x"));
+}
+
 #[test]
 fn pushed_first_elsewhere_pulls_and_tries_again() {
     let (r, a) = (FakeRemote::new(), Device::new("MacBook"));
@@ -278,6 +405,84 @@ fn first_sync_three_ways() {
     assert_eq!(remote_text(&r), map(&[("周报.xml", "other"), ("自己的.md", "mine"), (".assets/a.png", "png")]));
 }
 
+/// A device that only opened the empty library (the web, the phone: Quiet's own `.quiet/` and
+/// nothing else) puts nothing there; one that did all the same (0.2.3's web, while a computer's
+/// first upload was going) is no reason to ask: the upload goes on, the marker merged.
+#[test]
+fn quiet_files_alone_never_need_a_choice() {
+    let (r, web, mac) = (FakeRemote::new(), Device::new("Chrome"), Device::new("MacBook"));
+    web.write(".quiet/format.json", "{\"format\":6,\"id\":\"web\"}");
+    web.write(".quiet/meta/web/device.json", "{}");
+    let o = web.sync(&r);
+    assert!(o.commit.is_none() && o.uploaded.is_empty());
+    assert_eq!(r.head("main").unwrap(), None);
+    // As 0.2.3's web left it: a first commit of `.quiet/` alone.
+    let first = r.commit("main", None, &[(".quiet/format.json".into(), Some(b"{\"format\":6,\"id\":\"web\"}".to_vec()))], "m").unwrap();
+    mac.write(".quiet/format.json", "{\"format\":6,\"id\":\"mac\"}");
+    mac.write("周报.xml", "1");
+    mac.write("a/提案.md", "2");
+    let o = mac.sync_with(&r, |o| o.first = First::Ask).unwrap();
+    assert!(!o.needs_choice && o.commit.is_some() && o.conflicts.is_empty(), "{o:?}");
+    assert_eq!(remote_text(&r).get("周报.xml").map(String::as_str), Some("1"));
+    assert_eq!(remote_text(&r).get("a/提案.md").map(String::as_str), Some("2"));
+    assert_eq!(mac.state().commit.as_deref().map(|c| c != first), Some(true));
+    // The web, synced again, gets them.
+    web.sync(&r);
+    assert_eq!(web.read("周报.xml").as_deref(), Some("1"));
+}
+
+/// A folder in iCloud Drive with "Optimize Mac Storage": a file left in iCloud is a placeholder
+/// `.<name>.icloud` here. It isn't taken as the file gone (that went to every device as a
+/// removal), the placeholder never goes up, and a change from elsewhere takes its place whole.
+#[test]
+fn an_icloud_placeholder_is_its_file_as_last_synced() {
+    let (r, mac, pc) = (FakeRemote::new(), Device::new("MacBook"), Device::new("ThinkPad"));
+    mac.write("周报.xml", "1");
+    mac.write("a/提案.md", "2");
+    mac.write("a/新.md", "3");
+    mac.sync(&r);
+    pc.sync(&r);
+    // iCloud takes the contents away; a file never synced is a placeholder from the start.
+    mac.remove("a/提案.md");
+    mac.write("a/.提案.md.icloud", "bplist00");
+    mac.write(".没同步过.md.icloud", "bplist00");
+    let o = mac.sync(&r);
+    assert!(o.commit.is_none() && o.uploaded.is_empty(), "{o:?}");
+    assert_eq!(remote_text(&r).get("a/提案.md").map(String::as_str), Some("2"));
+    assert!(!remote_text(&r).keys().any(|p| p.ends_with(".icloud")));
+    // Changed on the PC: the placeholder goes and the file is here, once.
+    pc.write("a/提案.md", "2 改");
+    pc.sync(&r);
+    mac.sync(&r);
+    assert_eq!(mac.read("a/提案.md").as_deref(), Some("2 改"));
+    assert!(mac.read("a/.提案.md.icloud").is_none());
+    // Removed elsewhere while in iCloud: the placeholder goes with it.
+    mac.remove("a/新.md");
+    mac.write("a/.新.md.icloud", "bplist00");
+    pc.remove("a/新.md");
+    pc.sync(&r);
+    mac.sync(&r);
+    assert!(mac.read("a/.新.md.icloud").is_none() && mac.read("a/新.md").is_none());
+    assert_eq!(remote_text(&r).get("周报.xml").map(String::as_str), Some("1"));
+    assert!(placeholder("a/.x.md.icloud").as_deref() == Some("a/x.md") && placeholder(".icloud").is_none() && !synced("a/.x.md.icloud"));
+}
+
+/// A folder downloaded into (Quiet already wrote its own marker there) takes the library's
+/// marker: no conflict over `.quiet/format.json`, and ours goes nowhere.
+#[test]
+fn joining_takes_the_librarys_marker() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPhone"));
+    a.write(".quiet/format.json", "{\"format\":6,\"id\":\"lib\"}");
+    a.write("周报.xml", "a");
+    a.sync(&r);
+    b.write(".quiet/format.json", "{\"format\":6,\"id\":\"new\"}");
+    let o = b.sync(&r);
+    assert!(o.conflicts.is_empty(), "{:?}", o.conflicts);
+    assert_eq!(b.read(".quiet/format.json").as_deref(), Some("{\"format\":6,\"id\":\"lib\"}"));
+    assert_eq!(remote_text(&r)[".quiet/format.json"], "{\"format\":6,\"id\":\"lib\"}");
+    assert_eq!(b.read("周报.xml").as_deref(), Some("a"));
+}
+
 /// FORMAT 6: each device's shards go both ways, a shard per file as any
 /// other; the copy a conversion keeps and its half-made folder stay here.
 #[test]
@@ -289,11 +494,12 @@ fn metadata_shards_sync_and_the_conversions_leftovers_stay() {
     a.write(".quiet/meta/aaaa/07.json.bak", "old");
     a.write(".quiet/meta/aaaa.json.single", "whole");
     a.write(".quiet/meta/aaaa.tmp/07.json", "half");
+    a.write("周报.xml", "1");
     a.sync(&r);
     b.write(".quiet/meta/bbbb/3f.json", "{\"v\":1}");
     b.sync(&r);
     a.sync(&r);
-    let want = map(&[(".quiet/format.json", "{\"format\":6}"), (".quiet/meta/aaaa/device.json", "{\"id\":\"aaaa\"}"), (".quiet/meta/aaaa/07.json", "{\"v\":1}"), (".quiet/meta/bbbb/3f.json", "{\"v\":1}")]);
+    let want = map(&[("周报.xml", "1"), (".quiet/format.json", "{\"format\":6}"), (".quiet/meta/aaaa/device.json", "{\"id\":\"aaaa\"}"), (".quiet/meta/aaaa/07.json", "{\"v\":1}"), (".quiet/meta/bbbb/3f.json", "{\"v\":1}")]);
     assert_eq!((remote_text(&r), b.files()), (want.clone(), want));
     assert_eq!(a.read(".quiet/meta/bbbb/3f.json").as_deref(), Some("{\"v\":1}"));
     // A later write of one shard moves that shard alone.
@@ -306,7 +512,7 @@ fn only_managed_files_move_and_the_rest_of_the_remote_stays() {
     let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("iPad"));
     r.push("main", &[("README.txt".into(), Some(b"hi".to_vec())), (".github/x.yml".into(), Some(b"y".to_vec()))], "made on github.com");
     a.write("周报.xml", "1");
-    for p in [".DS_Store", ".quiet/history/周报/1.xml", ".quiet/index.json", ".assets/thumbs/t.png", "photo.png", ".git/HEAD"] { a.write(p, "local") }
+    for p in [".DS_Store", ".quiet/history/周报/1.xml", ".quiet/index.json", ".assets/thumbs/t.png", "song.mp3", ".git/HEAD"] { a.write(p, "local") }
     a.sync(&r);
     let want = map(&[("README.txt", "hi"), (".github/x.yml", "y"), ("周报.xml", "1")]);
     assert_eq!(remote_text(&r), want);
@@ -477,8 +683,8 @@ fn seeds() -> u64 { std::env::var("FDL_FUZZ_SEEDS").ok().and_then(|s| s.parse().
 
 const NAMES: &[&str] = &["周报.xml", "提案.md", "a/甲.xml", "a/乙.md", ".assets/i.png", "b/c/丙.xml", ".DS_Store", ".quiet/history/h.xml"];
 
-/// Two devices edit, rename, remove, sync, get pushed ahead of and go
-/// offline, at random. Every sync loses nothing: what this device changed is
+/// Two devices edit, rename, remove, sync, get pushed ahead of, go
+/// offline and lose a commit's answer, at random. Every sync loses nothing: what this device changed is
 /// still here after, and whatever of the remote's it overwrote is in a
 /// conflict copy here. Once both have synced twice more they hold the same
 /// files (but for conflict copies, which stay where they were made).
@@ -500,11 +706,12 @@ fn random_two_device_syncs_lose_nothing() {
                     if let Some(s) = d.read(from) && from != to { d.remove(from); d.write(to, &s) }
                 }
                 6 => r.race("main", vec![(NAMES[rng.below(6)].to_string(), Some(format!("race-{n}").into_bytes()))]),
-                7 => r.set_offline(rng.below(3) == 0),
+                7 => match rng.below(4) { 0 => r.lose_reply(1), _ => r.set_offline(rng.below(3) == 0) },
                 _ => checked_sync(d, &r, seed),
             }
         }
         r.set_offline(false);
+        r.lose_reply(0);
         for _ in 0..2 { for d in &devices { checked_sync(d, &r, seed) } }
         let shared = |d: &Device| {
             let held = d.state().held;
@@ -520,9 +727,13 @@ fn random_two_device_syncs_lose_nothing() {
 /// it was this device's own last version).
 fn checked_sync(d: &Device, r: &FakeRemote, seed: u64) {
     let state = d.state();
-    let mine: Vec<String> = d.files().into_iter().filter(|(p, s)| synced(p) && state.files.get(p) != Some(&blob_sha(s.as_bytes()))).map(|(_, s)| s).collect();
+    // Synced: as of the last answer, and what a push whose answer was lost put, where it landed
+    // (another device may have changed it since, having seen it).
+    let landed = state.sending.iter().filter(|s| s.commit.as_deref().is_some_and(|c| r.knows(c)));
+    let known: HashSet<String> = state.files.values().cloned().chain(landed.flat_map(|s| s.files.values().flatten().cloned())).collect();
+    // Changed here (a file only moved, unchanged, may take the other side's change at its new path).
+    let mine: Vec<String> = d.files().into_iter().filter(|(p, s)| synced(p) && !known.contains(&blob_sha(s.as_bytes()))).map(|(_, s)| s).collect();
     let before = remote_text(r);
-    let known: HashSet<String> = state.files.values().cloned().collect();
     // Another device's push landing mid-sync replaces files too; only a quiet remote tells who did.
     let racing = r.racing();
     match d.sync_with(r, |o| o.retries = 2) {
@@ -566,11 +777,12 @@ fn random_document_edits_merge_and_meet() {
                     let now = r.files("main").into_iter().find(|(q, _)| q == p).map_or(base.clone(), |(_, b)| parse(std::str::from_utf8(&b).unwrap()).unwrap());
                     r.race("main", vec![(p.to_string(), Some(serialize(&edited(&now, &mut rng)).into_bytes()))]);
                 }
-                6 => r.set_offline(rng.below(3) == 0),
+                6 => match rng.below(4) { 0 => r.lose_reply(1), _ => r.set_offline(rng.below(3) == 0) },
                 _ => merged_sync(d, &r, seed),
             }
         }
         r.set_offline(false);
+        r.lose_reply(0);
         for _ in 0..2 { for d in &devices { merged_sync(d, &r, seed) } }
         let shared = |d: &Device| {
             let held = d.state().held;
@@ -591,4 +803,292 @@ fn merged_sync(d: &Device, r: &FakeRemote, seed: u64) {
         let doc = crate::docxml::parse(&s).unwrap_or_else(|e| panic!("seed {seed}: {p} of {}: {e}", d.name));
         assert_eq!(crate::docxml::serialize(&doc), s, "seed {seed}: {p} of {} does not round-trip", d.name);
     }
+}
+
+#[test]
+fn the_marker_is_the_librarys_and_never_a_conflict() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("Chrome"));
+    a.write(".quiet/format.json", "{\"format\":6,\"id\":\"lib-a\"}");
+    a.write("周报.xml", "1");
+    a.sync(&r);
+    // Quiet opened b's folder before the library came and made a marker of its own.
+    b.write(".quiet/format.json", "{\"format\":6,\"id\":\"new-b\"}");
+    let found = RefCell::new(vec![]);
+    let record = |f: &Found| { found.borrow_mut().push(f.path.to_string()); Ok(()) };
+    let o = b.sync_heard(&r, Some(&record), None, None).unwrap();
+    assert!(found.borrow().is_empty() && o.conflicts.is_empty() && o.commit.is_none(), "{o:?}");
+    assert_eq!(b.read(".quiet/format.json").as_deref(), Some("{\"format\":6,\"id\":\"lib-a\"}"));
+    assert_eq!(remote_text(&r)[".quiet/format.json"], "{\"format\":6,\"id\":\"lib-a\"}");
+    // Later both change it: the library's id, the newer layout.
+    a.write(".quiet/format.json", "{\"format\":6,\"id\":\"renewed\"}");
+    a.sync(&r);
+    b.write(".quiet/format.json", "{\"format\":7,\"id\":\"lib-a\"}");
+    let o = b.sync_heard(&r, Some(&record), None, None).unwrap();
+    assert!(found.borrow().is_empty() && o.conflicts.is_empty(), "{o:?}");
+    let m: serde_json::Value = serde_json::from_str(&b.read(".quiet/format.json").unwrap()).unwrap();
+    assert_eq!((m["format"].as_u64(), m["id"].as_str()), (Some(7), Some("renewed")));
+    assert_eq!(remote_text(&r)[".quiet/format.json"], b.read(".quiet/format.json").unwrap());
+}
+
+#[test]
+fn a_first_download_brings_the_librarys_records_first() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("Chrome"));
+    // Pictures too big for a batch, each alone: a stop comes between them.
+    let big = "x".repeat(BATCH_SMALL as usize + 1);
+    for i in 0..2 { a.write(&format!(".assets/{i}.png"), &big); }
+    a.write(".quiet/format.json", "{\"format\":6,\"id\":\"lib\"}");
+    a.write(".quiet/meta/aaaa/device.json", "{\"id\":\"aaaa\"}");
+    a.sync(&r);
+    let taken = std::cell::Cell::new(0u64);
+    let on = |n: u64, _: u64| taken.set(n);
+    let stop = || taken.get() > 0;
+    let o = b.sync_heard(&r, None, Some(&on), Some(&stop)).unwrap();
+    assert!(o.stopped);
+    assert!(b.read(".quiet/format.json").is_some() && b.read(".quiet/meta/aaaa/device.json").is_some(), "{:?}", b.files());
+}
+
+/// A first download tells the remote each next batch as soon as the one before has come, before
+/// that one is written: the remote fetches it meanwhile, and is asked for just that batch next.
+#[test]
+fn a_first_download_tells_the_remote_its_next_batch_before_writing() {
+    struct Told<'a>(&'a FakeRemote, &'a Device, RefCell<Vec<(&'static str, Vec<Sha>, usize)>>);
+    impl SyncRemote for Told<'_> {
+        fn head(&self, b: &str) -> Result<Option<Sha>> { self.0.head(b) }
+        fn changed(&self, f: &str, t: &str) -> Result<Vec<super::super::Change>> { self.0.changed(f, t) }
+        fn tree(&self, c: &str) -> Result<Vec<super::super::Entry>> { self.0.tree(c) }
+        fn blob(&self, s: &str) -> Result<Vec<u8>> { self.0.blob(s) }
+        fn blobs(&self, s: &[Sha]) -> Result<std::collections::HashMap<Sha, Vec<u8>>> { self.2.borrow_mut().push(("blobs", s.to_vec(), self.1.files().len())); self.0.blobs(s) }
+        fn prefetch(&self, s: &[Sha]) { self.2.borrow_mut().push(("prefetch", s.to_vec(), self.1.files().len())) }
+        fn snapshot(&self, c: &str) -> Result<Vec<(String, Vec<u8>)>> { self.0.snapshot(c) }
+        fn commit(&self, b: &str, p: Option<&str>, c: &[(String, Option<Vec<u8>>)], m: &str) -> Result<Sha> { self.0.commit(b, p, c, m) }
+    }
+    let (r, a, b) = (FakeRemote::new(), Device::new("MacBook"), Device::new("Chrome"));
+    let n = BATCH_COUNT * 2 + 10;
+    for i in 0..n { a.write(&format!("n{i:04}.md"), &format!("第 {i} 篇")); }
+    a.sync(&r);
+    let told = Told(&r, &b, RefCell::new(vec![]));
+    b.cloud_sync(&told, &RefCell::new(vec![]), false).unwrap();
+    assert_eq!(b.files().len(), n);
+    let log = told.2.into_inner();
+    let kinds: Vec<_> = log.iter().map(|(k, s, _)| (*k, s.len())).collect();
+    assert_eq!(kinds, [("blobs", BATCH_COUNT), ("prefetch", BATCH_COUNT), ("blobs", BATCH_COUNT), ("prefetch", 10), ("blobs", 10)]);
+    // Each told batch is the one asked for next, told before the batch before it was written.
+    for w in log.windows(2) { if w[0].0 == "prefetch" { assert_eq!(w[0].1, w[1].1) } }
+    assert_eq!(log.iter().map(|(_, _, on_disk)| *on_disk).collect::<Vec<_>>(), [0, 0, BATCH_COUNT, BATCH_COUNT, BATCH_COUNT * 2]);
+}
+
+// ------------------------------------------------------------ a push whose answer was lost
+
+impl Device {
+    /// A sync as cloud sync makes one: documents merged by block, conflicts recorded (their paths
+    /// kept in `found`), this device's own metadata under `.quiet/meta/<its name>/`; `big`: the
+    /// push in small requests (a first upload's way).
+    fn cloud_sync(&self, r: &dyn SyncRemote, found: &RefCell<Vec<String>>, big: bool) -> Result<Outcome> {
+        if !self.state.join(STATE).fs_exists() { State::new("o/r", "main").save(&self.state).unwrap() }
+        let copy = |p: &str| copy_name(self.name, p);
+        let message = |paths: &[String]| format!("{} ({})", titles(paths).join("、"), self.name);
+        let record = |f: &Found| { found.borrow_mut().push(f.path.to_string()); Ok(()) };
+        let sent = |_: crate::remote::Sent| {};
+        let mut o = Options::new(&copy, &message);
+        o.first = First::Merge;
+        o.record_conflict = Some(&record);
+        o.own = Some(self.name);
+        if big { o.on_sent = Some(&sent) }
+        sync(&self.folder(), r, &self.state, &o)
+    }
+}
+
+/// The edit after a commit that landed while its answer was lost (502), on paragraph `para` (0:
+/// the one the lost commit changed, 2: another): no conflict, with the paragraph nor with this
+/// device's own metadata, and the remote ends up with what this device has.
+fn lost_answer_then(para: usize, big: bool) {
+    let (r, a, b) = (FakeRemote::new(), Device::new("Chrome"), Device::new("iPad"));
+    let found = RefCell::new(vec![]);
+    let shard = ".quiet/meta/Chrome/0e.json";
+    a.write("段落.xml", &xml(&["一", "二", "三"]));
+    a.write(shard, "{\"段落\":1}");
+    a.cloud_sync(&r, &found, big).unwrap();
+    b.cloud_sync(&r, &found, big).unwrap();
+    a.write("段落.xml", &xml(&["一 a1", "二", "三"]));
+    a.write(shard, "{\"段落\":2}");
+    r.lose_reply(1);
+    assert!(matches!(a.cloud_sync(&r, &found, big), Err(Error::Offline(_))));
+    // It landed: the remote has it, this device doesn't know.
+    assert_eq!(remote_text(&r)["段落.xml"], xml(&["一 a1", "二", "三"]));
+    let mut paras = ["一 a1".to_string(), "二".into(), "三".into()];
+    paras[para] += " a2";
+    let want = xml(&paras.iter().map(String::as_str).collect::<Vec<_>>());
+    a.write("段落.xml", &want);
+    a.write(shard, "{\"段落\":3}");
+    let o = a.cloud_sync(&r, &found, big).unwrap();
+    assert!(o.conflicts.is_empty() && found.borrow().is_empty(), "{o:?} {found:?}");
+    assert!(o.merged.is_empty() && o.downloaded.is_empty(), "{o:?}");
+    assert!(a.state().sending.is_empty());
+    let text = remote_text(&r);
+    assert_eq!((text["段落.xml"].as_str(), text[shard].as_str()), (want.as_str(), "{\"段落\":3}"));
+    // Nothing left over: the next sync does nothing here, and the other device gets it all.
+    assert!(a.cloud_sync(&r, &found, big).unwrap().commit.is_none());
+    b.cloud_sync(&r, &found, big).unwrap();
+    assert_eq!(a.files(), b.files());
+    assert!(found.borrow().is_empty());
+}
+
+#[test]
+fn a_lost_answer_then_the_same_paragraph_is_no_conflict() { lost_answer_then(0, false) }
+
+#[test]
+fn a_lost_answer_then_another_paragraph_is_no_conflict() { lost_answer_then(2, false) }
+
+#[test]
+fn a_big_pushs_lost_last_answer_is_no_conflict() {
+    lost_answer_then(0, true);
+    lost_answer_then(2, true);
+}
+
+/// A push that never went out (offline from the start) is no push that landed: not the last one
+/// that did (the head still), whose commit the remote last made, so the edit isn't taken back.
+#[test]
+fn a_push_that_never_went_is_not_the_last_that_landed() {
+    let (r, a) = (FakeRemote::new(), Device::new("Chrome"));
+    let found = RefCell::new(vec![]);
+    a.write("周报.xml", &xml(&["一"]));
+    a.cloud_sync(&r, &found, false).unwrap();
+    a.write("周报.xml", &xml(&["一 改"]));
+    r.set_offline(true);
+    assert!(a.cloud_sync(&r, &found, false).is_err());
+    r.set_offline(false);
+    a.cloud_sync(&r, &found, false).unwrap();
+    assert_eq!(a.read("周报.xml").unwrap(), xml(&["一 改"]));
+    assert_eq!(remote_text(&r)["周报.xml"], xml(&["一 改"]));
+}
+
+/// The answer lost, then another device's commit on top of it before this one syncs again: this
+/// device's push counts as landed (the head came after it), so only the other's change comes.
+#[test]
+fn a_lost_answer_under_another_devices_commit_still_counts() {
+    let (r, a, b) = (FakeRemote::new(), Device::new("Chrome"), Device::new("iPad"));
+    let found = RefCell::new(vec![]);
+    a.write("段落.xml", &xml(&["一", "二", "三"]));
+    a.cloud_sync(&r, &found, false).unwrap();
+    b.cloud_sync(&r, &found, false).unwrap();
+    a.write("段落.xml", &xml(&["一 a1", "二", "三"]));
+    r.lose_reply(1);
+    assert!(a.cloud_sync(&r, &found, false).is_err());
+    b.cloud_sync(&r, &found, false).unwrap();
+    b.write("段落.xml", &xml(&["一 a1 b", "二", "三"]));
+    b.cloud_sync(&r, &found, false).unwrap();
+    a.write("段落.xml", &xml(&["一 a1", "二", "三 a2"]));
+    let o = a.cloud_sync(&r, &found, false).unwrap();
+    assert!(o.conflicts.is_empty() && found.borrow().is_empty(), "{o:?}");
+    assert_eq!(a.read("段落.xml").unwrap(), xml(&["一 a1 b", "二", "三 a2"]));
+    assert_eq!(remote_text(&r)["段落.xml"], xml(&["一 a1 b", "二", "三 a2"]));
+}
+
+/// A remote that can't say which commit a push made (GitHub): the file the remote has just as
+/// the lost push put it is still not theirs.
+#[test]
+fn a_lost_answer_is_known_by_its_files_where_the_commit_is_not() {
+    struct Blind<'a>(&'a FakeRemote);
+    impl SyncRemote for Blind<'_> {
+        fn head(&self, b: &str) -> Result<Option<Sha>> { self.0.head(b) }
+        fn changed(&self, f: &str, t: &str) -> Result<Vec<super::super::Change>> { self.0.changed(f, t) }
+        fn tree(&self, c: &str) -> Result<Vec<super::super::Entry>> { self.0.tree(c) }
+        fn blob(&self, s: &str) -> Result<Vec<u8>> { self.0.blob(s) }
+        fn snapshot(&self, c: &str) -> Result<Vec<(String, Vec<u8>)>> { self.0.snapshot(c) }
+        fn commit(&self, b: &str, p: Option<&str>, c: &[(String, Option<Vec<u8>>)], m: &str) -> Result<Sha> { self.0.commit(b, p, c, m) }
+    }
+    let (r, a) = (FakeRemote::new(), Device::new("Chrome"));
+    let found = RefCell::new(vec![]);
+    a.write("段落.xml", &xml(&["一", "二"]));
+    a.cloud_sync(&Blind(&r), &found, false).unwrap();
+    a.write("段落.xml", &xml(&["一 a1", "二"]));
+    r.lose_reply(1);
+    assert!(a.cloud_sync(&Blind(&r), &found, false).is_err());
+    a.write("段落.xml", &xml(&["一 a1 a2", "二"]));
+    let o = a.cloud_sync(&Blind(&r), &found, false).unwrap();
+    assert!(o.conflicts.is_empty() && found.borrow().is_empty(), "{o:?}");
+    assert_eq!(remote_text(&r)["段落.xml"], xml(&["一 a1 a2", "二"]));
+}
+
+/// This device's own metadata, changed here and (somehow) there too: ours goes up, no conflict.
+#[test]
+fn this_devices_own_metadata_never_conflicts() {
+    let (r, a) = (FakeRemote::new(), Device::new("Chrome"));
+    let found = RefCell::new(vec![]);
+    let (mine, other) = (".quiet/meta/Chrome/0e.json", ".quiet/meta/iPad/0e.json");
+    a.write(mine, "1");
+    a.write(other, "1");
+    a.cloud_sync(&r, &found, false).unwrap();
+    r.push("main", &[(mine.into(), Some(b"there".to_vec())), (other.into(), Some(b"there".to_vec()))], "x");
+    a.write(mine, "here");
+    a.write(other, "here");
+    let o = a.cloud_sync(&r, &found, false).unwrap();
+    // Another device's file both changed is still a conflict; this device's own is not.
+    assert_eq!(*found.borrow(), [other.to_string()]);
+    assert_eq!(o.conflicts.len(), 1);
+    assert_eq!(remote_text(&r)[mine], "here");
+}
+
+/// One device alone, its answers lost now and then at random: never a conflict, nothing lost.
+#[test]
+fn random_lost_answers_never_conflict_with_oneself() {
+    for seed in 0..seeds() {
+        let mut rng = Rng(seed * 7919 + 3);
+        let (r, a, b) = (FakeRemote::new(), Device::new("Chrome"), Device::new("iPad"));
+        let found = RefCell::new(vec![]);
+        let mut paras: Vec<String> = (0..4).map(|i| format!("p{i}")).collect();
+        let mut n = 0;
+        for _ in 0..30 {
+            n += 1;
+            match rng.below(6) {
+                0..=2 => {
+                    let i = rng.below(paras.len());
+                    paras[i] = format!("{}-{n}", paras[i]);
+                    a.write("段落.xml", &xml(&paras.iter().map(String::as_str).collect::<Vec<_>>()));
+                    a.write(".quiet/meta/Chrome/0e.json", &format!("{{\"n\":{n}}}"));
+                }
+                3 => r.lose_reply(1 + rng.below(2)),
+                _ => match a.cloud_sync(&r, &found, rng.below(2) == 0) {
+                    Ok(_) | Err(Error::Offline(_)) => {}
+                    Err(e) => panic!("seed {seed}: {e}"),
+                },
+            }
+        }
+        r.lose_reply(0);
+        a.cloud_sync(&r, &found, false).unwrap();
+        assert!(found.borrow().is_empty(), "seed {seed}: {found:?}");
+        assert_eq!(a.read("段落.xml").unwrap(), xml(&paras.iter().map(String::as_str).collect::<Vec<_>>()), "seed {seed}");
+        b.cloud_sync(&r, &found, false).unwrap();
+        assert_eq!(a.files(), b.files(), "seed {seed}");
+    }
+}
+
+/// An agent's files go up named in a `Quiet-By:` trailer, and the notes it carried go.
+#[test]
+fn an_agents_files_are_named_in_the_commit() {
+    let (r, a) = (FakeRemote::new(), Device::new("MacBook"));
+    let lib = format!("lib-{}", uuid::Uuid::new_v4().simple());
+    a.write(".quiet/format.json", &format!("{{\"format\":6,\"id\":\"{lib}\"}}"));
+    a.sync(&r);
+    crate::writers::watch(&a.root, &lib);
+    crate::provenance::as_actor(crate::provenance::Actor::new(crate::provenance::ActorKind::Cli, "Claude Code"), || {
+        a.write("周报.xml", "1");
+        a.write("计划.xml", "1");
+        crate::writers::flush(&a.root);
+    });
+    a.write("我的.xml", "1");
+    crate::writers::flush(&a.root);
+    a.sync(&r);
+    let m = r.messages().last().unwrap().clone();
+    let by = crate::writers::parse(&m);
+    assert_eq!(by.len(), 1, "{m}");
+    assert_eq!((by[0].0.as_str(), by[0].1.as_str(), by[0].2.clone()), ("Claude Code", crate::writers::batch().as_str(), vec!["周报.xml".to_string(), "计划.xml".to_string()]));
+    assert!(crate::writers::load(&lib).is_empty(), "the commit took the notes it carried");
+    // Another device's files, written by sync, are nobody's here.
+    let b = Device::new("iPad");
+    b.sync(&r);
+    b.write("周报.xml", "2");
+    b.sync(&r);
+    a.sync(&r);
+    assert!(crate::writers::load(&lib).is_empty());
 }

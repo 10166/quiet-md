@@ -45,7 +45,7 @@ const BUNDLED: [(u32, &str, &str); 8] = [
 /// Assistant's other weights (upstream's UI font, `fonts.css`).
 const ASSISTANT_WEIGHTS: [&str; 3] = ["fonts/excalidraw/Assistant-Medium.ttf", "fonts/excalidraw/Assistant-SemiBold.ttf", "fonts/excalidraw/Assistant-Bold.ttf"];
 
-fn asset(path: &str) -> Option<&'static [u8]> { crate::assets::FILES.iter().find(|(p, _)| *p == path).map(|(_, b)| *b) }
+fn asset(path: &str) -> Option<&'static [u8]> { crate::assets::get(path) }
 
 fn index(family: u32) -> Option<usize> { BUNDLED.iter().position(|b| b.0 == family) }
 
@@ -74,12 +74,15 @@ pub fn needs_xiaolai(text: &str, family: u32) -> bool {
 thread_local! {
     static TEXT_SYSTEM: RefCell<Option<Arc<TextSystem>>> = const { RefCell::new(None) };
     static XIAOLAI_ADDED: Cell<bool> = const { Cell::new(false) };
+    /// The faces are in GPUI's text system (on the web, not before `assets-late.bin` came).
+    static ADDED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Registers the Latin faces (Xiaolai waits for its first character) and
 /// hands core the font files for SVG export.
 pub fn load(cx: &App) {
-    let fonts = BUNDLED.iter().filter(|b| b.0 != XIAOLAI_FALLBACK).map(|b| b.2).chain(ASSISTANT_WEIGHTS).filter_map(asset).map(Cow::Borrowed).collect();
+    let fonts: Vec<_> = BUNDLED.iter().filter(|b| b.0 != XIAOLAI_FALLBACK).map(|b| b.2).chain(ASSISTANT_WEIGHTS).filter_map(asset).map(Cow::Borrowed).collect();
+    if !fonts.is_empty() { ADDED.set(true) }
     if let Err(e) = cx.text_system().add_fonts(fonts) { log::warn!("board fonts: {e}"); }
     TEXT_SYSTEM.with(|t| *t.borrow_mut() = Some(cx.text_system().clone()));
     set_font_source(bytes);
@@ -111,6 +114,10 @@ fn xiaolai_added() -> bool {
 pub fn family_name(family: u32) -> &'static str {
     // The web build reaches no system fonts: Inter, which it carries, stands in.
     let arial = if cfg!(target_os = "linux") { "Liberation Sans" } else if cfg!(target_family = "wasm") { "Inter" } else { "Arial" };
+    // The web build fetches the board fonts after the first frame (build.rs `LATE`): a board drawn
+    // before (a folder card's picture) is drawn in Inter, as GPUI panics on a family it lacks, and
+    // again in its own once `load` has added them (src/main.rs calls it at start, when there are none yet).
+    if cfg!(target_family = "wasm") && !ADDED.get() { return arial }
     match family {
         ff::HELVETICA => if cfg!(target_os = "macos") { "Helvetica" } else { arial },
         ff::LIBERATION_SANS => arial,

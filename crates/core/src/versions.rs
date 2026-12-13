@@ -75,6 +75,12 @@ pub fn safe_id(id: &str) -> bool {
 /// `<13-digit ms>-<8 hex>.xml|md|sqlite`; the fixed-width stamp sorts by time.
 pub fn stamp(name: &str) -> Option<u64> { name.split_once('-')?.0.parse().ok() }
 
+/// A Vault peer's saved commit is a standalone snapshot with its own stable wire id.
+pub(crate) fn vault_snapshot(name: &str) -> bool {
+    safe_name(name) && name.split_once("-vault-").and_then(|(_, tail)| tail.split_once('.'))
+        .is_some_and(|(sha, _)| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 pub fn safe_name(name: &str) -> bool {
     !name.contains('/') && !name.contains('\\') && !name.contains("..")
         && stamp(name).is_some()
@@ -157,7 +163,7 @@ pub fn snapshot_bytes(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms
 
 /// `snapshot_bytes` leaving the library's budget to the caller (`fit_budget` once
 /// after many, as a move that rewrites the links in hundreds of pages does).
-pub fn snapshot_unbudgeted(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], ms: u64, limit: u32, force: bool) -> Result<()> {
+pub fn snapshot_unbudgeted(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8], mut ms: u64, limit: u32, force: bool) -> Result<()> {
     anyhow::ensure!(safe_id(id), "无效的文档标识");
     if previous.is_empty() || !matches!(ext, "xml" | "md" | "sqlite") { return Ok(()) }
     let mut versions = list(quiet_dir, id, false);
@@ -168,6 +174,9 @@ pub fn snapshot_unbudgeted(quiet_dir: &Path, id: &str, ext: &str, previous: &[u8
         // Autosave fires on a 500ms debounce; the interval keeps a long
         // editing session from filling the list.
         if !force && ms.saturating_sub(last.ms) < MIN_INTERVAL * 1000 { return Ok(()) }
+        // Two saves within a millisecond (a forced one right after an autosave) still list in order:
+        // the names sort by time, and the random suffix would otherwise decide.
+        ms = ms.max(last.ms.saturating_add(1));
     }
     let dir = history_dir(quiet_dir).join(id);
     crate::vfs::create_dir_all(&dir)?;
@@ -222,6 +231,34 @@ fn trim_library(quiet_dir: &Path) {
 
 /// Follow the document into the 回收站, then back, then away for good.
 /// Files are moved one by one so a pre-existing directory is never replaced.
+/// What the library's history holds: its snapshots' files and their bytes (a trashed page's too).
+pub fn usage(quiet_dir: &Path) -> (usize, u64) {
+    let (mut n, mut bytes) = (0, 0);
+    for root in [history_dir(quiet_dir), trash_dir(quiet_dir)] {
+        let Ok(dirs) = crate::vfs::read_dir(root) else { continue };
+        for d in dirs.flatten() {
+            let Ok(files) = crate::vfs::read_dir(d.path()) else { continue };
+            for f in files.flatten() {
+                if stamp(&f.file_name().to_string_lossy()).is_none() { continue }
+                n += 1;
+                bytes += f.metadata().map_or(0, |m| m.len());
+            }
+        }
+    }
+    (n, bytes)
+}
+
+/// 清除本机历史版本 (#611): every snapshot of the library, a trashed page's too, named ones as well.
+pub fn clear(quiet_dir: &Path) -> Result<()> {
+    for root in [history_dir(quiet_dir), trash_dir(quiet_dir)] {
+        match crate::vfs::remove_dir_all(&root) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("清除 {} 失败", root.display())),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn move_dir(src: &Path, dst: &Path) {
     if !src.fs_is_dir() { return }
     if crate::vfs::create_dir_all(dst).is_err() { return }
@@ -244,6 +281,11 @@ pub fn restore_from_trash(quiet_dir: &Path, id: &str) {
     move_dir(&trash_dir(quiet_dir).join(id), &history_dir(quiet_dir).join(id));
 }
 
+/// Document `old`'s history as `new`'s: it took a new id (`Store::rekey`).
+pub fn rename(quiet_dir: &Path, old: &str, new: &str) {
+    move_dir(&history_dir(quiet_dir).join(old), &history_dir(quiet_dir).join(new));
+}
+
 pub fn purge(quiet_dir: &Path, id: &str) {
     if !safe_id(id) { return; }
     let dir = trash_dir(quiet_dir).join(id);
@@ -260,10 +302,21 @@ pub fn purge(quiet_dir: &Path, id: &str) {
 mod tests {
     use super::*;
 
-    fn lib() -> PathBuf {
-        let d = crate::vfs::temp_dir().join(format!("quiet-versions-{}", uuid::Uuid::new_v4()));
+    fn lib() -> crate::vfs::TestDir {
+        let d = crate::vfs::TestDir::new("quiet-versions");
         crate::vfs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn forced_snapshots_in_one_millisecond_keep_their_order() {
+        let quiet_dir = lib();
+        let ms = 1_700_000_000_000;
+        for i in 0..5 { snapshot(&quiet_dir, "a", "xml", &format!("body {i}"), ms, 20, true).unwrap(); }
+        let v = list(&quiet_dir, "a", false);
+        let bodies: Vec<String> = v.iter().map(|x| read(&quiet_dir, "a", &x.name, false).unwrap()).collect();
+        assert_eq!(bodies, ["body 4", "body 3", "body 2", "body 1", "body 0"]);
+        crate::vfs::remove_dir_all(&quiet_dir).unwrap();
     }
 
     #[test]

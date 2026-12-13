@@ -16,12 +16,15 @@
 mod base;
 pub mod badge;
 pub mod button;
+pub mod calendar;
 pub mod card;
 pub mod control;
 pub mod dialog;
 pub mod field;
+pub mod focus;
 pub mod menu;
 pub mod scroll;
+pub mod status;
 pub mod toast;
 pub mod toolbar;
 
@@ -32,6 +35,7 @@ pub use base::icon;
 pub use badge::{Badge, Kbd, KbdGroup};
 #[allow(unused_imports)]
 pub use button::{Button, ButtonSize, ButtonVariant};
+pub use calendar::Calendar;
 #[allow(unused_imports)]
 pub use card::{Card, Item, Separator};
 #[allow(unused_imports)]
@@ -39,16 +43,29 @@ pub use toast::{Toast, ToastTone};
 #[allow(unused_imports)]
 pub use control::{Checkbox, Radio, Segment, Segmented, Slider, Swatch, Switch};
 #[allow(unused_imports)]
-pub use dialog::{Dialog, DialogFocus, scrim};
+pub use dialog::{Dialog, DialogFocus, scrim, set_keyboard};
 #[allow(unused_imports)]
 pub use field::{Field, FieldSize, Label, Textarea};
 #[allow(unused_imports)]
 pub use scroll::ScrollBar;
-pub use menu::{Align, MenuItem, MenuLabel, MenuSeparator, Popover, beside, beside_in, hang, room, sub_hover, sub_move, submenu_area};
-pub use toolbar::{ButtonGroup, ButtonGroupSeparator, Toggle, ToggleSize, Toolbar};
+#[allow(unused_imports)]
+pub use status::{Avatar, Notice, Progress, Spinner, StatusDot};
+pub use menu::{Align, MenuItem, MenuLabel, MenuSeparator, Popover, beside, menu_has_focus, beside_in, hang, room, sub_hover, sub_move, submenu_area};
+pub use toolbar::{ButtonGroup, ButtonGroupSeparator, Toggle, ToggleGroup, ToggleSize, Toolbar};
+
+/// The pointer over a control (docs/design/DESIGN_SYSTEM.md「指针」): a button, a select's trigger, a
+/// switch, a checkbox, a tab, a swatch, a card takes the pointing hand (maintainer 2026-12-05, after
+/// #538 had them all on the arrow). Rows in a menu or a list keep the arrow (Radix's items are
+/// `cursor-default`), as does anything disabled; text takes the I-beam, what drags `OpenHand`.
+pub const CONTROL_CURSOR: gpui::CursorStyle = gpui::CursorStyle::PointingHand;
+/// `cursor_control()` on anything styled: the pointer of a control (`CONTROL_CURSOR`).
+pub trait Pointer: gpui::Styled + Sized {
+    fn cursor_control(self) -> Self { self.cursor(CONTROL_CURSOR) }
+}
+impl<T: gpui::Styled> Pointer for T {}
 
 use crate::theme::{dark, rgbaf};
-use gpui::{BoxShadow, Hsla, point, px, rgb};
+use gpui::{BoxShadow, Bounds, Corners, Hsla, Pixels, Window, point, px, rgb};
 
 /// The neutral ramp (Tailwind's neutral, which shadcn's Neutral theme is built from).
 pub mod neutral {
@@ -121,6 +138,18 @@ pub mod color {
     pub fn destructive_soft() -> Hsla { alpha(destructive(), if dark() { 0.2 } else { 0.1 }) }
     /// A destructive button under the pointer: `destructive/20`, `/30` in the dark.
     pub fn destructive_hover() -> Hsla { alpha(destructive(), if dark() { 0.3 } else { 0.2 }) }
+    /// Needs the person (a folder's sync waiting on them): Tailwind's amber-500, amber-400 in the
+    /// dark (shadcn has no warning colour; its charts and docs reach for amber).
+    pub fn warning() -> Hsla { pick(0xfe9a00, 0xffb900) }
+    /// Text on `warning_soft`: amber-700 / amber-300.
+    pub fn warning_foreground() -> Hsla { pick(0xbb4d00, 0xffd230) }
+    /// A notice that needs the person: `warning/10`, `/15` in the dark.
+    pub fn warning_soft() -> Hsla { alpha(warning(), if dark() { 0.15 } else { 0.1 }) }
+    /// Done, good to go (the header's Restart to update button): Tailwind's green-600, green-500 in
+    /// the dark (shadcn has no success colour; like `warning`, its charts and docs reach for Tailwind's).
+    pub fn success() -> Hsla { pick(0x00a63e, 0x00c950) }
+    /// Marks on `success`: white in both looks.
+    pub fn success_foreground() -> Hsla { hex(N0) }
     pub fn border() -> Hsla { if dark() { alpha(hex(N0), 0.10) } else { hex(N200) } }
     pub fn input() -> Hsla { if dark() { alpha(hex(N0), 0.15) } else { hex(N200) } }
     /// The keyboard's and the selection's mark.
@@ -148,8 +177,16 @@ pub mod color {
     pub fn overlay() -> Hsla { crate::theme::rgbaf(0, 0, 0, 0.1) }
 }
 
-/// The option colours of 单选 / 多选 (shadcn has none; ours): Tailwind's 200 fill under its 800
-/// text, its 950 at 60% under the 400 / 500 in the dark.
+/// The option colours of 单选 / 多选 (shadcn has none; ours), the twenty slots files store by number:
+/// - 0–9, the design system's chips: Tailwind's 200 fill under its 800 text; in the dark its 950 at
+///   60% under the 400 / 500.
+/// - 10–19, 飞书多维表格's deeper row (4cf23b9): its own fills and texts in the light; in the dark, as
+///   Notion and 飞书 do, a low, muted fill (Tailwind's 800 at 55%) under the 200 of the same hue. They
+///   went through the page's mirror (`theme::adapt`) before, which keeps a vivid colour's lightness:
+///   a mid purple under a mid purple, unreadable (group report, 2026-12-11).
+///
+/// Every slot reads at least 4.5:1 (WCAG AA) in both looks, on the page and on a menu
+/// (`chips_read_in_both_looks`).
 pub mod chip {
     use super::{alpha, dark, hex};
     use gpui::Hsla;
@@ -167,15 +204,121 @@ pub mod chip {
     pub const CYAN: Chip = Chip(0xa2f4fd, 0x005f78, 0x053345, 0.6, 0x00d3f2);
     pub const SKY: Chip = Chip(0xb8e6fe, 0x00598a, 0x052f4a, 0.6, 0x00bcff);
     pub const ALL: [&Chip; 9] = [&BLUE, &LIME, &YELLOW, &ORANGE, &ROSE, &PINK, &PURPLE, &CYAN, &SKY];
+    /// Slots 10–19: 飞书's fills and texts (light); Tailwind 800 at 55% under its 200 (dark).
+    pub const DEEPER: [Chip; 10] = [
+        Chip(0xbacefd, 0x0c296e, 0x193cb8, 0.55, 0xbedbff), // blue
+        Chip(0xb7edb1, 0x124b0c, 0x016630, 0.55, 0xb9f8cf), // green
+        Chip(0xf8e6ab, 0x5c3a00, 0x894b00, 0.55, 0xfff085), // yellow
+        Chip(0xfed4a4, 0x6f3604, 0x9f2d00, 0.55, 0xffd6a7), // orange
+        Chip(0xfbbfbc, 0x7a1512, 0x9f0712, 0.55, 0xffc9c9), // red
+        Chip(0xf9aed9, 0x6c0d47, 0xa3004c, 0.55, 0xfccee8), // pink
+        Chip(0xcdb2fa, 0x3a1b85, 0x5d0ec0, 0.55, 0xddd6ff), // violet
+        Chip(0xa9efe6, 0x06443c, 0x005f5a, 0.55, 0x96f7e4), // teal
+        Chip(0xb1e8fc, 0x0a4563, 0x00598a, 0.55, 0xb8e6fe), // sky
+        Chip(0xdee0e3, 0x1f2329, 0x404040, 0.8, 0xe5e5e5),  // grey
+    ];
+    /// How many option colours there are.
+    pub const SLOTS: usize = 20;
 
+    fn of(c: &Chip) -> (Hsla, Hsla) { if dark() { (alpha(hex(c.2), c.3), hex(c.4)) } else { (hex(c.0), hex(c.1)) } }
     /// The `i`th colour (0–8), (fill, text).
-    pub fn colors(i: usize) -> (Hsla, Hsla) {
-        let c = ALL[i];
-        if dark() { (alpha(hex(c.2), c.3), hex(c.4)) } else { (hex(c.0), hex(c.1)) }
-    }
+    pub fn colors(i: usize) -> (Hsla, Hsla) { of(ALL[i]) }
     /// The grey option: `secondary` under `muted-foreground`.
     /// In the light its text a step darker than `muted-foreground` (#737373 read 4.35:1 on `secondary`).
     pub fn neutral() -> (Hsla, Hsla) { (super::color::secondary(), if dark() { super::color::muted_foreground() } else { hex(0x6b6b6b) }) }
+    /// An option slot as files store it (any number, taken modulo `SLOTS`), (fill, text), in the look drawn.
+    pub fn slot(slot: usize) -> (Hsla, Hsla) {
+        match slot % SLOTS { s @ 0..9 => colors(s), 9 => neutral(), s => of(&DEEPER[s - 10]) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use gpui::Rgba;
+        fn lum(c: Rgba) -> f32 {
+            let ch = |v: f32| if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+            0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+        }
+        fn over(c: Hsla, under: Hsla) -> Rgba {
+            let (c, u) = (Rgba::from(c), Rgba::from(under));
+            let m = |v: f32, w: f32| w + (v - w) * c.a;
+            Rgba { r: m(c.r, u.r), g: m(c.g, u.g), b: m(c.b, u.b), a: 1. }
+        }
+
+        #[test]
+        fn chips_read_in_both_looks() {
+            let mut bad = vec![];
+            for dark in [false, true] {
+                crate::theme::with_dark(dark, || {
+                    for (where_, under) in [("page", super::super::color::background()), ("menu", super::super::color::popover())] {
+                        for s in 0..SLOTS {
+                            let (bg, fg) = slot(s);
+                            let fill = over(bg, under);
+                            let (a, b) = (lum(over(fg, fill.into())), lum(fill));
+                            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                            if ratio < 4.5 { bad.push(format!("slot {s} {} on the {where_}: {ratio:.2}", if dark { "dark" } else { "light" })) }
+                        }
+                    }
+                });
+            }
+            assert!(bad.is_empty(), "option colours under 4.5:1: {bad:?}");
+        }
+    }
+}
+
+/// How round the window's own corners are, in points: what a highlight drawn up to the window's
+/// edge takes at a corner it shares with the window (`window_corners`), its outer edge on the
+/// system's and its line, inside, as wide there as along the sides (a smaller radius has the
+/// system's corner cut it thin and crooked: group report, 2026-12-10). 0 where the window has
+/// none: full screen; on Windows also maximized.
+/// - macOS: what AppKit rounds this window by, read from the window itself (`-[NSWindow
+///   _cornerRadius]`, there from macOS 11 to 27): 16 on macOS 27.2 for Quiet's window, with or
+///   without a toolbar (read and measured from a `winshot`, 2026-12-10). Where AppKit doesn't
+///   answer: 16 from macOS 26 (the same reading on 27; 26's titled windows without a toolbar),
+///   10 before (macOS 11–15's titled windows, the long-standing value; not read here).
+/// - Windows: 8 on Windows 11 (build 22000 on), DWM's `DWMWCP_ROUND`, the default for a window
+///   with a frame (Microsoft Learn, "Apply rounded corners in desktop apps for Windows 11"; 4 is
+///   `DWMWCP_ROUNDSMALL`, which Quiet doesn't ask for); 0 on Windows 10, whose windows are square.
+/// - Linux: 0, Quiet draws its own frame square (`WindowDecorations::Client`).
+pub fn window_radius(window: &Window) -> f32 {
+    if window.is_fullscreen() { return 0. }
+    #[cfg(target_os = "macos")]
+    {
+        use objc::{msg_send, sel, sel_impl, runtime::{Object, Sel, BOOL, YES}};
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let read = || -> Option<f32> {
+            let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
+            unsafe {
+                let win: *mut Object = msg_send![h.ns_view.as_ptr() as *mut Object, window];
+                if win.is_null() { return None }
+                let sel = Sel::register("_cornerRadius");
+                let can: BOOL = msg_send![win, respondsToSelector: sel];
+                if can != YES { return None }
+                let r: f64 = msg_send![win, _cornerRadius];
+                (r.is_finite() && (0. ..=64.).contains(&r)).then_some(r as f32)
+            }
+        };
+        // macOS 26 on: the system's glass is there (`NSGlassEffectView`, new in 26)
+        return read().unwrap_or_else(|| if crate::native_header::supported() { 16. } else { 10. });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if window.is_maximized() { return 0. }
+        static WIN11: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        return if *WIN11.get_or_init(|| crate::theme::windows_build().is_some_and(|b| b >= 22000)) { 8. } else { 0. };
+    }
+    #[allow(unreachable_code)]
+    0.
+}
+
+/// Corner radii for a box `b` (window coordinates) that runs up to the window's edges: a corner it
+/// shares with the window's takes `window_radius`, concentric with the window's own; the rest `r`.
+pub fn window_corners(b: Bounds<Pixels>, r: f32, window: &Window) -> Corners<Pixels> {
+    let (wr, v) = (window_radius(window), window.viewport_size());
+    let near = |a: Pixels, e: Pixels| (a - e).abs() <= px(0.5);
+    let (l, t, rt, bt) = (near(b.left(), px(0.)), near(b.top(), px(0.)), near(b.right(), v.width), near(b.bottom(), v.height));
+    let pick = |x: bool, y: bool| px(if x && y && wr > 0. { wr } else { r });
+    Corners { top_left: pick(l, t), top_right: pick(rt, t), bottom_right: pick(rt, bt), bottom_left: pick(l, bt) }
 }
 
 /// A menu's width: one of three, as shadcn sets each DropdownMenuContent by hand (`w-56`, `w-64`,
@@ -313,14 +456,24 @@ pub const G: Geo = Geo {
     add_row_h: 36., footer_h: 40., group_h: 36.,
 };
 
+/// Touch (iPhone and iPad): the HIG's 44pt targets and 17pt body text.
+pub const fn touch() -> bool { cfg!(mobile) }
+
+/// `G` for touch: controls, fields, menu rows and tools 44pt tall, text 17pt.
+pub const T: Geo = Geo {
+    text: 17., text_xs: 13.,
+    button_h: 44., button_sm_h: 44., field_h: 44., field_sm_h: 40., menu_row_h: 44., tool_h: 44., seg_h: 40.,
+    ..G
+};
+
 /// How far a page's own surface sits in from the pane under the header, on the sides and at the
 /// foot: the header's margin round its buttons, so the surface lines up with them. At the top it
 /// starts at the header's foot (that margin is already above it). The 数据库's sheet and the board's
 /// floating controls (menu, tool bar, styles panel, zoom, help) both keep to it.
 pub const PAGE_INSET: f32 = (crate::app::HEADER_H - crate::app::HEADER_ACTIONS_H) / 2.;
 
-/// The geometry (a function, so a later density or step-up can choose).
-pub fn geo() -> &'static Geo { &G }
+/// The geometry (a function, so a later density or step-up can choose): `T` on touch.
+pub fn geo() -> &'static Geo { if touch() { &T } else { &G } }
 
 /// Shadows (Tailwind's, and affectUI's for floating things), each heavier in the dark look so it
 /// still reads. One ladder of elevation (docs/design/DESIGN_SYSTEM.md, 阴影层级): 0 flat (`plane`'s
@@ -361,6 +514,13 @@ pub mod shadow {
     pub fn frame() -> Vec<BoxShadow> {
         if dark() { return vec![ring(rgbaf(255, 255, 255, 0.12), 0.5), s(rgbaf(0, 0, 0, 0.4), 1., 2., 0.)]; }
         vec![ring(rgbaf(0, 0, 0, 0.10), 0.5), s(rgbaf(0, 0, 0, 0.1), 1., 1., -1.), s(rgbaf(0, 0, 0, 0.05), 1., 2., 0.)]
+    }
+    /// Level 1, a card picked among cards edged at rest (the 评论 column's): the card's 0.5pt ring
+    /// over a tight drop, 2pt down and 6 soft (maintainer 2026-12-10: refined, not a menu's spread),
+    /// so it stands a step above its neighbours without casting past them.
+    pub fn picked() -> Vec<BoxShadow> {
+        if dark() { return vec![ring(rgbaf(255, 255, 255, 0.14), 0.5), s(rgbaf(0, 0, 0, 0.45), 2., 6., -1.), s(rgbaf(0, 0, 0, 0.3), 1., 2., 0.)]; }
+        vec![ring(rgbaf(0, 0, 0, 0.10), 0.5), s(rgbaf(0, 0, 0, 0.08), 2., 6., -1.), s(rgbaf(0, 0, 0, 0.05), 1., 2., 0.)]
     }
     /// Level 2, lifted for a moment (a toast, a card or row being dragged, the inline button under
     /// the pointer): the popover's ring over a drop about half as deep and wide.

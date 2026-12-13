@@ -186,6 +186,33 @@ Not changed here:
 - **The store's metadata** keeps each note's fields twice in a `BTreeMap` of its own (merged and `seen`), one node of 1.3–1.5 KB a note, mostly empty slots for its handful of fields; a sorted `Vec` would hold only those. The index is kept a second time in `synced`. This is the sync code (`meta.rs`, `store.rs`) and was left to it.
 - **Text layout and fonts** (CoreText lines, glyph rasters) and GPUI's per-window frame buffers are the bulk of what does not grow with the number of notes.
 
+### 版本对比 (0.2.0, 0.2.1, 0.2.3)
+
+A report of about 330 MB for 0.2.1 against 266 MB for 0.2.0 on this library was a single reading of each, taken a few seconds after launch. It was remeasured on 2026-12-06 with the launch harness ([baseline-0.2.3.md](performance/baseline-0.2.3.md), `launch-flat-15k` and `launch-flat-15k-3s`). Each run was one window on the flat 15,000-note library, a fresh copy, `footprint -p` at 3 s and at 30 s after launch, and five runs of each build alternating. Shipped profile (`dist`) builds. Rule: within 10% of 0.2.0 counts as no regression.
+
+| MiB, median (range) | 0.2.0 | 0.2.1 | 0.2.3 |
+|---|---:|---:|---:|
+| 3 s after launch | 292 (260–293) | 265 (257–266) | 313 (291–320) |
+| 30 s after launch | 238 (225–277) | 241 (220–260) | 263 (248–302) |
+
+By category (median), 30 s after launch:
+
+| MiB | 0.2.0 | 0.2.1 | 0.2.3 |
+|---|---:|---:|---:|
+| Malloc small | 133 | 129 | 144 |
+| Untagged (malloc's large blocks, mmapped) | 39 | 44 | 46 |
+| IOSurface (the window's surfaces) | 48 | 48 | 48 |
+| IOAccelerator | 8 | 8 | 8 |
+
+At 3 s, malloc small was 181, 149 and 193; the rest is as at 30 s.
+
+- **0.2.1 against 0.2.0: no regression** (−9% at 3 s, +1% at 30 s). The 330/266 MB pair came from the spread of single readings while the library was still being listed.
+- **0.2.3 against 0.2.0:** +7% at 3 s, which is no regression. At 30 s it is +10.5%: 25 MB, on the line, and inside the ranges, which overlap.
+  - All of it is malloc: 11 MB in small blocks and 7 MB in large ones. The graphics are identical.
+  - The store accounts for about 4 MB a version (`crates/core/examples/store_mem.rs`: live heap after `open_top_folder` and `list` on this library).
+  - The shipped 0.2.3 binary has no symbols, so the remainder was not attributed by call stack.
+  - Next: a devtools build of `v0.2.3` with `run.py --malloc-stacks`, against 0.2.0's, and `heap_owners.py`.
+
 ### Reproducing the large-library runs
 
 ```sh

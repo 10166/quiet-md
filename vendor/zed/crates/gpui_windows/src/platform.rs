@@ -42,6 +42,8 @@ use gpui::*;
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    /// quiet.md: the window wants a frame (see `want_frame`).
+    frame_wanted: Arc<AtomicBool>,
 }
 
 impl TrackedWindow {
@@ -422,6 +424,7 @@ impl WindowsPlatform {
             // Not joined: the thread can be sending this thread a message. It exits after its
             // next vsync, and drops its reference to the devices then.
             stop.store(true, Ordering::Release);
+            wake_vsync();
         }
         self.inner.state.directx_devices.borrow_mut().take();
     }
@@ -442,45 +445,60 @@ impl WindowsPlatform {
             .name("VSyncProvider".to_owned())
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
-                loop {
-                    let signal_source = vsync_provider.wait_for_vsync();
-                    let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
-                    if stop.load(Ordering::Acquire) {
+                // quiet.md: asleep until a window wants a frame, then one vsync at a time while
+                // any shown window still wants one.
+                'parked: loop {
+                    if park_vsync(&stop) {
                         break;
                     }
-                    if check_device_lost(&directx_device.device)
-                        || invalidate_devices.fetch_and(false, Ordering::Acquire)
-                    {
-                        // quiet.md: the device is still lost (a driver restart can take
-                        // longer than the retries): the next vsync tries again.
-                        if let Err(err) = handle_gpu_device_lost(
-                            &mut directx_device,
-                            platform_window.as_raw(),
-                            validation_number,
-                            &all_windows,
-                        ) {
-                            log::error!("Device lost: {err:#}");
-                            invalidate_devices.store(true, Ordering::Release);
+                    loop {
+                        let signal_source = vsync_provider.wait_for_vsync();
+                        let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
+                        if stop.load(Ordering::Acquire) {
+                            break 'parked;
                         }
-                    }
-                    let Some(all_windows) = all_windows.upgrade() else {
-                        break;
-                    };
-                    for hwnd in all_windows.read().iter() {
-                        unsafe {
-                            if let Some(signal_at) = signal_at {
-                                if IsWindowVisible(hwnd.as_raw()).as_bool()
-                                    && !IsIconic(hwnd.as_raw()).as_bool()
+                        if check_device_lost(&directx_device.device)
+                            || invalidate_devices.fetch_and(false, Ordering::Acquire)
+                        {
+                            // quiet.md: the device is still lost (a driver restart can take
+                            // longer than the retries): the next vsync tries again.
+                            if let Err(err) = handle_gpu_device_lost(
+                                &mut directx_device,
+                                platform_window.as_raw(),
+                                validation_number,
+                                &all_windows,
+                            ) {
+                                log::error!("Device lost: {err:#}");
+                                invalidate_devices.store(true, Ordering::Release);
+                            }
+                        }
+                        let Some(all_windows) = all_windows.upgrade() else {
+                            break 'parked;
+                        };
+                        let mut wanted = invalidate_devices.load(Ordering::Acquire);
+                        for hwnd in all_windows.read().iter() {
+                            unsafe {
+                                if !IsWindowVisible(hwnd.as_raw()).as_bool()
+                                    || IsIconic(hwnd.as_raw()).as_bool()
                                 {
-                                    hwnd.frame_signal.record(signal_at, signal_source);
-                                } else {
                                     // Hidden windows may not consume WM_PAINT until shown again.
                                     hwnd.frame_signal.take();
+                                    continue;
                                 }
+                                if !hwnd.frame_wanted.load(Ordering::Acquire) {
+                                    continue;
+                                }
+                                wanted = true;
+                                if let Some(signal_at) = signal_at {
+                                    hwnd.frame_signal.record(signal_at, signal_source);
+                                }
+                                RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
+                                    .ok()
+                                    .log_err();
                             }
-                            RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
-                                .ok()
-                                .log_err();
+                        }
+                        if !wanted {
+                            break;
                         }
                     }
                 }
@@ -755,6 +773,7 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            frame_wanted: window.state.frame_wanted.clone(),
         });
 
         Ok(Box::new(window))
@@ -1544,36 +1563,39 @@ fn open_target(target: impl AsRef<OsStr>) -> Result<()> {
     }
 }
 
+/// quiet.md: the path the shell parses. `ParseDisplayName` takes neither forward slashes
+/// (E_INVALIDARG: a path joined from a relative key like `clip/a.mp4`, as 云端空间's file list
+/// does, came to nothing) nor a verbatim `\\?\` prefix (`canonicalize`).
+fn shell_path(target: &Path) -> PathBuf {
+    let s = target.as_os_str().to_string_lossy().replace('/', "\\");
+    let s = match s.strip_prefix(r"\\?\UNC\") { Some(rest) => format!(r"\\{rest}"), None => s.strip_prefix(r"\\?\").map_or(s.clone(), str::to_string) };
+    PathBuf::from(s)
+}
+
 fn open_target_in_explorer(target: &Path) -> Result<()> {
-    let dir = target.parent().context("No parent folder found")?;
+    // quiet.md: a missing target opens the nearest folder that is there instead of failing.
+    let target = shell_path(target);
+    let target = target.ancestors().find(|p| p.exists()).context("No such path")?.to_path_buf();
+    let Some(dir) = target.parent() else { return open_target(&target) };
+    // quiet.md: this runs on a background thread, where COM isn't initialized and
+    // SHOpenFolderAndSelectItems fails with CO_E_NOTINITIALIZED.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let result = select_in_explorer(dir, &target);
+    if com { unsafe { CoUninitialize() } }
+    result
+}
+
+fn select_in_explorer(dir: &Path, target: &Path) -> Result<()> {
     let desktop = unsafe { SHGetDesktopFolder()? };
-
-    let mut dir_item = std::ptr::null_mut();
-    unsafe {
-        desktop.ParseDisplayName(
-            HWND::default(),
-            None,
-            &HSTRING::from(dir),
-            None,
-            &mut dir_item,
-            std::ptr::null_mut(),
-        )?;
-    }
-
-    let mut file_item = std::ptr::null_mut();
-    unsafe {
-        desktop.ParseDisplayName(
-            HWND::default(),
-            None,
-            &HSTRING::from(target),
-            None,
-            &mut file_item,
-            std::ptr::null_mut(),
-        )?;
-    }
-
+    let parse = |path: &Path| -> Result<*mut Common::ITEMIDLIST> {
+        let mut item = std::ptr::null_mut();
+        unsafe { desktop.ParseDisplayName(HWND::default(), None, &HSTRING::from(path), None, &mut item, std::ptr::null_mut())? };
+        Ok(item)
+    };
+    let dir_item = parse(dir)?;
+    let file_item = match parse(target) { Ok(f) => f, Err(e) => { unsafe { ILFree(Some(dir_item as *const _)) }; return Err(e) } };
     let highlight = [file_item as *const _];
-    unsafe { SHOpenFolderAndSelectItems(dir_item as _, Some(&highlight), 0) }.or_else(|err| {
+    let result = unsafe { SHOpenFolderAndSelectItems(dir_item as _, Some(&highlight), 0) }.or_else(|err| {
         if err.code().0 == ERROR_FILE_NOT_FOUND.0 as i32 {
             // On some systems, the above call mysteriously fails with "file not
             // found" even though the file is there.  In these cases, ShellExecute()
@@ -1582,7 +1604,9 @@ fn open_target_in_explorer(target: &Path) -> Result<()> {
         } else {
             Err(anyhow::anyhow!("Can not open target path: {}", err))
         }
-    })
+    });
+    unsafe { ILFree(Some(file_item as *const _)); ILFree(Some(dir_item as *const _)) };
+    result
 }
 
 fn file_open_dialog(
@@ -1921,6 +1945,27 @@ unsafe fn username_and_password(credential: &CREDENTIALW) -> Result<(String, Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shell_paths_are_windows_paths() {
+        use std::path::Path;
+        assert_eq!(super::shell_path(&Path::new(r"C:\lib\a b").join("云 端/clip.mp4")), Path::new(r"C:\lib\a b\云 端\clip.mp4"));
+        assert_eq!(super::shell_path(Path::new(r"\\?\C:\lib\x.md")), Path::new(r"C:\lib\x.md"));
+        assert_eq!(super::shell_path(Path::new(r"\\?\UNC\nas\share\x.md")), Path::new(r"\\nas\share\x.md"));
+        assert_eq!(super::shell_path(Path::new(r"D:\笔记\（全角）.md")), Path::new(r"D:\笔记\（全角）.md"));
+    }
+
+    /// Opens Explorer windows: run by hand on a desktop session.
+    #[test]
+    #[ignore]
+    fn reveals_from_a_background_thread() {
+        let base = std::env::temp_dir().join("quiet reveal 测试");
+        std::fs::create_dir_all(base.join("a b/云 端")).unwrap();
+        std::fs::write(base.join("a b/云 端/clip.mp4"), b"x").unwrap();
+        for p in [base.join(r"a b\云 端\clip.mp4"), base.join("a b/云 端/clip.mp4"), base.join("a b/nope.mp4")] {
+            let r = std::thread::spawn(move || super::open_target_in_explorer(&p).map_err(|e| format!("{e:#}"))).join().unwrap();
+            assert_eq!(r, Ok(()));
+        }
+    }
     use std::ffi::{OsStr, OsString};
 
     use crate::{read_from_clipboard, write_to_clipboard};
